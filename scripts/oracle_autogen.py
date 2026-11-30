@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -135,8 +134,19 @@ def run(suite: str, workspace: str | None, use_llm: bool,
     档位B 现抽仅用于『生成快照』那一次性动作)。
     """
     suite_dir = Path(suite)
+    # 入口显式 --workspace 必须权威生效:从该 workspace 的 oracle_patterns.yaml 装载规则,
+    # 并把规则显式传进 generate(),不依赖进程全局/环境变量。否则 pytest 下 conftest 的
+    # autouse fixture 已把全局 workspace 钉到 tests/fixtures/workspace(无规则),
+    # 且历史上这里误写 CROSSCHECK_WORKSPACE(core 读的是 VTA_WORKSPACE),
+    # 导致确定性抽取恒为 0(det_hit=0)——纯进程状态耦合的假失败,与数据无关。
+    rules: dict | None = None
     if workspace:
-        os.environ.setdefault("CROSSCHECK_WORKSPACE", workspace)
+        from core.oracle_autogen import load_rules as _load_rules
+        cfg = Path(workspace) / "config" / "oracle_patterns.yaml"
+        if cfg.exists():
+            rules = yaml.safe_load(cfg.read_text(encoding="utf-8")) or {"patterns": []}
+        else:
+            rules = _load_rules()  # 无该文件时退回常规解析(保持旧行为)
     files = _case_files(suite_dir)
     report = {"suite": str(suite_dir), "cases_total": len(files),
               "det_hit": 0, "llm_hit": 0, "candidates_total": 0,
@@ -158,7 +168,7 @@ def run(suite: str, workspace: str | None, use_llm: bool,
             cands = list(snap_cands.get(case_id) or snap_cands.get(key) or [])
             used_llm = any(str(c.get("source", "")).startswith("llm") for c in cands)
         else:
-            det = generate(text)  # 档位A:确定性(规则从 workspace 自动装载)
+            det = generate(text, rules=rules)  # 档位A:确定性(规则来自显式 workspace 或常规解析)
             cands = list(det)
             used_llm = False
             if use_llm and not det:

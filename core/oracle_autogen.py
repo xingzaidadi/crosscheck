@@ -160,6 +160,25 @@ def _resolve_expected(pattern: dict[str, Any], text_match: re.Match | None) -> t
     return None, False
 
 
+def _resolve_subject(pattern: dict[str, Any], text_match: re.Match | None,
+                     api_sample: dict[str, Any] | None) -> tuple[str, bool]:
+    """取候选 subject,返回 (subject, found)。
+
+    优先 subject_from: group<N>——从预期文本的正则捕获组直接取 subject(命名表/字段名就在文本里,
+    不必依赖抓包样本),这是 expected_from 的对称机制,通用、零业务、确定性;found 由该 subject
+    是否出现在抓包样本决定(拿不到样本则 False,仅影响置信度、不影响是否产出)。
+    未声明 subject_from 时,退回原有 subject_hint(在抓包样本里挑存在的点路径)行为,不回归。"""
+    source = str(pattern.get("subject_from") or "")
+    if source.startswith("group") and text_match is not None:
+        try:
+            captured = str(text_match.group(int(source[len("group"):])) or "").strip()
+        except (IndexError, ValueError):
+            captured = ""
+        if captured:
+            return captured, _subject_exists(captured, api_sample)
+    return _pick_subject(pattern.get("subject_hint", ""), api_sample)
+
+
 # ───────────────────────── 主入口 ─────────────────────────
 
 def generate(
@@ -201,7 +220,7 @@ def generate(
         if operator not in _SUPPORTED_OPERATORS:
             continue
         layer = str(pattern.get("layer") or "api")
-        subject, subject_found = _pick_subject(pattern.get("subject_hint", ""), api_sample)
+        subject, subject_found = _resolve_subject(pattern, match, api_sample)
         expected, expected_known = _resolve_expected(pattern, match)
         mapping_supported = bool(subject and subject.split(".")[-1] in mapped_fields)
 
