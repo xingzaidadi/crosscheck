@@ -66,6 +66,13 @@ TEMPLATE_COPIES = [
     # 共享 LLM provider 口子:换其他模型 key/厂商只改 env,不动插件代码。
     # 下划线开头 → registry 不当插件注册,但同目录插件可 import 复用。
     ("_llm.example.py", "plugins/_llm.py"),
+    # 步骤2 的 5 个 LLM 自驱/复核插件:随发布包分发,fresh clone 落盘即可复现自驱能力。
+    # 全部经共享 _llm 口子调用(换模型 key/厂商只改 env);默认关、显式开关才真调模型。
+    ("ui_planner.example.py", "plugins/ui_planner.py"),
+    ("ui_react_planner.example.py", "plugins/ui_react_planner.py"),
+    ("oracle_extractor.example.py", "plugins/oracle_extractor.py"),
+    ("spec_reviewer.example.py", "plugins/spec_reviewer.py"),
+    ("xlayer_reviewer.example.py", "plugins/xlayer_reviewer.py"),
 ]
 
 
