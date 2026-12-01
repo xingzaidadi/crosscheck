@@ -267,6 +267,58 @@ def generate(
     return [candidate.to_dict() for candidate in candidates]
 
 
+# ───────────────────────── 候选净化(框架级,LLM 候选入快照前的确定性过滤) ─────────────────────────
+
+# subject 必须是点路径标识符(可带 [数字] 下标);中文描述/自然语言一律不是可执行路径
+_SUBJECT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_\-]+|\[\d+\])*$")
+# 这些算子必须有确定的 expected,None 视为抽取失败
+_NEEDS_EXPECTED = {"equals", "not_equals", "contains", "matches", "in", "gte", "lte"}
+
+
+def _reject_reason(candidate: dict[str, Any], seen: set) -> str | None:
+    subject = str(candidate.get("subject") or "")
+    operator = candidate.get("operator")
+    expected = candidate.get("expected")
+    if not _SUBJECT_RE.match(subject):
+        return "subject非标识符"
+    if "${" in repr(expected):
+        return "含模板变量"
+    if operator in _NEEDS_EXPECTED and expected is None:
+        return "期望值为空"
+    key = (candidate.get("layer"), subject, operator, repr(expected))
+    if key in seen:
+        return "重复"
+    seen.add(key)
+    return None
+
+
+def sanitize_candidates(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """单个用例的候选净化:丢弃非标识符 subject / 模板变量 / 空期望 / 重复 / 自相矛盾。
+
+    通用、零业务、确定性(纯函数)。返回 (保留候选, {丢弃原因: 条数}),丢弃原因可审计。
+    任何来源(档位A/档位B/插件)的候选都可过这一道,不依赖具体套件或领域词。
+    """
+    seen: set = set()
+    kept: list[dict[str, Any]] = []
+    dropped: dict[str, int] = {}
+    for candidate in candidates:
+        reason = _reject_reason(candidate, seen)
+        if reason:
+            dropped[reason] = dropped.get(reason, 0) + 1
+        else:
+            kept.append(candidate)
+    equals = {(c.get("layer"), c.get("subject"), repr(c.get("expected")))
+              for c in kept if c.get("operator") == "equals"}
+    final: list[dict[str, Any]] = []
+    for candidate in kept:
+        triple = (candidate.get("layer"), candidate.get("subject"), repr(candidate.get("expected")))
+        if candidate.get("operator") == "not_equals" and triple in equals:
+            dropped["自相矛盾"] = dropped.get("自相矛盾", 0) + 1
+            continue
+        final.append(candidate)
+    return final, dropped
+
+
 def summarize(candidates: list[dict[str, Any]]) -> dict[str, Any]:
     """候选分桶:高/中/低置信,给人审排序与提示。"""
     high = [c for c in candidates if c["confidence"] >= HIGH_CONFIDENCE]

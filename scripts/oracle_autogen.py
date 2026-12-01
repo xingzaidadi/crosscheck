@@ -82,6 +82,9 @@ def _llm_candidates(text: str, case_id: str) -> list[dict]:
             entry["status"] = "candidate"
             entry.setdefault("source", f"llm:{case_id}")
             safe.append(entry)
+    # 框架级净化:非标识符 subject / 模板变量 / 空期望 / 重复 / 自相矛盾 在入快照前确定性剔除
+    from core.oracle_autogen import sanitize_candidates
+    safe, _dropped = sanitize_candidates(safe)
     return safe
 
 
