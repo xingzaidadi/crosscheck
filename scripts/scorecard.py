@@ -273,6 +273,28 @@ def _detect_systems(workspace: str | None) -> tuple[list[dict], dict]:
             "capture_evidence": {p.name: _sha12(p) for p in hit[:3]},
         }
 
+    # 系统丙(BPM 审批流程,异构域名 bpm-infra.*):抓包里出现 /runtime/api/ 或 /apps/approval/
+    # 这类审批运行时路由族。self_driven 以 readiness-bpm.yaml 里**真有 ready=True 条目**为口径
+    # (与系统甲/乙的"非空即 full"不同:空壳全 False 的 readiness 不算自驱跑通,只算 partial),
+    # 避免把"只有抓包 catalog、尚无就绪模型"的系统冒充成全通。
+    sys3_sig = {f for f in cap_fams if f.startswith(("/runtime/", "/apps/approval/"))}
+    bpm_cap_hit = [p for p in cap_files
+                   if any(s in p.read_text(encoding="utf-8", errors="ignore")
+                          for s in ("/runtime/api/", "/apps/approval/"))]
+    if sys3_sig or bpm_cap_hit:
+        bpm_readiness = ws / "readiness-bpm.yaml"
+        bpm_ready = False
+        if bpm_readiness.exists():
+            from core.readiness import load_readiness
+            bpm_ready = any(v.get("ready") for v in load_readiness(bpm_readiness).values())
+        systems.append({"id": "system-bpm-approval",
+                        "self_driven": bool(bpm_ready), "partial": not bpm_ready})
+        ev["system-bpm-approval"] = {
+            "route_families": sorted(sys3_sig)[:8],
+            "readiness": _sha12(bpm_readiness) if bpm_readiness.exists() else None,
+            "capture_evidence": {p.name: _sha12(p) for p in bpm_cap_hit[:3]},
+        }
+
     return systems, ev
 
 
