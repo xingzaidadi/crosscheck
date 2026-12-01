@@ -59,3 +59,25 @@ def probe_endpoints(endpoints: list, *, base_url: str, session_file: str | None,
 def reachable_set(results: list[dict]) -> set[str]:
     '''探测结果 → 可达接口集合(喂 readiness.Capabilities.reachable)。'''
     return {r['endpoint'] for r in results if r.get('reachable')}
+
+
+def readiness_from_probe(case_endpoints: dict, results: list[dict], *, host: str = '') -> dict:
+    '''用例所需接口 + 实测探测结果 → readiness 行(纯函数、零业务)。
+
+    case_endpoints: {case_id: [接口 path,...]}。只要有一个所需接口实测可达即 ready,
+    note 记录命中的接口与探测主机,证据可复核。没有任何接口实测可达 → ready=False,
+    blocked_by=['unprobed'](未探测到可达证据,不臆断为可跑;写接口默认不探测,需另行证明)。
+    '''
+    from core.readiness import norm_endpoint
+    ok = {norm_endpoint(e) for e in reachable_set(results)}
+    out: dict = {}
+    for cid, eps in (case_endpoints or {}).items():
+        wanted = {norm_endpoint(e) for e in (eps or []) if e}
+        hit = sorted(wanted & ok)
+        if hit:
+            out[cid] = {'ready': True, 'blocked_by': [], 'probe_host': host,
+                        'note': '接口实测可达: %s' % hit}
+        else:
+            out[cid] = {'ready': False, 'blocked_by': ['unprobed'], 'probe_host': host,
+                        'note': '未获得实测可达证据(写接口默认不探测,需另行证明)'}
+    return out

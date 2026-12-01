@@ -42,4 +42,11 @@ if __name__ == '__main__':
     except Exception:
         pass
     test_probe()
+    from core.reachability import readiness_from_probe
+    probe_res = [{'endpoint': '/x/api/a', 'reachable': True}, {'endpoint': '/x/api/b', 'reachable': False}]
+    rd = readiness_from_probe({'C1': ['/x/api/a'], 'C2': ['/x/api/b'], 'C3': []}, probe_res, host='h')
+    assert rd['C1']['ready'] is True and rd['C1']['probe_host'] == 'h', rd
+    assert rd['C2']['ready'] is False and rd['C2']['blocked_by'] == ['unprobed'], rd
+    assert rd['C3']['ready'] is False, rd
     print('通过: 只读探测/401 判不可达/写方法跳过且不发请求')
+    print('通过: readiness_from_probe 仅实测可达才 ready,无证据不臆断')
