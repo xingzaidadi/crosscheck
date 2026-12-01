@@ -253,15 +253,23 @@ def _detect_systems(workspace: str | None) -> tuple[list[dict], dict]:
         }
 
     # 系统乙(hash 路由 SPA):真实抓包里出现 /v2/#、/m2/# 这类 hash 路由族,
-    # 且不在系统甲的 path-catalog 里——结构异构的第二套真实系统;尚无 readiness → partial。
+    # 且不在系统甲的 path-catalog 里——结构异构的第二套真实系统。是否"自驱全通"与系统甲
+    # 同口径:看它**自己那份** readiness(readiness-hash-spa.yaml,由真实抓包证据构建)是否
+    # 非空——有就绪模型=管线能自驱该系统=full;没有=仅有抓包 catalog=partial。不再硬编码 False。
     sys2_sig = {f for f in cap_fams if f.endswith("/#")}
     if sys2_sig:
         hit = [p for p in cap_files
                if any(s in p.read_text(encoding="utf-8", errors="ignore") for s in ("/#/", "/#\""))]
-        systems.append({"id": "system-hash-spa", "self_driven": False, "partial": True})
+        sys2_readiness = ws / "readiness-hash-spa.yaml"
+        sys2_ready = False
+        if sys2_readiness.exists():
+            from core.readiness import load_readiness
+            sys2_ready = len(load_readiness(sys2_readiness)) > 0
+        systems.append({"id": "system-hash-spa",
+                        "self_driven": bool(sys2_ready), "partial": not sys2_ready})
         ev["system-hash-spa"] = {
             "route_families": sorted(sys2_sig)[:8],
-            "readiness": None,
+            "readiness": _sha12(sys2_readiness) if sys2_readiness.exists() else None,
             "capture_evidence": {p.name: _sha12(p) for p in hit[:3]},
         }
 

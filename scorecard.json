@@ -1,51 +1,51 @@
 {
-  "overall": 6.2,
+  "overall": 7.4,
   "dimensions": [
     {
       "name": "runnability",
       "score": 10.0,
       "weight": 0.2,
-      "basis": "自测通过率 225/225 = 100.0%",
+      "basis": "自测通过率 522/522 = 100.0%",
       "facts": {
-        "tests_total": 225,
-        "tests_passed": 225,
+        "tests_total": 522,
+        "tests_passed": 522,
         "pass_rate": 1.0
       }
     },
     {
       "name": "coverage",
-      "score": 5.7,
+      "score": 8.1,
       "weight": 0.2,
-      "basis": "分支覆盖率 45.9%(满分锚点 80%)",
+      "basis": "分支覆盖率 64.9%(满分锚点 80%)",
       "facts": {
-        "coverage_pct": 45.95,
+        "coverage_pct": 64.86,
         "anchor_pct": 80.0
       }
     },
     {
       "name": "autobuild",
-      "score": 5.2,
+      "score": 6.7,
       "weight": 0.35,
-      "basis": "自动建模覆盖 ready 40/63=63.5%, 零人工路由 0/63=0.0%(满分锚点 85%)",
+      "basis": "自动建模覆盖 ready 40/63=63.5%, 零人工路由 26/63=41.3%(满分锚点 85%)",
       "facts": {
         "cases_total": 63,
         "ready_true": 40,
         "ready_rate": 0.6349,
-        "zero_route": 0,
-        "zero_route_rate": 0.0
+        "zero_route": 26,
+        "zero_route_rate": 0.4127
       }
     },
     {
       "name": "oracle",
-      "score": 2.1,
+      "score": 3.2,
       "weight": 0.15,
-      "basis": "oracle 覆盖 ready 4+partial 46 /142=19.0%(+46 partial 半权)(锚点 80%)",
+      "basis": "oracle 覆盖 ready 30+partial 20 /142=28.2%(+20 partial 半权)(锚点 80%)",
       "facts": {
-        "cases_with_oracle": 4,
-        "cases_partial": 46,
+        "cases_with_oracle": 30,
+        "cases_partial": 20,
         "cases_total": 142,
-        "effective_cases": 27.0,
-        "oracle_rate": 0.1901,
+        "effective_cases": 40.0,
+        "oracle_rate": 0.2817,
         "diff_mode": false
       }
     },
@@ -60,31 +60,30 @@
     },
     {
       "name": "generalization",
-      "score": 5.0,
+      "score": 6.7,
       "weight": 0.1,
-      "basis": "自驱跑通 1 个 + 半通 1 个 = 有效 1.5/3 个真实异构系统(满分锚点 3 个)；全通: system-path-procurement；半通: system-hash-spa",
+      "basis": "自驱跑通 2 个 + 半通 0 个 = 有效 2/3 个真实异构系统(满分锚点 3 个)；全通: system-path-procurement,system-hash-spa",
       "facts": {
-        "systems_full": 1,
-        "systems_partial": 1,
-        "effective_systems": 1.5,
+        "systems_full": 2,
+        "systems_partial": 0,
+        "effective_systems": 2.0,
         "anchor": 3,
         "ids_full": [
-          "system-path-procurement"
-        ],
-        "ids_partial": [
+          "system-path-procurement",
           "system-hash-spa"
-        ]
+        ],
+        "ids_partial": []
       }
     }
   ],
   "weight_sum": 1.1,
-  "badge": "![scorecard](https://img.shields.io/badge/crosscheck-6.2%2F10-yellow)",
+  "badge": "![scorecard](https://img.shields.io/badge/crosscheck-7.4%2F10-yellow)",
   "sources": {
     "tests": "cli-provided",
     "coverage": "coverage.json",
     "readiness": "workspace",
     "readiness_fingerprint": {
-      "sha256_12": "f883aff3db8b",
+      "sha256_12": "86ce3ad3d01c",
       "total": 63,
       "buckets": {
         "ready": 40,
@@ -92,8 +91,46 @@
         "unknown": 20
       }
     },
+    "zero_route_evidence": {
+      "contract_fingerprint": {
+        "ebuy-demand.json": {
+          "sha256_12": "aea210a39df0",
+          "endpoints": 36
+        }
+      },
+      "contract_endpoint_count": 36,
+      "direct_cases": [
+        "TC01",
+        "TC02",
+        "TC03",
+        "TC07",
+        "TC08",
+        "TC09",
+        "TC13",
+        "TC19",
+        "TC21",
+        "TC22",
+        "TC24",
+        "TC25",
+        "TC27",
+        "TC28",
+        "TC29",
+        "TC30",
+        "TC31",
+        "TC33",
+        "TC37",
+        "TC38",
+        "TC39",
+        "TC40",
+        "TC42",
+        "TC49",
+        "TC57",
+        "TC59"
+      ],
+      "direct_count": 26
+    },
     "oracle": "workspace/suites/ebuy-demand-full-142-20261115",
-    "demo": "workspace",
+    "demo": "run",
     "generalization_evidence": {
       "system-path-procurement": {
         "catalog_families": [
@@ -104,7 +141,7 @@
           "/demand/discard",
           "/demand/draft"
         ],
-        "readiness": "f883aff3db8b",
+        "readiness": "86ce3ad3d01c",
         "catalog_evidence": {
           "actions_captured.json": "570d3fdfe33c",
           "bpm.json": "01af85f913d7",
@@ -118,7 +155,7 @@
           "/v2/#",
           "/vd2/#"
         ],
-        "readiness": null,
+        "readiness": "5cdd0871c0c5",
         "capture_evidence": {
           "供应商检索_1792670205.json": "3c2e5ae25aa0",
           "需求管理_1795418077.json": "ff6bb9c489ba"

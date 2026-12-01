@@ -9,6 +9,7 @@ from typing import Any
 
 from core.ui_agent.observer import observe, wait_for_settle
 from core.ui_agent.planner import ObservationPlanner, PlannerDecision
+from core.ui_agent.planner_facade import PlannerFacade
 from core.ui_agent.recovery import recover_and_click
 from core.ui_agent.risk_policy import assess_action
 from core.ui_agent.verifier import verify
@@ -34,6 +35,12 @@ def _navigation_intent(decision) -> bool:
     """
     desired = getattr(decision, "desired_action", None) or {}
     action = str(desired.get("action") or "")
+    # observe 本身不改变页面,对它做"导航是否到达"的前后签名比对没有意义,只会把
+    # "已经在目标页、仅核验一次"误判成"点了没反应"。观察动作一律不算导航意图;
+    # 真正的到达验证发生在 click/open_first_record 等会引发页面转移的动作上。
+    actual = getattr(decision, "action", None) or {}
+    if str(actual.get("action") or "") == "observe":
+        return False
     if action == "reach":
         return True
     if action == "open_first_record":
@@ -217,7 +224,10 @@ class AgentRuntime:
             result.observations.append(current_observation)
             result.page_maps.append(semantic_map(current_observation))
             self._capture(page, output, "before", result)
-            planner = ObservationPlanner(plan.source_instruction, plan.actions, resolver=planner_provider())
+            # ReAct(LLM 自主)优先、确定性兜底的统一规划façade:provider 默认未注册/未开时
+            # 行为与改造前完全一致(全程确定性),开启后则"给自然语言就自己探页面、自己决定下一步"。
+            planner = PlannerFacade(plan.source_instruction, plan.actions,
+                                    resolver=planner_provider())
             reached_nav_keys: set[str] = set()
             nav_progress_made = False
             for index in range(1, self.max_steps + 1):
@@ -381,7 +391,41 @@ class AgentRuntime:
         trace = output / "trace.json"
         trace.write_text(json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         result.evidence.append(str(trace))
+        # P2:只有真 PASSED 的 run 才把"自主探出的路径"固化成**候选** spec(verify_status=candidate,
+        # 绝不 human_verified → promote 脚本不会自动晋级,人审闸不被绕过)。失败/阻塞的 run 不产候选。
+        if result.status == "PASSED":
+            self._emit_explored_spec(result, plan, output)
         return result
+
+    @staticmethod
+    def _emit_explored_spec(result: "AgentRuntimeResult", plan, output: Path) -> None:
+        """把本次成功 run 里已执行 ok 的 UI 动作导出成候选 spec yaml(explored-path.yaml)。
+
+        纯旁路产物:不影响判定、不改状态;供人工复核后晋级为可复现 binding。导出失败不连累 run。
+        """
+        try:
+            import yaml
+
+            from core.ui_agent.path_codifier import build_explored_spec
+
+            ok_actions = [row.get("action") for row in result.actions
+                          if isinstance(row, dict) and row.get("ok") and isinstance(row.get("action"), dict)]
+            final_url = ""
+            if result.observations:
+                final_url = str(result.observations[-1].get("url") or "")
+            spec = build_explored_spec(
+                goal=str(getattr(plan, "source_instruction", "") or ""),
+                actions=ok_actions,
+                final_url=final_url,
+                base_url=str(getattr(plan, "url", "") or ""),
+            )
+            if spec is None:
+                return
+            spec_path = output / "explored-path.yaml"
+            spec_path.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            result.evidence.append(str(spec_path))
+        except Exception:  # noqa: BLE001  旁路导出绝不炸主流程
+            return
 
     @staticmethod
     def _decision_log(result: AgentRuntimeResult) -> list[dict[str, Any]]:
