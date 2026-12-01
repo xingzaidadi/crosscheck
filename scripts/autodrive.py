@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.autodrive import autodrive  # noqa: E402
+from core.autodrive_batch import autodrive_batch  # noqa: E402
 from core.agent_test_intake import AgentTestRequest, build_agent_plan  # noqa: E402
 
 
@@ -28,8 +29,9 @@ def _emit(payload: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="autodrive：url+用例 → 断言缺口/候选断言/诚实就绪度（可选真跑）")
-    parser.add_argument("--url", required=True)
-    parser.add_argument("--instruction", required=True)
+    parser.add_argument("--url")
+    parser.add_argument("--instruction")
+    parser.add_argument("--batch", help="批量模式：一个 JSON 文件，内容为 [{url,instruction,id?}, ...]")
     parser.add_argument("--role", default="default")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
     mode = parser.add_mutually_exclusive_group()
@@ -39,7 +41,24 @@ def main() -> int:
                       help="READY 时才接 AgentRuntime 在真实浏览器自驱执行")
     parser.add_argument("--max-steps", type=int, default=20)
     parser.add_argument("--evidence-dir", default="")
+    parser.add_argument("--session", default="",
+                        help="真跑时注入 Playwright storage_state 登录态 JSON（只读验证用）")
     args = parser.parse_args()
+
+    # 批量模式：吃一个 JSON 清单，逐条 autodrive，输出聚合就绪度总表（离线、不跑浏览器）。
+    if args.batch:
+        with open(args.batch, encoding="utf-8") as fh:
+            items = json.load(fh)
+        if not isinstance(items, list):
+            _emit({"error": "--batch 文件内容必须是 JSON 数组 [{url,instruction}, ...]"})
+            return 2
+        _emit(autodrive_batch(items).to_dict())
+        return 0
+
+    # 单条模式必须带 url/instruction 参数本身；但允许空字符串,交给 autodrive 诚实判 BLOCKED
+    # (不在此处 parser.error,否则测试 test_cli_invalid_url_blocks_nonzero_or_blocked 拿不到 JSON)。
+    if args.url is None or args.instruction is None:
+        parser.error("单条模式必须同时给 --url 与 --instruction（或改用 --batch）")
 
     request = AgentTestRequest(url=args.url, instruction=args.instruction,
                                role=args.role, risk_policy=args.risk_policy)
@@ -58,9 +77,11 @@ def main() -> int:
         from core.ui_agent.runtime import AgentRuntime
         plan = build_agent_plan(request)
         evidence_dir = args.evidence_dir or str(ROOT / "_autodrive_evidence")
+        storage_state = args.session or None
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
-            page = browser.new_page()
+            context = browser.new_context(**({"storage_state": storage_state} if storage_state else {}))
+            page = context.new_page()
             try:
                 result = AgentRuntime(policy=request.risk_policy, max_steps=args.max_steps).run(
                     page, plan, evidence_dir)
