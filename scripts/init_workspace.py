@@ -63,6 +63,9 @@ TEMPLATE_COPIES = [
     ("case.example.yaml", "suites/_case.example.yaml"),
     ("connector.example.yaml", "suites/_connector.example.yaml"),
     ("plugin.example.py", "plugins/plugin.example.py"),
+    # 共享 LLM provider 口子:换其他模型 key/厂商只改 env,不动插件代码。
+    # 下划线开头 → registry 不当插件注册,但同目录插件可 import 复用。
+    ("_llm.example.py", "plugins/_llm.py"),
 ]
 
 
