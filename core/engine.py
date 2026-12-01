@@ -118,20 +118,10 @@ def _run_prep_step(prep: dict, adapter, db: DbClient, vars: dict) -> tuple[list[
     return did, env
 
 
-def _resolve_business_key(approve: dict, action, db: DbClient, marker: str):
-    """审批前拿 businessKey:优先从提交响应取(response 路径),否则按 marker 查库。"""
-    bkf = approve.get("business_key_from") or {}
-    if bkf.get("response"):
-        if action is None:        # 审批前置于主动作:无动作响应可取,退 None(交由 db/vars 兜底,不崩)
-            return None
-        v = _dig(action.api_body, bkf["response"])
-        return None if v is _MISSING else v
-    q = bkf.get("db")
-    if q:
-        where = (q["where"].replace("{{AUTOTEST_标记值}}", marker).replace("{{marker}}", marker))
-        rows = db.query(f"SELECT {q['column']} AS bk FROM {q['table']} WHERE {where}")
-        return rows[0]["bk"] if rows else None
-    return None
+def _resolve_business_key(approve: dict, action, db: DbClient, marker: str, vars: dict | None = None):
+    """审批前拿 businessKey:委托 core.bpm_key.resolve_business_key,按 响应→查库→变量→探测 回退,全部落空返回 None。"""
+    from core.bpm_key import resolve_business_key
+    return resolve_business_key(approve.get("business_key_from"), action=action, db=db, marker=marker, vars=vars)
 
 
 def spec_to_testcase(spec) -> TestCase:
@@ -327,7 +317,7 @@ def _run_approve(c: _WriteCtx, approve: dict) -> None:
     不再写死在主动作之后——可作为 steps 流水线里的一步任意落位。"""
     if not approve:
         return
-    c.bk = _resolve_business_key(approve, c.action, c.db, c.marker)
+    c.bk = _resolve_business_key(approve, c.action, c.db, c.marker, c.vars)
     avars = dict(c.vars)
     if c.bk is not None:
         avars["businessKey"] = c.bk
