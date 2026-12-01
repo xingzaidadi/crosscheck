@@ -1,5 +1,5 @@
 from core.ui_agent.recovery import recover_and_click
-from core.ui_agent.risk_policy import assess_action
+from core.ui_agent.risk_policy import assess_action, assess_reversible_edit
 from core.ui_agent.verifier import enrich_oracles
 from core.ui_agent.planner import ObservationPlanner
 from core.agent_test_intake import AgentTestRequest, build_agent_plan
@@ -52,6 +52,44 @@ def test_risk_policy_blocks_write_and_destructive_actions():
     decision = assess_action({"action": "click", "text": "删除"}, policy="authorized_write",
                              allow_write=True, write_scope="测试订单")
     assert decision.level == "destructive" and not decision.allowed
+
+
+def test_risk_policy_blocks_http_delete_without_keyword():
+    # 这正是放过误删 472 的那条缝:spec 驱动的 DELETE 不含"删除"二字,
+    # 以前靠 text 关键词判 destructive 完全漏掉 —— 现在按 HTTP 方法也必须硬拦。
+    action = {"action": "api", "method": "DELETE", "url": "/sourcing/api/cost-estimation/472"}
+    # 即使给到最宽松的授权写策略,DELETE 仍不可逾越。
+    decision = assess_action(action, policy="authorized_write", allow_write=True, write_scope="任意")
+    assert decision.level == "destructive" and not decision.allowed
+
+
+def test_risk_policy_allows_safe_http_get():
+    # 只读方法不受影响,不能误伤查询链。
+    action = {"action": "api", "method": "GET", "url": "/sourcing/api/cost-estimation/471"}
+    assert assess_action(action, policy="read_only").allowed
+
+
+def test_risk_policy_http_post_put_still_gated_as_write():
+    # 非破坏但仍是写的方法(POST/PUT)在 read_only 下应被拦为 write,
+    # 在 authorized_write + scope 下放行 —— 与破坏性 DELETE 区分开。
+    post = {"action": "api", "method": "POST", "url": "/x/save"}
+    assert not assess_action(post, policy="read_only").allowed
+    ok = assess_action(post, policy="authorized_write", allow_write=True, write_scope="测试")
+    assert ok.allowed and ok.level == "authorized_write"
+
+
+def test_reversible_edit_guard_blocks_unrestorable_original():
+    # 这是误删 472 根因链的前半段:原值为空 + 字段必填 → 改后无法还原 → 不可逆写,必须拒绝。
+    assert not assess_reversible_edit("", required=True).reversible
+    assert not assess_reversible_edit("   ", required=True).reversible
+    assert not assess_reversible_edit(None, required=True).reversible
+
+
+def test_reversible_edit_guard_allows_saveable_original():
+    # 原值非空(如 471 的 '111')→ 可还原 → 可逆写安全。
+    assert assess_reversible_edit("111", required=True).reversible
+    # 字段可空时,空原值也可还原(置空即还原),放行。
+    assert assess_reversible_edit("", required=False).reversible
 
 
 def test_semantic_readonly_assertion_is_generated():

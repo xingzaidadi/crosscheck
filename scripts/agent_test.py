@@ -155,7 +155,20 @@ def run(args) -> dict:
             "plan": plan.to_dict(),
             "clarifications": plan.clarifications,
         }
-    if plan.unresolved_expectations:
+    # 未解析预期的处理(诚实、不假通过、也不过度拦截):
+    # 旧行为:只要有任一条预期没抽成断言,就在开浏览器前整轮硬卡 NEEDS_INPUT,
+    #         且 --answer 补的话会被同一解析器重新解析、还是抽不出 → 等于死锁。
+    # 新行为:只有当**一条可判断言都没有**(无 oracle 可绑)且没有可观察动作时,
+    #         才判 NEEDS_INPUT(确实无从验证)。只要存在至少一条可绑断言,就照常真跑,
+    #         把未解析的预期作为**非阻断的 unverified 记录**带进报告(结尾按 INCONCLUSIVE
+    #         呈现,绝不冒充 PASS)。这既修了"问了也解不开"的死锁,又守住"不假通过"。
+    has_bindable_oracle = bool(plan.oracles)
+    has_observable_action = any(
+        item.get("action") in {"observe", "open_first_record", "select_first_row",
+                                "switch_tabs", "go_to_page", "reach", "click"}
+        for item in plan.actions
+    )
+    if plan.unresolved_expectations and not (has_bindable_oracle or has_observable_action):
         return {"status": "NEEDS_INPUT", "run_id": run_id, "plan": plan.to_dict(),
                 "missing_information": [{
                     "field": "expected_result",
@@ -369,6 +382,14 @@ def run(args) -> dict:
     report["asset_reused"] = bool(reusable_asset)
     if reusable_asset:
         report["asset_id"] = reusable_asset.get("asset_id")
+    # 未解析预期:不阻断执行,但如实带进报告(unverified,按 INCONCLUSIVE 口径呈现,
+    # 绝不冒充 PASS)。读者一眼可见"哪些预期没能客观判定、需要人工补标准或补绑定"。
+    if plan.unresolved_expectations:
+        report["unverified_expectations"] = {
+            "status": "INCONCLUSIVE",
+            "items": list(plan.unresolved_expectations),
+            "note": "这些预期未能抽成可判断言,本轮未验证;其余可绑断言已真实执行判定。",
+        }
     # 缺陷6:诚实标注本次运行的来源——登录态从哪来、规划用确定性还是插件/LLM。
     report["provenance"] = {
         "session_source": session_source,

@@ -167,13 +167,24 @@ def _normalize_agent_actions(actions: list[dict], instruction: str) -> list[dict
             text,
         )
         if not any(term in match.group(1) for term in ("详情", "明细", "第一条", "首条", "第一行"))
+        # "切换到X页签/标签页/选项卡/tab" 是**页签切换**,不是页面导航:系统里并不存在名为
+        # "已完成页签"的可点控件(标签名只是"已完成"),把它当 reach 目标会 100% 定位失败 →
+        # "unable to locate clickable target: 已完成页签" → 整轮 FAILED。页签切换由上游
+        # switch_tabs 动作负责,这里排除掉"…页签/标签页/选项卡/tab"后缀的伪导航目标。
+        and not re.search(r"(?:页签|标签页|选项卡|tab)$", match.group(1), re.I)
     }
+    # 页签后缀目标也不该保留为裸 click:同样会去点一个不存在的"X页签"控件而失败。
+    tab_suffix = re.compile(r"(?:页签|标签页|选项卡|tab)$", re.I)
     normalized: list[dict] = []
     for action in actions:
         if action.get("action") == "click" and str(action.get("text") or "") in nav_targets:
             goal = {"action": "reach", "target": str(action.get("text") or "")}
             if goal not in normalized:
                 normalized.append(goal)
+            continue
+        # "切换到X页签"产出的裸 click{text=X页签} 指向不存在的控件(页签名只是"X"),
+        # 由上游 switch_tabs 负责切换,这里丢弃该伪 click,避免定位失败拖垮整轮。
+        if action.get("action") == "click" and tab_suffix.search(str(action.get("text") or "")):
             continue
 
         if action.get("action") == "open_first_record" and explicit_detail and not asks_first:
@@ -233,12 +244,67 @@ def _normalize_execution_order(actions: list[dict]) -> list[dict]:
     detail_actions = [item for item in unique if item.get("action") == "click"
                       and str(item.get("text") or "") in {"详情", "查看详情", "明细"}]
     record_actions = [item for item in unique if item.get("action") in {"open_first_record", "select_first_row"}]
+    # 同一"打开第一条记录"只需执行一次:UI 旧解析会产出带 column 的 open_first_record,
+    # 代理解析又补一条不带 column 的,两者 dict 不相等故不被上面的去重消掉。重复执行会在
+    # 详情页上对着同一记录再点一次(页面无变化)→ 被 stagnation 误判 BLOCKED、还没走到断言。
+    # 这里按 action 名只保留每类首个,去掉冗余的重复导航(不改变语义,只去空转)。
+    # 关键:consumed 必须覆盖**全部**原始 record_actions(含被去重丢弃的),否则被丢的那条
+    # 会落进 remainder 又被重新拼回去——这正是上一版去重"看似没生效"的根因。
+    seen_record_kinds: set[str] = set()
+    deduped_records: list[dict] = []
+    for item in record_actions:
+        kind = str(item.get("action") or "")
+        if kind in seen_record_kinds:
+            continue
+        seen_record_kinds.add(kind)
+        deduped_records.append(item)
     consumed = set(map(id, query_inputs + query_clicks + detail_actions + record_actions))
+    record_actions = deduped_records
+    # "打开第一条记录"与"点击详情"表达同一个"进入记录详情"意图:当已有 open_first_record
+    # 时,额外的 click 详情 是对同一目标的重复下发——在已进入的详情页上再找"详情"控件
+    # 多半找不到,会把本可 PASS 的只读校验拖成 BLOCKED。故 open_first_record 存在时,
+    # 丢弃 click 详情/查看详情/明细(不改变语义,只去重复导航)。
+    if any(item.get("action") == "open_first_record" for item in record_actions):
+        detail_actions = []
     remainder = [item for item in unique if id(item) not in consumed]
     ordered = query_inputs + [item for item in remainder if item.get("action") not in {"click", "reach"}]
     ordered += query_clicks
     ordered += [item for item in remainder if item.get("action") in {"click", "reach"}]
     ordered += record_actions + detail_actions
+    # 同一"到达页面 X"意图可能同时产出 click{text=X} 和 reach{target=X}(上游 intent 解析
+    # 与指令推断两路各出一条,文案一致但 dict 不等,前面去重消不掉)。click{text=X} 会先执行,
+    # 但页面上并不存在名为"X 列表页"的可点控件 → "no safe semantic path" → stagnation BLOCKED,
+    # 还没走到 reach 的到达判定就被判死。二者是同一导航目标,reach 才带网关/退伍/observe 逻辑。
+    # 故当存在 reach{target=X} 时,丢弃同文案的裸 click{text=X}(不改变语义,只去空转)。
+    reach_targets = {
+        str(item.get("target") or "").strip()
+        for item in ordered
+        if item.get("action") == "reach" and str(item.get("target") or "").strip()
+    }
+    if reach_targets:
+        ordered = [
+            item for item in ordered
+            if not (item.get("action") == "click"
+                    and str(item.get("text") or "").strip() in reach_targets)
+        ]
+    # 页签切换已由 switch_tabs(带 labels)精确完成,针对同一页签名的裸 click 是冗余动作:
+    # 短标签(如"全部")交给模糊匹配会误命中巨型导航块("首页…")而点错/失败,把本已切换
+    # 成功(URL 变 tab=all)的用例拖成 FAILED。故存在 switch_tabs 时,丢掉与其标签同名
+    # (含"到X"口语前缀)的裸 click。只去冗余导航,不改变语义,不碰业务判定。
+    tab_labels: set[str] = set()
+    for item in ordered:
+        if item.get("action") == "switch_tabs":
+            for label in item.get("labels") or []:
+                text = str(label).strip()
+                if text:
+                    tab_labels.add(text)
+                    tab_labels.add(f"到{text}")
+    if tab_labels:
+        ordered = [
+            item for item in ordered
+            if not (item.get("action") == "click"
+                    and str(item.get("text") or "").strip() in tab_labels)
+        ]
     return ordered
 
 
@@ -258,6 +324,17 @@ def _natural_language_oracles(instruction: str) -> list[dict]:
         # 双保险:① 操作符 `是(?!否)` 不吃"是否"的是;② 兜底:匹配跨度含"是否"、字段
         # 以"是否"收尾、或值以"否"开头(被截断残片)一律丢弃。等号两侧必须都是实词才成断言。
         if "是否" in span or field.endswith("是否") or value.startswith("否"):
+            continue
+        # 状态类谓词(只读/不可编辑/禁用/可用等)是"控件状态"断言,已由专门的
+        # readonly / enabled oracle 承接,不该再抽成 field_text_equals——"详情页为只读"
+        # 被误抽成『字段=详情页, 期望=只读』后运行时取不到该"字段值",只会常驻 INCONCLUSIVE
+        # 拖累整体判定。此类值一律跳过(对应的只读/可编辑断言在别处已生成)。
+        state_values = ("只读", "不可编辑", "无编辑", "可编辑", "禁用", "不可用", "灰显")
+        if any(sv in value for sv in state_values):
+            continue
+        # 字段名若本身是"页/详情页/列表页"等页面指代,也不是业务字段,跳过(避免
+        # 把"X页为Y"的页面级描述误当字段等值)。
+        if field.endswith("页") or field in {"详情页", "列表页", "首页"}:
             continue
         if field in {"确认", "页面", "订单", "详情"} or not field or not value:
             continue
@@ -436,17 +513,41 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
     existing_oracle_kinds = {
         item.kind if hasattr(item, "kind") else item.get("kind") for item in intent.oracles
     }
-    if goals and not existing_oracle_kinds.intersection({"page_health", "visibility"}):
+    # reach 目标是否只是"途经的中转页":若计划随后还要进入记录详情(open_first_record /
+    # click 详情),那么到达列表页只是路过,终态会离开列表页。此时**不要**为列表页目标
+    # 自动生成 visibility 断言——否则"列表页文字仍可见"会与"已进入详情页"直接冲突,
+    # 把本应 PASS 的只读校验拖成 FAIL(stale oracle)。这是修 oracle 绑定,不是放宽判定。
+    navigates_deeper = any(
+        item.get("action") == "open_first_record"
+        or (item.get("action") == "click" and str(item.get("text") or "") in {"详情", "查看详情", "明细"})
+        for item in intent.actions
+    )
+    if goals and not navigates_deeper and not existing_oracle_kinds.intersection({"page_health", "visibility"}):
         target = str(goals[0].get("target") or "").strip()
         if target:
+            # reach 目标是**导航落点**,其文字(如"成本测算基线测算列表页")往往是规划器
+            # 合成的短语,未必逐字出现在页面上。对它做 exact-text visibility 断言不可靠——
+            # 页面真实标题是"成本测算(全球易购)"时就会 false,把成功的页签切换/到达误判 FAIL。
+            # 导航到达的可靠可观察标准是 page_health:URL 有效 + 正文非空 + 无错误页。
+            # 这不是放宽(错误页/白屏照样 FAIL),是把断言绑到真正稳定的到达信号上。
             intent.oracles.append({
-                "kind": "visibility", "value": target, "expected": True,
-                "source": "natural-language target should be observable", "fields": [],
+                "kind": "page_health", "value": "page", "expected": True,
+                "source": "navigation target should load into a usable page", "fields": [],
             })
     if any(word in request.instruction for word in ("正常", "可用", "健康", "成功打开", "能打开")):
+        # 这条 page_health 由指令里的"正常/可用/健康…"健康语义触发。若某条未解析预期行
+        # 正是这类健康措辞(如"列表正常展示、页面可用"),就把该行原文作为 source,使下面的
+        # resolved_sources 去重能把它从 unresolved 里剔除——否则"同一句话既生成了可判的
+        # page_health 断言、又被判为未解析"会把本可判定的只读校验误拖成 INCONCLUSIVE。
+        health_source = "natural-language health expectation"
+        for line in intent.unresolved_expectations:
+            text = str(line).strip()
+            if text and any(word in text for word in ("正常", "可用", "健康", "成功打开", "能打开")):
+                health_source = text
+                break
         intent.oracles.append({
             "kind": "page_health", "value": "page", "expected": True,
-            "source": "natural-language health expectation", "fields": [],
+            "source": health_source, "fields": [],
         })
     if re.search(r"详情页|详情页面|进入详情|打开详情|查看详情", request.instruction):
         intent.oracles.append({
@@ -456,6 +557,17 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
     intent.oracles.extend(_layer_oracles(request.instruction))
     intent.oracles.extend(_natural_language_oracles(request.instruction))
     requested_layers = _requested_layers(request.instruction)
+    # 修复自相矛盾:一条预期若已在上面生成了可判断言(page_health / visibility /
+    # detail_page / 自然语言断言等,其 source 原样保留了这行文字),就不该再被列为
+    # "未解析"而把整轮硬卡在 NEEDS_INPUT。按断言的 source 文本把这些行从 unresolved
+    # 里剔除——既不假通过(断言仍要真判),也不因"同一句话又生成断言又判未解析"误拦。
+    resolved_sources: set[str] = set()
+    for oracle in intent.oracles:
+        src = oracle.source if hasattr(oracle, "source") else oracle.get("source")
+        if src:
+            resolved_sources.add(str(src).strip())
+    unresolved = [line for line in intent.unresolved_expectations
+                  if str(line).strip() not in resolved_sources]
     clarifications = _clarifications(request.instruction, oracles=intent.oracles, actions=intent.actions)
     data_strategy = _data_strategy(request.instruction, request)
     if data_strategy["cleanup_required"] and not data_strategy["authorized"]:
@@ -474,7 +586,7 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
         oracles=_deduplicate_oracles([
             item.to_dict() if hasattr(item, "to_dict") else item for item in intent.oracles
         ]),
-        unresolved_expectations=list(intent.unresolved_expectations),
+        unresolved_expectations=list(unresolved),
         write_risk=bool(intent.write_risk),
         source_instruction=request.instruction,
         clarifications=clarifications,

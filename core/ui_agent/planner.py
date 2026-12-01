@@ -15,6 +15,31 @@ STOP_WORDS = {
     "确认", "验证", "检查", "显示", "详情", "第一条", "一条", "click", "open", "view",
 }
 NAV_ROLES = {"button", "link", "tab", "menuitem", "treeitem"}
+# 可点击导航角色:网关必须落在这些角色上。文本输入框(input/textbox/searchbox/picker/
+# combobox 等"要填值"的控件)绝不能当"点一下就导航"的目标——它们被点中只会聚焦,
+# 既不翻页也不进详情,过去正是搜索框(role=input,placeholder『请输入成本测算编号』)
+# 因共享"成本测算"词被当网关点中 → recover_and_click 找不到可点目标而 BLOCKED。
+CLICKABLE_ROLES = NAV_ROLES | {"a", "menu", "option", "row", "cell", "gridcell", "listitem"}
+# 纯输入/取值控件角色:显式排除出"可点击导航"候选(它们走 fill/select,不走 click 导航)。
+INPUT_ROLES = {"input", "textbox", "searchbox", "combobox", "picker", "mock-input",
+               "tag-input-mock", "spinbutton", "slider", "textarea"}
+
+
+def _is_clickable_nav(control: dict[str, Any]) -> bool:
+    """该控件是否可作为"点击即导航"的网关候选。
+
+    判据(保守、只认确定性信号):
+      - role/tag 落在 CLICKABLE_ROLES → 可点;
+      - role/tag 落在 INPUT_ROLES → 明确不可(输入框点了只聚焦,不导航);
+      - 其余未知角色:带 href 视为链接可点,否则一律不认(宁缺毋滥,不猜)。
+    这堵的是"搜索框被当导航网关点中"这类假路径,不替系统圆场也不凭空放行。
+    """
+    role = str(control.get("role") or control.get("tag") or "").lower()
+    if role in INPUT_ROLES:
+        return False
+    if role in CLICKABLE_ROLES:
+        return True
+    return bool(control.get("href"))
 
 # 确定性网关置信度低于此阈值视为"弱匹配"(只有巧合性词重合,无别名/子串命中,
 # 对应 _gateway_for 打分 <~45):此时先问一次可选 provider,它没注册才回退弱网关。
@@ -49,8 +74,17 @@ def _score_control(control: dict[str, Any], target: str, instruction: str) -> fl
     name_lower = name.lower()
     if equivalent(name, target):
         return 100.0
-    if target_lower and (target_lower in name_lower or name_lower in target_lower):
+    if target_lower and name_lower in target_lower:
         return 70.0
+    if target_lower and target_lower in name_lower:
+        # 子串命中要防"短目标落进巨型容器文本":如目标"全部"恰好出现在整段左侧导航
+        # ("首页\n首页\n…全部…")里,该容器会以 70 分冒充匹配,planner 选中后按这段
+        # 乱码名去点击必然失败。只有当控件名**不是远大于目标的大块文本**(容器名长度未
+        # 超目标数倍、且不含换行把多个标签拼在一起)时,才认子串命中。真正的"全部"页签
+        # 名就是"全部",长度相当,照样命中;巨型导航块被排除,退回下面的 token 重合打分。
+        compact_name = "\n" not in name and len(name_lower) <= max(len(target_lower) * 3, len(target_lower) + 6)
+        if compact_name:
+            return 70.0
     target_tokens = set(_tokens(target))
     instruction_tokens = set(_tokens(instruction))
     name_tokens = set(_tokens(name))
@@ -66,9 +100,20 @@ def action_visible(action: dict[str, Any], observation: dict[str, Any]) -> bool:
     if kind == "reach":
         target = str(action.get("target") or "")
         body = str(observation.get("body_text") or "")
-        return bool(target and (target in body or any(
+        if target and (target in body or any(
             _score_control(item, target, target) >= 70 for item in observation.get("controls") or []
-        )))
+        )):
+            return True
+        # 已在目标列表页:目标文字含"列表/清单/list/page"等列表语义,且页面已渲染出
+        # 数据表格或行记录 → 视为已到达(我们通常直接 goto 列表 URL,无需再点任何控件)。
+        # 这堵的是"明明已在列表页、却去点一个同词控件再导航"的空转/误点,
+        # 不是放宽判绿:它只决定"该 reach 动作不必再点",后续断言照常独立判定。
+        list_terms = ("列表", "清单", "list", "page", "页")
+        if target and any(term in target.lower() for term in list_terms) and (
+            observation.get("tables") or observation.get("rows")
+        ):
+            return True
+        return False
     if kind in {"observe", "open_first_record", "select_first_row", "prepare_filter"}:
         return kind != "open_first_record" or bool(observation.get("tables") or observation.get("rows"))
     if kind in {"text", "number", "textarea", "select", "search_select", "date"}:
@@ -186,6 +231,16 @@ class ObservationPlanner:
                        for item in observation.get("controls") or []):
                     return PlannerDecision("execute", {"action": "click", "text": target},
                                            "requested goal is a visible navigation control", .9,
+                                           desired_action=desired)
+                # 已在目标列表页:目标含列表语义且页面已渲染数据表格/行 → 直接发 observe
+                # 核验"已到达",不再去点任何同词控件(历史上这里会错点搜索框而 BLOCKED)。
+                # 这是"已经在页面上了"的到达,不是假通过:后续只读断言仍独立评估。
+                list_terms = ("列表", "清单", "list", "page", "页")
+                if any(term in target.lower() for term in list_terms) and (
+                    observation.get("tables") or observation.get("rows")
+                ):
+                    return PlannerDecision("execute", {"action": "observe", "target": target},
+                                           "already on the target list page; a data table is rendered", .9,
                                            desired_action=desired)
             if desired.get("action") == "search_value" and observation.get("fields"):
                 field = next((item for item in observation.get("fields") or []
@@ -386,6 +441,10 @@ class ObservationPlanner:
             name = _control_name(control)
             if not name or name in self.state.attempted_gateways:
                 continue
+            # 网关必须可点击导航:排除搜索框/输入框等"点了只聚焦"的控件,
+            # 否则会把 placeholder 当导航目标点中 → BLOCKED(历史真实故障)。
+            if not _is_clickable_nav(control):
+                continue
             score = _score_control(control, target, self.instruction)
             if score >= 7:
                 ranked.append((score, name))
@@ -422,6 +481,8 @@ class ObservationPlanner:
         for control in observation.get("controls") or []:
             name = _control_name(control)
             if not name or name in self.state.attempted_gateways or _is_dangerous(control):
+                continue
+            if not _is_clickable_nav(control):
                 continue
             if name in self.instruction:
                 ranked.append((len(name), name))

@@ -55,13 +55,31 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
             headings = []
         body = page.locator("body").inner_text()
         target = str(oracle.get("value") or "详情")
+        url = str(page.url or "")
+        # 详情页到达信号(任一确定性信号成立即算到达,不只认弹窗/只读 input):
+        #  - heading / body 含目标词(弹窗式或标题含"详情"的页面);
+        #  - dialog/drawer 容器存在(抽屉式详情);
+        #  - 只读 input 存在(表单式只读详情);
+        #  - URL 路由落在明确的详情路径(detail/view/详情 + 常见记录标识 id/code);
+        #  - 页面标题/大标题呈"记录编号/单记录详情"形态(如『成本测算:CREQ...』):
+        #    headings 里出现含冒号且带编码(字母+数字)的单记录标题,是全页式详情的强信号。
+        #    真实系统的详情页常是整页导航、标题为记录编号,不含字面"详情",旧断言据此误判。
+        url_is_detail = bool(re.search(r"/(?:detail|view)\b|详情", url, re.I)) and bool(
+            re.search(r"[?&](?:id|code|no|bizId|recordId)=", url, re.I))
+        heading_is_record = any(
+            re.search(r"[：:].*[A-Za-z]{2,}\d{3,}", str(item)) for item in headings)
         actual = {
             "heading": any(target in str(item) for item in headings),
             "body": target in body,
-            "dialog": page.locator("[role=dialog], dialog, .modal, .drawer").count() > 0,
-            "readonly_field": page.locator("input[readonly], textarea[readonly], [aria-readonly='true']").count() > 0,
+            "dialog": page.locator("[role=dialog], dialog, .modal, .drawer, "
+                                   ".hi-v5-drawer, .hi-v5-drawer-content").count() > 0,
+            "readonly_field": page.locator(
+                "input[readonly], textarea[readonly], [aria-readonly='true']").count() > 0,
+            "url_detail": url_is_detail,
+            "record_heading": heading_is_record,
         }
-        ok = bool(actual["heading"] or actual["dialog"] or actual["readonly_field"])
+        ok = bool(actual["heading"] or actual["dialog"] or actual["readonly_field"]
+                  or actual["url_detail"] or actual["record_heading"])
     elif oracle["kind"] == "field_text_equals":
         label = str(oracle.get("value") or "")
         expected = str(oracle.get("expected") or "")
@@ -240,11 +258,53 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
                 table = table.first
             if not table.count():
                 table = page.locator("table").first
-            cell = table.locator("tbody tr").first
-            target = cell.locator("a, [role=link], button").first
-            if not target.count():
-                target = cell.locator("td").first
-            target.click(timeout=4000)
+            # 等待首行真正渲染(虚拟滚动/异步表格首帧为空),再定位可点目标。
+            row = table.locator("tbody tr").first
+            try:
+                row.wait_for(state="visible", timeout=8000)
+            except Exception:
+                pass
+            # 行内"进入详情"的可点控件定位(真实系统该控件常是 <button> 非 <a>):
+            # 一行里可能有多个"查看"(如"招采详情:查看"=信息弹窗,"操作列:查看"=进入详情页)。
+            # 过去取全页首个可见"查看",会误点到招采详情弹窗(只弹 toast、不进详情)。
+            # 正确口径:在**首个含详情控件的数据行**里取详情语义控件,并优先**操作列(最后一个)**
+            # ——操作列是行级操作入口,"进入记录详情"按惯例落在这里;招采详情/关联信息类
+            # "查看"在业务列靠前,不是记录详情入口。只认可见控件,逐级退化,绝不假点。
+            detail_names = ("查看", "详情", "明细", "detail", "view")
+            # 找"首个真正含详情控件的数据行":先用 hi 表格行类名,再退标准 tbody tr。
+            # 关键修复:不要用逗号多选 + .first(可能落到空表头行);逐候选集合找有可见
+            # 详情控件的首行,点它最后一个详情控件。
+            row_selectors = ["tbody tr.hi-v5-table-row", "tbody tr", "tr"]
+            target = None
+            for row_sel in row_selectors:
+                rows = page.locator(row_sel)
+                for ri in range(min(rows.count(), 8)):
+                    data_row = rows.nth(ri)
+                    if not data_row.is_visible():
+                        continue
+                    picked = None
+                    for name in detail_names:
+                        cand = data_row.locator(
+                            f"button:has-text('{name}'), a:has-text('{name}'), "
+                            f"[role=button]:has-text('{name}')")
+                        visible = [cand.nth(i) for i in range(min(cand.count(), 10))
+                                   if cand.nth(i).is_visible()]
+                        if visible:
+                            picked = visible[-1]  # 操作列在行尾 → 取最后一个
+                            break
+                    if picked is not None:
+                        target = picked
+                        break
+                if target is not None:
+                    break
+            if target is None:
+                # 退化:行首单元格里的最后一个链接/按钮,再退行首单元格本身。
+                fallback_row = page.locator("tbody tr.hi-v5-table-row, tbody tr").first
+                target = fallback_row.locator("a, [role=link], button").last
+                if not target.count():
+                    target = fallback_row.locator("td").first
+            target.scroll_into_view_if_needed(timeout=3000)
+            target.click(timeout=5000)
             return {"action": kind, "target": action, "ok": True, "error": ""}
         if kind == "select_first_row":
             row = page.locator("table tbody tr").first

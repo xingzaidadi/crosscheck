@@ -128,7 +128,18 @@ def _structured_actions(value: str) -> list[dict]:
             known_tabs.extend(["整单查询", "明细查询"])
         actions.append({"action": "switch_tabs", "labels": list(dict.fromkeys(known_tabs))})
     elif "切换" in text and "页签" in text:
-        actions.append({"action": "switch_tabs", "labels": []})
+        # 从"切换到X页签/标签页/选项卡"里抽出具体页签名 X,交给 switch_tabs 精确点击
+        # (get_by_role('tab'/'button', name=X) / get_by_text(X, exact)),避免再把裸
+        # "X" 交给模糊匹配——短标签(如"全部")会误命中巨型导航块/全部筛选而点错或失败。
+        tab_labels = []
+        for tab_match in re.finditer(
+            r"切换到\s*[‘’“”\"《》【】]?([^，。；;\s‘’“”\"《》【】]{1,20}?)(?:页签|标签页|选项卡|tab)",
+            text, re.I,
+        ):
+            label = tab_match.group(1).strip()
+            if label and label not in tab_labels:
+                tab_labels.append(label)
+        actions.append({"action": "switch_tabs", "labels": tab_labels})
     for match in re.finditer(
         r"(?:填写|输入|填入|设置)\s*[“‘\"《【]?([^”’\"》】：:，,\s]{1,40})[”’\"》】]?\s*(?:为|成|:|：)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,80})",
         text,

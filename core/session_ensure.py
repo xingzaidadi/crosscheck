@@ -54,3 +54,41 @@ def ensure_batch_sessions(specs, *, ensure_fn=None) -> list[dict]:
         except Exception as e:  # noqa: BLE001
             done.append({"site": prof.site, "action": "error", "error": str(e)[:120]})
     return done
+
+
+def _profile_for_session(session_file: str):
+    """按 session 文件名反查对应 profile(.auth/<site>.json ↔ profile.session_file)。没有则 None。"""
+    from core.profile import load_profile, list_profiles
+    target = Path(session_file).name
+    for name in list_profiles():
+        try:
+            prof = load_profile(name)
+        except Exception:  # noqa: BLE001
+            continue
+        if Path(prof.session_file).name == target:
+            return prof
+    return None
+
+
+def build_refresh_session(session_file: str, *, ensure_fn=None):
+    """为跑批中途 session 失效构造一个「无参自动续签」回调,接给 ApiAdapter.refresh_session。
+
+    闭环:api 层遇 401/403 → 调本回调 → 本回调对该 session 所属站点强制重登(credential/B 模式)、
+    把新 storageState 写回同一 session_file → api 层随后 _load_cookies() 读回新 cookie → 重发安全请求。
+    这把「失效→续签→继续」接成端到端,不再是死代码。
+
+    只对可无人值守重登的 B 模式(credential)站点生效;manual(A 模式)或查不到 profile → 返回 None
+    (不接线,保持旧行为,绝不在跑批中途弹有头浏览器)。凭据经 site_credentials(env 优先、零落盘)取。
+    """
+    prof = _profile_for_session(session_file)
+    if prof is None or prof.login.mode != "credential":
+        return None
+    from core.login import ensure_session
+    from core.config import site_credentials
+    ensure = ensure_fn or ensure_session
+
+    def _refresh() -> None:
+        # force=True 忽略旧态直接重登;check=False 让 api 层用重发请求做实际存活判定,避免双开浏览器。
+        ensure(prof, site_credentials(prof.site), force=True, check=False, session_file=session_file)
+
+    return _refresh

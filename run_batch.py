@@ -78,7 +78,11 @@ def _run_reconcile(spec: ExecSpec, case_dir: Path | None = None) -> tuple[Verdic
         url = spec.request.get("url", "")
         flt = _filters(spec.request.get("body") or {})
         rep["did"].append(f"调用接口 {method} {url}" + (f",筛选 {flt}" if flt else "(默认无筛选)"))
-        ad = make_adapter("api", base_url=spec.base_url, session_file=spec.session)
+        # 中途 session 失效自愈:接一个无参续签回调,api 层遇 401/403 自动重登+重发(仅 B 模式站点)。
+        from core.session_ensure import build_refresh_session
+        refresh = build_refresh_session(spec.session) if spec.session else None
+        ad = make_adapter("api", base_url=spec.base_url, session_file=spec.session,
+                          refresh_session=refresh)
         try:
             ad.setup(); r = ad.call(spec.request, {})
         finally:

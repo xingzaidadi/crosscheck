@@ -106,8 +106,21 @@ def test_navigation_sentence_is_not_misclassified_as_record_open():
         url="https://example.test/orders",
         instruction="打开订单中心，确认订单列表显示，并确认详情页只读",
     ))
-    assert {"action": "click", "text": "订单中心"} in plan.actions
+    # "打开订单中心" 是导航到页面,不是打开第一条记录。导航可表达为 reach{target} 或
+    # click{text};二者同指"到达订单中心",规划器去重后只保留带网关/退伍逻辑的 reach,
+    # 不再同时产出裸 click{text=订单中心}(否则先执行的 click 找不到同名控件会假 BLOCKED)。
+    assert any(
+        (item.get("action") == "reach" and item.get("target") == "订单中心")
+        or (item.get("action") == "click" and item.get("text") == "订单中心")
+        for item in plan.actions
+    )
+    # 关键红线:导航句绝不能被误判成"打开第一条记录"。
     assert not any(item.get("action") == "open_first_record" for item in plan.actions)
+    # 且不再同时存在同名的裸 click(去重后的单一导航动作)。
+    assert not (
+        any(item.get("action") == "reach" and item.get("target") == "订单中心" for item in plan.actions)
+        and any(item.get("action") == "click" and item.get("text") == "订单中心" for item in plan.actions)
+    )
 
 
 def test_explicit_first_record_sentence_keeps_record_action():
