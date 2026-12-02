@@ -96,6 +96,19 @@ def test_credentials_never_written_to_disk():
     assert leaked == [], f"凭据泄漏到磁盘: {leaked}"
 
 
+def test_db_password_from_env():
+    # 库口令同样零落盘:db.yaml 只写连接,口令经 VTA_CRED_DB_<NAME>__PASSWORD 注入、逐键覆盖。
+    d = _empty_workspace()
+    _clear_env()
+    (d / "config").mkdir(parents=True, exist_ok=True)
+    (d / "config" / "db.yaml").write_text(
+        "databases:\n  orders:\n    host: h\n    user: u\n    database: orders\n", encoding="utf-8")
+    assert "password" not in config.db_params("orders")
+    os.environ["VTA_CRED_DB_ORDERS__PASSWORD"] = "dbpwd"
+    assert config.db_params("orders") == {"host": "h", "user": "u", "database": "orders", "password": "dbpwd"}
+    assert config.db_params("missing") is None
+
+
 def main():
     try:
         test_env_only_no_file()
@@ -103,6 +116,7 @@ def main():
         test_env_overrides_yaml()
         test_no_env_falls_back_to_yaml()
         test_credentials_never_written_to_disk()
+        test_db_password_from_env()
         print("test_credentials_env: ALL PASS")
     finally:
         _clear_env()

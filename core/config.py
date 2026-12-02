@@ -27,10 +27,11 @@ def db_config() -> dict[str, Any]:
 
 
 def db_params(name: str) -> dict[str, Any] | None:
-    """按库名取显式连接参数(host/port/user/password/database)。没有则 None。"""
+    """按库名取显式连接参数(host/port/user/password/database)。没有则 None。
+    口令零落盘:环境变量 VTA_CRED_DB_<NAME>__<KEY>(如 VTA_CRED_DB_ORDERS__PASSWORD)逐键覆盖 db.yaml。"""
     cfg = _load("db.yaml")
     dbs = cfg.get("databases") or {}
-    p = dbs.get(name)
+    p = {**(dbs.get(name) or {}), **_env_credentials(f"db_{name}")}
     if not p:
         return None
     # 挡掉占位

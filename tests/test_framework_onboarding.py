@@ -274,3 +274,47 @@ def test_sitemap_page_structure_closes_ui_binding_by_unique_terms(tmp_path: Path
     assert plan["binding_candidates"][0]["target"] == "/app#/orders"
     # 判定缺口不受页面结构影响
     assert sum(g["type"] == "ORACLE_REVIEW_REQUIRED" for g in plan["gap_report"]["gaps"]) == 2
+
+
+def _record(root: Path, name: str, method: str, url: str, body, response) -> None:
+    case = root / name / "cases" / "c"
+    case.mkdir(parents=True)
+    (case / "api_request.json").write_text(json.dumps({"method": method, "url": url, "body": body}), encoding="utf-8")
+    (case / "api_response.json").write_text(json.dumps(response), encoding="utf-8")
+
+
+def test_fixture_recipe_drafts_from_recorded_traffic_are_review_only(tmp_path: Path):
+    from core.fixture_draft import condition_states, draft_state_recipes, load_observations
+    from core.gap_resolutions import write_template
+    runs = tmp_path / "runs"
+    ok = lambda data: {"success": True, "data": data}  # noqa: E731
+    # 建单:请求体单号为空,响应给出单号/版本 -> NEW
+    _record(runs, "r1", "POST", "https://h.example/x/api/doc/create", {"code": "", "version": 1, "key": "k1"},
+            ok({"code": "D000001", "version": 0, "docStatus": "NEW"}))
+    # 撤回:请求体引用了建单响应里的单号(占位) -> 两步草稿
+    _record(runs, "r2", "POST", "/x/api/doc/recall", {"code": "{{code}}", "version": "{{ver}}", "idempotencyKey": "z",
+                                                       "password": "p"}, ok({"code": "D000001", "docStatus": "RECALLED"}))
+    # 失败调用、查询调用不作证据
+    _record(runs, "r3", "POST", "/x/api/doc/close", {"code": "D000001"}, {"success": False, "data": None})
+    _record(runs, "r4", "GET", "/x/api/doc/detail/D000001", None, ok({"docStatus": "CLOSED"}))
+    obs = load_observations(runs)
+    drafts = draft_state_recipes(obs)
+    assert sorted(drafts) == ["NEW", "RECALLED"]
+    assert drafts["NEW"]["unknown_intermediate"] is False
+    recall = drafts["RECALLED"]
+    assert [s["url"] for s in recall["steps"]] == ["/x/api/doc/create", "/x/api/doc/recall"]
+    assert recall["steps"][0]["capture"] == {"ref_code": "data.code", "ref_version": "data.version"}
+    body = recall["steps"][1]["body"]
+    assert body["code"] == "{{ref_code}}" and body["version"] == "{{ref_version}}"
+    assert body["idempotencyKey"] == "{{marker}}" and body["password"] == "[redacted]"
+    assert recall["unknown_intermediate"] is True and recall["unbound_vars"] == []
+    # 可复现:同输入同输出
+    assert fingerprint(drafts) == fingerprint(draft_state_recipes(load_observations(runs)))
+    assert condition_states("1. 分别准备 RECALLED、CLOSED 单据", drafts) == ["RECALLED"]
+    # 只预填模板,不闭合缺口
+    report = {"gaps": [{"gap_id": "g1", "type": "FIXTURE_MISSING", "layer": "fixture", "case_id": "c", "reason": "r"}]}
+    path = write_template(report, tmp_path / "t.yaml", None,
+                          {"g1": [{"key": "state_recipe_draft:RECALLED", "state": "RECALLED", **recall}]})
+    row = yaml.safe_load(path.read_text(encoding="utf-8"))["resolutions"][0]
+    assert row["status"] == "pending" and row["value"]["strategy"] == ""
+    assert row["value"]["drafted_candidates"][0]["state"] == "RECALLED"

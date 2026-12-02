@@ -126,8 +126,8 @@ def apply_resolutions(plan: dict[str, Any], data: dict[str, Any]) -> tuple[dict[
 
 def write_template(gap_report: dict[str, Any], output: str | Path,
                    existing: dict[str, Any] | None = None,
-                   oracle_drafts: dict[str, list[dict[str, str]]] | None = None) -> Path:
-    """oracle_drafts: {gap_id: 判定候选},只预填 value,status 仍为 pending,不改变缺口状态。"""
+                   drafts: dict[str, list[dict[str, Any]]] | None = None) -> Path:
+    """drafts: {gap_id: 候选}(ui 判定候选 / 造数配方草稿),只预填 value,status 仍为 pending,不改变缺口状态。"""
     rows = []
     mapping = {"BINDING_REVIEW_REQUIRED": "binding", "ORACLE_REVIEW_REQUIRED": "oracle",
                "FIXTURE_MISSING": "fixture", "ENVIRONMENT_MISSING": "environment",
@@ -140,7 +140,7 @@ def write_template(gap_report: dict[str, Any], output: str | Path,
         value_template = {"binding": {"target": ""}, "oracle": {"operator": "", "expected": None},
                           "fixture": {"strategy": "", "recipe": ""}, "environment": {"resource": ""},
                           "business_input": {"fact": ""}, "manual": {}}[resolution_type]
-        draft = (oracle_drafts or {}).get(gap["gap_id"])
+        draft = (drafts or {}).get(gap["gap_id"])
         if draft:
             value_template = {**value_template, "drafted_candidates": draft}
         rows.append({"gap_id": gap["gap_id"], "resolution_type": resolution_type,

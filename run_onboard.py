@@ -74,6 +74,10 @@ def cmd_onboard(args: argparse.Namespace) -> int:
                    "resolutions": resolution_data, "suite_asset_fingerprint": suite_assets.get("fingerprint", "")}
     if evidence:
         input_value["evidence"] = evidence
+    from core.fixture_draft import draft_state_recipes, load_observations
+    recipe_drafts = draft_state_recipes(load_observations(workspace / "runs"))
+    if recipe_drafts:
+        input_value["recipe_drafts"] = fingerprint(recipe_drafts)
     input_fingerprint = fingerprint(input_value)
     onboarding_id = f"onboarding-{input_fingerprint[:16]}"
     output = workspace / "onboarding" / onboarding_id
@@ -111,7 +115,18 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     oracle_drafts = {gap["gap_id"]: drafted for gap in plan["gap_report"]["gaps"]
                      if gap["type"] == "ORACLE_REVIEW_REQUIRED" and gap["layer"] == "ui"
                      for drafted in [draft_ui_oracles(expected_by_case.get(gap["case_id"], ""))] if drafted}
-    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data, oracle_drafts)
+    from core.fixture_draft import condition_states
+    condition_by_case = {case.case_id: case.preconditions for case in cases}
+    fixture_drafts = {gap["gap_id"]: [{"key": f"state_recipe_draft:{state}", "state": state, **recipe_drafts[state]}
+                                      for state in states]
+                      for gap in plan["gap_report"]["gaps"] if gap["type"] == "FIXTURE_MISSING"
+                      for states in [condition_states(condition_by_case.get(gap["case_id"], ""), recipe_drafts)] if states}
+    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data,
+                   {**oracle_drafts, **fixture_drafts})
+    _write_json(output / "fixture_recipe_drafts.json", {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW",
+                                                        "recipes": recipe_drafts, "gaps": len(fixture_drafts),
+                                                        "drafts": {gap_id: [d["state"] for d in items]
+                                                                   for gap_id, items in fixture_drafts.items()}})
     _write_json(output / "ui_oracle_drafts.json", {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW",
                                                    "gaps": len(oracle_drafts), "drafts": oracle_drafts})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
@@ -202,6 +217,21 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_draft_fixtures(args) -> int:
+    """从已录制的接口流量起草造数配方(只出草稿,不写入 state_recipes)。"""
+    from core.fixture_draft import draft_state_recipes, load_observations
+    workspace = Path(args.workspace)
+    drafts = draft_state_recipes(load_observations(workspace / "runs"))
+    if args.state:
+        drafts = {k: v for k, v in drafts.items() if k in set(args.state.split(","))}
+    payload = {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW", "recipes": drafts}
+    if args.output:
+        _write_json(Path(args.output), payload)
+    print(json.dumps({"states": sorted(drafts), "output": args.output or ""}, ensure_ascii=False)
+          if args.output else json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Discover a system or run deterministic full-suite onboarding")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -234,6 +264,12 @@ def main() -> int:
     scan.add_argument("--readiness-out", default=None, help="readiness yaml path (default workspace/readiness-<site>.yaml)")
     scan.add_argument("--evidence-out", default=None, help="probe evidence json path (default workspace/evidence-<site>.json), feeds onboard --evidence")
     scan.set_defaults(func=cmd_scan)
+
+    draft = sub.add_parser("draft-fixtures", help="draft state recipes from recorded api traffic (review-only)")
+    draft.add_argument("--workspace", default="workspace", help="workspace root (reads <workspace>/runs)")
+    draft.add_argument("--state", default=None, help="comma-separated states to keep")
+    draft.add_argument("--output", default=None, help="write drafts json here instead of stdout")
+    draft.set_defaults(func=cmd_draft_fixtures)
 
     args = parser.parse_args()
     if args.workspace:
