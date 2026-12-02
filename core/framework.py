@@ -329,6 +329,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
                         for cid, eps in ((evidence or {}).get("spec_endpoints") or {}).items()}
     spec_oracles = {str(cid): set(layers or []) for cid, layers in ((evidence or {}).get("spec_oracles") or {}).items()}
     spec_fixtures = {str(cid): str(src) for cid, src in ((evidence or {}).get("spec_fixtures") or {}).items() if src}
+    spec_ui = {str(cid): str(entry) for cid, entry in ((evidence or {}).get("spec_ui_entries") or {}).items() if entry}
     recipe_state_set = {str(s).lower() for s in ((evidence or {}).get("recipe_states") or [])}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
@@ -372,6 +373,10 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
                     evidence_status = "CONTRACT"
                 if probed:
                     targets = probed[:1]
+            elif layer == "ui" and not imported_binding:
+                ui_entry = spec_ui.get(case.case_id) or spec_ui.get(case.source_key)
+                if ui_entry:
+                    probed, evidence_status, targets = [ui_entry], "SPEC", [ui_entry]
             binding_status = "REVIEWED" if imported_verified else (evidence_status or ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
             confidence = 1.0 if imported_verified else (
                 0.9 if evidence_status == "PROBED" else

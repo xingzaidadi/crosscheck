@@ -50,7 +50,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         evidence = {**(evidence or {}), "recipe_states": _states}
     if args.contracts or args.specs:
         from core.readiness import (contract_endpoints as _contract_eps, spec_endpoints as _spec_eps,
-                                    spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles)
+                                    spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles,
+                                    spec_ui_entries as _spec_ui)
         evidence = dict(evidence or {})
         if args.contracts:
             evidence["contract_endpoints"] = sorted(_contract_eps(load_document(args.contracts)))
@@ -58,6 +59,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
             spec_dirs = [Path(d) for d in args.specs.split(",") if d]
             evidence["spec_endpoints"] = {cid: sorted(eps) for cid, eps in _spec_eps(spec_dirs).items()}
             evidence["spec_oracles"] = _spec_oracles(spec_dirs)
+            evidence["spec_ui_entries"] = _spec_ui(spec_dirs)
             evidence["spec_fixtures"] = _spec_fixtures(spec_dirs, workspace / "knowledge_base" / "state_recipes")
     resolution_data = load_resolutions(args.resolutions) if args.resolutions else None
     input_value = {"cases": load_document(cases_path), "requirements": requirements, "profile": profile,
@@ -96,7 +98,14 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     _write_json(output / "binding_candidates" / "all.json", plan["binding_candidates"])
     _write_json(output / "resolution_audit.json", resolution_audit)
     _write_json(output / "resolved_configuration.json", resolution_audit.get("resolved_assets", {}))
-    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data)
+    from core.ui_oracle_draft import draft_ui_oracles
+    expected_by_case = {case.case_id: case.expected for case in cases}
+    oracle_drafts = {gap["gap_id"]: drafted for gap in plan["gap_report"]["gaps"]
+                     if gap["type"] == "ORACLE_REVIEW_REQUIRED" and gap["layer"] == "ui"
+                     for drafted in [draft_ui_oracles(expected_by_case.get(gap["case_id"], ""))] if drafted}
+    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data, oracle_drafts)
+    _write_json(output / "ui_oracle_drafts.json", {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW",
+                                                   "gaps": len(oracle_drafts), "drafts": oracle_drafts})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
     _write_json(output / "execution_plan.json", {"schema_version": 1, "mode": "ready_only",
                                                   "case_ids": ready_ids})

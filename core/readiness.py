@@ -211,6 +211,16 @@ def contract_endpoints(contracts: Any) -> set[str]:
     return {e for e in out if e}
 
 
+_LAYER_SUFFIX = re.compile(r'-(?:ui|api|db|event|mq)$', re.I)
+
+
+def _spec_case_key(data: dict, path: Path) -> str:
+    """规格对应的用例键:canonical_case_key 优先,否则 case_id/文件名去掉分层后缀(如 X-UI -> X)。"""
+    if data.get('canonical_case_key'):
+        return str(data['canonical_case_key'])
+    return _LAYER_SUFFIX.sub('', str(data.get('case_id') or path.stem))
+
+
 def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
     '''可跑规格目录 -> {case_id: 接口集合}(读 request.url / endpoints,纯读、零业务)。'''
     import yaml
@@ -226,7 +236,7 @@ def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
                 continue
             if not isinstance(data, dict):
                 continue
-            cid = str(data.get('case_id') or f.stem)
+            cid = _spec_case_key(data, f)
             eps: set[str] = set()
             req = data.get('request')
             if isinstance(req, dict) and req.get('url'):
@@ -245,13 +255,16 @@ def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
 _ASSERTION_LAYER = {'db': 'db', 'response': 'api', 'roundtrip': 'api', 'idempotent': 'api',
                     'api': 'api', 'ui': 'ui', 'event': 'event', 'mq': 'mq'}
 _VERIFIED = {'human_verified', 'approved', 'verified'}
+# 执行器认可的 UI 判定键(与 suite_execution 的 ui_oracle 判定同口径)
+_UI_ORACLE_KEYS = ('extract', 'visibility_asserts', 'value_asserts', 'field_asserts', 'expect_validation')
 
 
 def spec_oracle_layers(spec_dirs) -> dict[str, list[str]]:
     '''可跑规格目录 -> {case_id: [有断言的层]}(纯读、零业务)。
 
     只认人工核验过的规格(verify_status ∈ human_verified/approved/verified),
-    且断言键非空才算该层有断言来源;未核验或空断言不计,避免把草稿当判定依据。'''
+    且断言键非空才算该层有断言来源;ui 层另认 ui.<extract|visibility_asserts|value_asserts|
+    field_asserts|expect_validation>。未核验或空断言不计,避免把草稿当判定依据。'''
     import yaml
     out: dict[str, set[str]] = {}
     for d in spec_dirs or []:
@@ -266,12 +279,40 @@ def spec_oracle_layers(spec_dirs) -> dict[str, list[str]]:
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
             asr = data.get('assertions') or data.get('engine_assertions') or {}
-            if not isinstance(asr, dict):
-                continue
-            layers = {_ASSERTION_LAYER[k] for k, v in asr.items() if k in _ASSERTION_LAYER and v}
+            layers = {_ASSERTION_LAYER[k] for k, v in asr.items() if k in _ASSERTION_LAYER and v} \
+                if isinstance(asr, dict) else set()
+            ui = data.get('ui')
+            if isinstance(ui, dict) and any(ui.get(k) for k in _UI_ORACLE_KEYS):
+                layers.add('ui')
             if layers:
-                out.setdefault(str(data.get('case_id') or f.stem), set()).update(layers)
+                out.setdefault(_spec_case_key(data, f), set()).update(layers)
     return {cid: sorted(v) for cid, v in out.items()}
+
+
+def spec_ui_entries(spec_dirs) -> dict[str, str]:
+    '''可跑规格目录 -> {case_id: 页面入口 path}(纯读、零业务)。
+
+    只认人工核验过、且 ui.page_url 与 ui.actions/page_model 都齐的规格:有入口没操作不算可绑定。'''
+    import yaml
+    from urllib.parse import urlparse
+    out: dict[str, str] = {}
+    for d in spec_dirs or []:
+        p = Path(d)
+        if not p.is_dir():
+            continue
+        for f in sorted(p.glob('*.yaml')):
+            try:
+                data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
+            except Exception:
+                continue
+            if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
+                continue
+            ui = data.get('ui')
+            if not isinstance(ui, dict) or not ui.get('page_url') or not (ui.get('actions') or ui.get('page_model')):
+                continue
+            page = urlparse(str(ui['page_url']))
+            out.setdefault(_spec_case_key(data, f), (page.path or '/') + (f'#{page.fragment}' if page.fragment else ''))
+    return out
 
 
 def spec_fixture_cases(spec_dirs, recipes_dir=None) -> dict[str, str]:
@@ -294,7 +335,7 @@ def spec_fixture_cases(spec_dirs, recipes_dir=None) -> dict[str, str]:
                 continue
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
-            cid = str(data.get('case_id') or f.stem)
+            cid = _spec_case_key(data, f)
             state = str(data.get('prepare_state') or '')
             if data.get('data_prep'):
                 out.setdefault(cid, 'data_prep')

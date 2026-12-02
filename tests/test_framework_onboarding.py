@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import yaml
+
 from core.framework import (CanonicalCase, build_capability_graph, fingerprint,
                             load_suite_assets, plan_onboarding, schemas, validate_document)
 
@@ -144,6 +146,50 @@ def test_state_recipe_closes_pure_state_precondition(tmp_path: Path):
     plan = plan_onboarding(cases, graph, profile, None, {"recipe_states": sorted(states)})
     assert [g["case_id"] for g in plan["gap_report"]["gaps"] if g["type"] == "FIXTURE_MISSING"] == ["suite/C2-2"]
     assert plan["fixture_requirements"][0]["preferred_strategy"] == "state_recipe:pending"
+
+
+def test_verified_ui_specs_close_ui_binding_and_oracle(tmp_path: Path):
+    from core.readiness import spec_oracle_layers, spec_ui_entries
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    # 分层后缀 -UI 归到原用例键;入口+操作+判定齐全
+    (specs / "C1.yaml").write_text(
+        "case_id: C1-UI\nverify_status: human_verified\nui:\n  page_url: https://h.example/app/list#/x\n"
+        "  actions:\n  - {click: 查询}\n  visibility_asserts:\n  - {label: 查询, present: true}\n", encoding="utf-8")
+    # 只有入口没有操作、没有判定 -> 都不算
+    (specs / "C2.yaml").write_text("case_id: C2\nverify_status: human_verified\nui:\n  page_url: https://h.example/a\n",
+                                   encoding="utf-8")
+    # 草稿不算
+    (specs / "C3.yaml").write_text(
+        "case_id: C3\nverify_status: draft\nui:\n  page_url: https://h.example/a\n  actions: [x]\n"
+        "  expect_validation: [必填]\n", encoding="utf-8")
+    assert spec_ui_entries([specs]) == {"C1": "/app/list#/x"}
+    assert spec_oracle_layers([specs]) == {"C1": ["ui"]}
+    profile = {"base_url": "https://example.invalid", "ui": {"enabled": True}}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase(f"suite/C{i}-{i}", "T", f"C{i}", "P1", ["q"], ["ui"], "none") for i in (1, 2)]
+    plan = plan_onboarding(cases, graph, profile, None,
+                           {"spec_ui_entries": spec_ui_entries([specs]), "spec_oracles": spec_oracle_layers([specs])})
+    left = sorted((g["case_id"], g["type"]) for g in plan["gap_report"]["gaps"])
+    assert left == [("suite/C2-2", "BINDING_REVIEW_REQUIRED"), ("suite/C2-2", "ORACLE_REVIEW_REQUIRED")]
+    assert plan["binding_candidates"][0]["status"] == "SPEC"
+    assert plan["binding_candidates"][0]["target"] == "/app/list#/x"
+
+
+def test_ui_oracle_drafts_prefill_template_but_never_close(tmp_path: Path):
+    from core.gap_resolutions import write_template
+    from core.ui_oracle_draft import draft_ui_oracles
+    drafts = draft_ui_oracles('1. 未勾选提示“请先勾选”  2. 批量按钮置灰 3. 供应商自动带出 4. 合计金额正确 5. 后台记日志')
+    assert [d["key"] for d in drafts] == ["ui.expect_validation", "ui.visibility_asserts",
+                                         "ui.field_asserts", "ui.value_asserts"]
+    assert drafts[0]["expected"] == "请先勾选"
+    assert draft_ui_oracles("后台记日志") == []
+    report = {"gaps": [{"gap_id": "g1", "type": "ORACLE_REVIEW_REQUIRED", "layer": "ui", "case_id": "c",
+                        "reason": "r"}]}
+    path = write_template(report, tmp_path / "t.yaml", None, {"g1": drafts})
+    row = yaml.safe_load(path.read_text(encoding="utf-8"))["resolutions"][0]
+    assert row["status"] == "pending"
+    assert row["value"]["drafted_candidates"][0]["key"] == "ui.expect_validation"
 
 
 def test_canonical_schema_validation_is_real():
