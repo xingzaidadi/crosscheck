@@ -70,7 +70,9 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         _write_json(canonical_dir / filename, case.to_dict())
 
     graph = build_capability_graph(profile, workspace)
-    plan = plan_onboarding(cases, graph, profile, suite_assets, evidence)
+    from core.gap_rules import RuleBook
+    rule_book = RuleBook(evidence)
+    plan = plan_onboarding(cases, graph, profile, suite_assets, evidence, rule_book)
     resolution_audit = {"schema_version": 1, "status": "NOT_PROVIDED", "submitted": 0, "approved": 0}
     if args.resolutions:
         plan, resolution_audit = apply_resolutions(plan, resolution_data)
@@ -94,7 +96,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     for key, artifact in draft_artifacts.items():
         _write_json(output / f"{key}_drafts.json", artifact)
     _write_json(output / "onboard_plugins.json", {"schema_version": 1, "evidence_reader": evidence_report,
-                                                  "gap_drafter": input_errors + draft_report})
+                                                  "gap_drafter": input_errors + draft_report,
+                                                  "gap_rule": rule_book.report()})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
     _write_json(output / "execution_plan.json", {"schema_version": 1, "mode": "ready_only",
                                                   "case_ids": ready_ids})

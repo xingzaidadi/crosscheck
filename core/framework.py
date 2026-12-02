@@ -320,12 +320,11 @@ def _gap(case_id: str, layer: str, kind: str, reason: str) -> dict[str, Any]:
 
 def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile: dict[str, Any],
                     suite_assets: dict[str, Any] | None = None,
-                    evidence: dict[str, Any] | None = None) -> dict[str, Any]:
-    from core.gap_rules import active_rules
+                    evidence: dict[str, Any] | None = None, rule_book: Any = None) -> dict[str, Any]:
+    """rule_book:可传入 core.gap_rules.RuleBook 以便调用方事后取规则报告;不传则内部新建。"""
+    from core.gap_rules import RuleBook
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
-    binding_rules = active_rules("binding", evidence)
-    oracle_rules = active_rules("oracle", evidence)
-    fixture_rules = active_rules("fixture", evidence)
+    book = rule_book if rule_book is not None else RuleBook(evidence)
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -354,10 +353,10 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             probed: list[str] = []
             evidence_status = ""
             confidence = 0.0
-            for rule, prepared in ([] if imported_binding else binding_rules):
+            for key, rule, prepared in ([] if imported_binding else book.rules("binding")):
                 if rule.layer != layer:
                     continue
-                matched = list(rule.match(case, prepared) or [])
+                matched = [str(t) for t in (book.match(key, rule, case, prepared) or [])]
                 if matched:
                     probed, evidence_status, targets, confidence = matched, rule.status, matched[:1], rule.confidence
                     break
@@ -374,8 +373,8 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             oracle_kind = "cross_layer_reconciliation" if len(case.required_layers) > 1 else f"{layer}_response"
             oracle_config = profile.get("oracles") or {}
             imported_oracle = ((suite_assets.get("oracles") or {}).get(case.source_key) or {}).get(layer)
-            oracle_rule = next((rule for rule, prepared in oracle_rules
-                                if rule.layer in ("*", layer) and rule.match(case, prepared, layer)), None)
+            oracle_rule = next((rule for key, rule, prepared in book.rules("oracle")
+                                if rule.layer in ("*", layer) and book.match(key, rule, case, prepared, layer)), None)
             reviewed_oracle = bool(imported_oracle and imported_oracle.get("verified")) or (
                 isinstance(oracle_config, dict) and bool(oracle_config.get(layer)))
             oracle_ready = reviewed_oracle or bool(oracle_rule)
@@ -401,8 +400,9 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         if imported_verified:
             preferred = f"suite_asset:{imported_verified[0]['fixture_id']}"
         self_prepared: set[str] = set()
-        for rule, prepared in ([] if configured else fixture_rules):
-            source, covered = rule.match(condition, [by_id[cid] for cid in consumers], prepared)
+        for key, rule, prepared in ([] if configured else book.rules("fixture")):
+            source, covered = book.match(key, rule, condition, [by_id[cid] for cid in consumers], prepared,
+                                         miss=(None, set()))
             self_prepared |= set(covered or ())
             if source and not configured:
                 configured, preferred = True, source

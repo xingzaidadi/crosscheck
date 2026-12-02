@@ -8,6 +8,7 @@ plan_onboarding 只管流程(逐用例逐层出绑定/判定、按前置条件�
   stage="fixture"  match(condition, consumers, prepared) -> (整组造数来源|None, {已自带造数的 case_id});
                    整组来源命中则该前置条件闭合;否则自带造数的用例不出缺口。
 同 stage/layer 下按 (priority, key) 依次尝试,先命中者生效;已导入的人工核验资产恒优先于规则。
+规则出错当作未命中,不拖垮 onboard;每条规则的 active / hits / errors 写进 onboard_plugins.json 的 gap_rule 段。
 
 新证据类型 = 一个 evidence_reader(证据从哪来)+ 一条 gap_rule(凭什么算闭合),整体放进
 workspace/plugins/*.py 即生效,不改 framework / run_onboard。
@@ -31,20 +32,63 @@ class GapRule:
     confidence: float = 0.7
 
 
+class RuleBook:
+    """一次 plan 用到的全部规则:prepare/match 出错都隔离(当作未命中)并记账,命中次数可查。
+    report() 写进 onboard_plugins.json,用来排查哪条规则没生效、哪条报错。"""
+
+    _MAX_ERRORS = 5
+
+    def __init__(self, evidence: dict | None):
+        self._stats: dict[str, dict] = {}
+        self._active: dict[str, list[tuple[str, GapRule, Any]]] = {}
+        for key in registry.keys("gap_rule"):
+            rule = registry.resolve("gap_rule", key)
+            if not isinstance(rule, GapRule):
+                self._stats[key] = {"key": key, "active": False, "hits": 0,
+                                    "errors": [f"not a GapRule: {type(rule).__name__}"]}
+                continue
+            stat = self._stats[key] = {"key": key, "stage": rule.stage, "layer": rule.layer,
+                                       "priority": rule.priority, "status": rule.status,
+                                       "active": False, "hits": 0, "errors": []}
+            try:
+                prepared = rule.prepare(evidence or {})
+            except Exception as exc:  # noqa: BLE001
+                self._error(key, "prepare", exc)
+                continue
+            if prepared:
+                stat["active"] = True
+                self._active.setdefault(rule.stage, []).append((key, rule, prepared))
+        for rules in self._active.values():
+            rules.sort(key=lambda item: (item[1].priority, item[0]))
+
+    def _error(self, key: str, phase: str, exc: Exception) -> None:
+        errors = self._stats[key]["errors"]
+        message = f"{phase}: {type(exc).__name__}: {exc}"
+        if message not in errors and len(errors) < self._MAX_ERRORS:
+            errors.append(message)
+
+    def rules(self, stage: str) -> list[tuple[str, GapRule, Any]]:
+        """某 stage 的可用规则 [(key, rule, prepared)],按 (priority, key) 排好。"""
+        return self._active.get(stage, [])
+
+    def match(self, key: str, rule: GapRule, *args, miss: Any = None) -> Any:
+        """调 rule.match(*args)(参数按 stage 约定,含 prepared);出错返回 miss 并记账,命中计数。"""
+        try:
+            result = rule.match(*args)
+        except Exception as exc:  # noqa: BLE001
+            self._error(key, "match", exc)
+            return miss
+        if (result[0] if rule.stage == "fixture" and isinstance(result, tuple) else result):
+            self._stats[key]["hits"] += 1
+        return result
+
+    def report(self) -> list[dict]:
+        return [self._stats[key] for key in sorted(self._stats)]
+
+
 def active_rules(stage: str, evidence: dict | None) -> list[tuple[GapRule, Any]]:
     """本次证据下可用的规则(已 prepare),按 (priority, key) 排好。prepare 出错的规则当作不可用。"""
-    out = []
-    for key in registry.keys("gap_rule"):
-        rule = registry.resolve("gap_rule", key)
-        if not isinstance(rule, GapRule) or rule.stage != stage:
-            continue
-        try:
-            prepared = rule.prepare(evidence or {})
-        except Exception:  # noqa: BLE001
-            continue
-        if prepared:
-            out.append((rule.priority, key, rule, prepared))
-    return [(rule, prepared) for _p, _k, rule, prepared in sorted(out, key=lambda x: (x[0], x[1]))]
+    return [(rule, prepared) for _key, rule, prepared in RuleBook(evidence).rules(stage)]
 
 
 def _by_case(mapping: dict, case) -> Any:

@@ -272,4 +272,52 @@ def test_new_evidence_type_with_its_gap_rule_ships_as_one_plugin(tmp_path: Path)
     assert (binding["status"], binding["target"], binding["confidence"]) == ("VIEW", "v_record_daily", 0.75)
     oracle = next(r for r in json.loads((plugged / "oracle_plan.json").read_text(encoding="utf-8")) if r["layer"] == "db")
     assert oracle["status"] == "VIEW"
+    rules = {r["key"]: r for r in json.loads((plugged / "onboard_plugins.json").read_text(encoding="utf-8"))["gap_rule"]}
+    assert (rules["db.view_catalog"]["hits"], rules["oracle.view_catalog"]["hits"]) == (1, 1)
     assert onboard(ws).name == plugged.name
+
+
+_BROKEN_RULE_PLUGIN = '''
+from core.registry import register
+from core.gap_rules import GapRule
+
+register("gap_rule", "db.bad_prepare", GapRule("binding", "db", 1, lambda ev: 1 / 0, lambda case, p: ["x"], "BAD"))
+register("gap_rule", "db.bad_match", GapRule("binding", "db", 2, lambda ev: {"on": 1},
+                                             lambda case, p: [][0], "BAD"))
+register("gap_rule", "oracle.bad_match", GapRule("oracle", "*", 1, lambda ev: {"on": 1},
+                                                 lambda case, p, layer: {}["k"], "BAD"))
+register("gap_rule", "fixture.bad_match", GapRule("fixture", "fixture", 1, lambda ev: {"on": 1},
+                                                  lambda condition, consumers, p: 1 / 0))
+register("gap_rule", "zz.not_a_rule", object())
+'''
+
+
+def test_broken_gap_rules_are_isolated_and_reported(tmp_path: Path):
+    cases, profile = _write_dataset(tmp_path, "rules", "records", "/api/records")
+    cases.write_text("case_id,name,preconditions,steps,expected,level\n"
+                     "C1,q,existing data,call /api/records,数据库 records 新增一行,P1\n", encoding="utf-8")
+    profile.write_text(yaml.safe_dump({"suite_id": "rules", "base_url": "https://example.invalid",
+                                       "db": {"readonly": "rules-db"}}), encoding="utf-8")
+
+    def onboard(workspace: Path) -> Path:
+        command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
+                   "--profile", str(profile), "--workspace", str(workspace)]
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                              check=True).stdout)["output"])
+
+    plain = onboard(tmp_path / "plain")
+    ws = tmp_path / "broken"
+    (ws / "plugins").mkdir(parents=True)
+    (ws / "plugins" / "bad.py").write_text(_BROKEN_RULE_PLUGIN, encoding="utf-8")
+    broken = onboard(ws)
+    # 坏规则当作未命中:缺口与不装插件完全一致
+    for name in ("gap_report.json", "binding_candidates/all.json", "oracle_plan.json", "fixture_requirements.json"):
+        assert (plain / name).read_text(encoding="utf-8") == (broken / name).read_text(encoding="utf-8"), name
+    report = {r["key"]: r for r in json.loads((broken / "onboard_plugins.json").read_text(encoding="utf-8"))["gap_rule"]}
+    assert report["db.bad_prepare"]["active"] is False and report["db.bad_prepare"]["errors"][0].startswith("prepare:")
+    for key in ("db.bad_match", "oracle.bad_match", "fixture.bad_match"):
+        assert report[key]["active"] is True and report[key]["hits"] == 0
+        assert report[key]["errors"] and report[key]["errors"][0].startswith("match:"), key
+    assert report["zz.not_a_rule"]["errors"] == ["not a GapRule: object"]
+    # 内置规则也在报告里,无证据时不活跃
+    assert report["db.schema"]["active"] is False and report["db.schema"]["errors"] == []
