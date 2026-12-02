@@ -93,6 +93,59 @@ def test_spec_assertions_close_oracle_gap(tmp_path: Path):
     assert closed["oracle_plan"][0]["status"] == "SPEC"
 
 
+def test_spec_preparation_closes_fixture_gap(tmp_path: Path):
+    from core.readiness import spec_fixture_cases
+    specs, recipes = tmp_path / "specs", tmp_path / "recipes"
+    specs.mkdir()
+    recipes.mkdir()
+    (recipes / "flow.json").write_text('{"states": {"READY": {"steps": [{"method": "POST", "url": "/x/api/a"}]}}}',
+                                       encoding="utf-8")
+    (specs / "C1.yaml").write_text("case_id: C1\nverify_status: human_verified\n"
+                                   "data_prep:\n- method: POST\n  url: /x/api/a\n", encoding="utf-8")
+    (specs / "C2.yaml").write_text("case_id: C2\nverify_status: human_verified\nfeature: flow\n"
+                                   "prepare_state: READY\n", encoding="utf-8")
+    (specs / "C3.yaml").write_text("case_id: C3\nverify_status: human_verified\nfeature: flow\n"
+                                   "prepare_state: MISSING\n", encoding="utf-8")
+    (specs / "C4.yaml").write_text("case_id: C4\nverify_status: draft\n"
+                                   "data_prep:\n- method: POST\n  url: /x/api/a\n", encoding="utf-8")
+    preps = spec_fixture_cases([specs], recipes)
+    assert preps == {"C1": "data_prep", "C2": "state_recipe:READY"}
+    profile = {"base_url": "https://example.invalid"}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase(f"suite/C{i}-{i}", "T", f"C{i}", "P1", ["q"], ["api"], f"state {i}") for i in range(1, 5)]
+    closed = plan_onboarding(cases, graph, profile, None, {"spec_fixtures": preps})
+    missing = sorted(g["case_id"] for g in closed["gap_report"]["gaps"] if g["type"] == "FIXTURE_MISSING")
+    assert missing == ["suite/C3-3", "suite/C4-4"]
+    strategies = {f["consumers"][0]: f["preferred_strategy"] for f in closed["fixture_requirements"]}
+    assert strategies["suite/C2-2"] == "spec:state_recipe:READY"
+    # shared precondition: one consumer covered, one not -> only uncovered one gaps
+    shared = [CanonicalCase("suite/C1-1", "T", "C1", "P1", ["q"], ["api"], "same"),
+              CanonicalCase("suite/C4-4", "T", "C4", "P1", ["q"], ["api"], "same")]
+    part = plan_onboarding(shared, graph, profile, None, {"spec_fixtures": preps})
+    assert [g["case_id"] for g in part["gap_report"]["gaps"] if g["type"] == "FIXTURE_MISSING"] == ["suite/C4-4"]
+
+
+def test_state_recipe_closes_pure_state_precondition(tmp_path: Path):
+    from core.readiness import condition_recipe_states, recipe_states
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    (recipes / "flow.json").write_text('{"states": {"PENDING": {"steps": [{"url": "/x/api/a"}]}, '
+                                       '"EMPTY": {"steps": []}}}', encoding="utf-8")
+    states = recipe_states(recipes)
+    assert states == {"pending"}
+    assert condition_recipe_states("1. 单据处于 pending", states) == ["pending"]
+    assert condition_recipe_states("1. 单据处于 PENDING 2. 当前用户具备撤回权限", states) == []
+    assert condition_recipe_states("1. 准备 pending、closed 状态单据", states) == []
+    assert condition_recipe_states("1. 单据处于 empty", states) == []
+    profile = {"base_url": "https://example.invalid"}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/C1-1", "T", "C1", "P1", ["q"], ["api"], "1. 单据处于 pending"),
+             CanonicalCase("suite/C2-2", "T", "C2", "P1", ["q"], ["api"], "1. 单据处于 pending 2. 两个会话")]
+    plan = plan_onboarding(cases, graph, profile, None, {"recipe_states": sorted(states)})
+    assert [g["case_id"] for g in plan["gap_report"]["gaps"] if g["type"] == "FIXTURE_MISSING"] == ["suite/C2-2"]
+    assert plan["fixture_requirements"][0]["preferred_strategy"] == "state_recipe:pending"
+
+
 def test_canonical_schema_validation_is_real():
     schema = schemas()["canonical_case"]
     assert validate_document({"schema_version": 1, "case_id": "x", "title": "X",

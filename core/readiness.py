@@ -274,6 +274,73 @@ def spec_oracle_layers(spec_dirs) -> dict[str, list[str]]:
     return {cid: sorted(v) for cid, v in out.items()}
 
 
+def spec_fixture_cases(spec_dirs, recipes_dir=None) -> dict[str, str]:
+    '''可跑规格目录 -> {case_id: 造数来源}(纯读、零业务)。
+
+    只认人工核验过的规格:自带非空 data_prep 记 'data_prep';
+    声明 prepare_state 且能在 state_recipes/<feature>.json 解析出步骤记 'state_recipe:<state>'。
+    声明了但配方缺失的不算,避免把悬空引用当造数能力。'''
+    import yaml
+    from core.state_recipe import recipe_steps
+    out: dict[str, str] = {}
+    for d in spec_dirs or []:
+        p = Path(d)
+        if not p.is_dir():
+            continue
+        for f in sorted(p.glob('*.yaml')):
+            try:
+                data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
+            except Exception:
+                continue
+            if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
+                continue
+            cid = str(data.get('case_id') or f.stem)
+            state = str(data.get('prepare_state') or '')
+            if data.get('data_prep'):
+                out.setdefault(cid, 'data_prep')
+            elif state and recipe_steps(str(data.get('feature') or ''), state, recipes_dir=recipes_dir):
+                out.setdefault(cid, f'state_recipe:{state}')
+    return out
+
+
+def recipe_states(recipes_dir) -> set[str]:
+    '''state_recipes 目录里有非空步骤的状态名(小写),纯读。'''
+    import json
+    out: set[str] = set()
+    p = Path(recipes_dir) if recipes_dir else None
+    if not p or not p.is_dir():
+        return out
+    for f in sorted(p.glob('*.json')):
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        states = data.get('states', data) if isinstance(data, dict) else {}
+        out |= {str(k).lower() for k, v in (states or {}).items() if isinstance(v, dict) and v.get('steps')}
+    return out
+
+
+_CLAUSE = re.compile(r'(?:^|\s)\d+[.、)]\s*')
+_IDENT = re.compile(r'[A-Za-z][A-Za-z_]*')
+# 去掉状态名后,条款里只允许剩下这类纯状态描述用词与分隔符
+_STATE_FILLER = re.compile(r'分别|准备|构造|单据|处于|状态|存在|一张|一条|的|和|及|[、,，/\s]')
+
+
+def condition_recipe_states(condition: str, states: set[str]) -> list[str]:
+    '''前置条件能否完全由状态配方造出:按编号拆条款,每条款点名的英文标识符须全是已有配方状态,
+    且去掉状态名和纯状态描述用词后不剩任何别的诉求(权限/外部系统/多会话等交人工)。
+    满足返回用到的状态,否则空列表。纯结构匹配、零业务。'''
+    if not condition or not states:
+        return []
+    used: set[str] = set()
+    for clause in (c.strip() for c in _CLAUSE.split(condition) if c.strip()):
+        idents = {t.lower() for t in _IDENT.findall(clause)}
+        if not idents or idents - states or _STATE_FILLER.sub('', _IDENT.sub('', clause)):
+            return []
+        used |= idents
+    return sorted(used)
+
+
 def contract_direct_cases(readiness: dict[str, dict], contract_eps: set[str],
                           routes: dict | None = None,
                           spec_eps: dict | None = None) -> set[str]:

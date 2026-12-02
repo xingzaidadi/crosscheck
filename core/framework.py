@@ -321,13 +321,15 @@ def _gap(case_id: str, layer: str, kind: str, reason: str) -> dict[str, Any]:
 def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile: dict[str, Any],
                     suite_assets: dict[str, Any] | None = None,
                     evidence: dict[str, Any] | None = None) -> dict[str, Any]:
-    from core.readiness import _endpoint_covered, _endpoints_from_text, norm_endpoint
+    from core.readiness import _endpoint_covered, _endpoints_from_text, condition_recipe_states, norm_endpoint
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
     reach = {norm_endpoint(str(e)) for e in ((evidence or {}).get("reachable") or [])} - {""}
     contract_eps = {norm_endpoint(str(e)) for e in ((evidence or {}).get("contract_endpoints") or [])} - {""}
     spec_eps_by_case = {str(cid): {norm_endpoint(str(e)) for e in (eps or [])} - {""}
                         for cid, eps in ((evidence or {}).get("spec_endpoints") or {}).items()}
     spec_oracles = {str(cid): set(layers or []) for cid, layers in ((evidence or {}).get("spec_oracles") or {}).items()}
+    spec_fixtures = {str(cid): str(src) for cid, src in ((evidence or {}).get("spec_fixtures") or {}).items() if src}
+    recipe_state_set = {str(s).lower() for s in ((evidence or {}).get("recipe_states") or [])}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -410,12 +412,20 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         preferred = str(recipes.get(condition)) if configured else None
         if imported_verified:
             preferred = f"suite_asset:{imported_verified[0]['fixture_id']}"
+        spec_preps = sorted({spec_fixtures.get(cid) or spec_fixtures.get(consumer_keys[cid]) or "" for cid in consumers})
+        recipe_hit = condition_recipe_states(condition, recipe_state_set)
+        if not configured and spec_preps and "" not in spec_preps:
+            configured, preferred = True, f"spec:{spec_preps[0]}"
+        elif not configured and recipe_hit:
+            configured, preferred = True, "state_recipe:" + ",".join(recipe_hit)
         fixtures.append(FixtureRequirement(f"fixture:{fingerprint(condition)[:12]}", sorted(consumers), condition,
                                            ["api_workflow", "database_seed", "state_transition", "manual"],
                                            preferred, True, [] if configured or condition == "none" else
                                            ["fixture strategy and required business state"]).to_dict())
         if condition != "none" and not configured:
             for case_id in sorted(consumers):
+                if spec_fixtures.get(case_id) or spec_fixtures.get(consumer_keys[case_id]):
+                    continue
                 item = _gap(case_id, "fixture", "FIXTURE_MISSING",
                             "precondition has no approved shared fixture recipe")
                 gaps.append(item)

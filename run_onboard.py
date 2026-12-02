@@ -44,9 +44,13 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     evidence = load_document(args.evidence) if args.evidence else None
     if evidence is not None and not isinstance(evidence, dict):
         raise SystemExit("evidence must be a mapping with a 'reachable' list")
+    from core.readiness import recipe_states as _recipe_states
+    _states = sorted(_recipe_states(workspace / "knowledge_base" / "state_recipes"))
+    if _states:
+        evidence = {**(evidence or {}), "recipe_states": _states}
     if args.contracts or args.specs:
         from core.readiness import (contract_endpoints as _contract_eps, spec_endpoints as _spec_eps,
-                                    spec_oracle_layers as _spec_oracles)
+                                    spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles)
         evidence = dict(evidence or {})
         if args.contracts:
             evidence["contract_endpoints"] = sorted(_contract_eps(load_document(args.contracts)))
@@ -54,6 +58,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
             spec_dirs = [Path(d) for d in args.specs.split(",") if d]
             evidence["spec_endpoints"] = {cid: sorted(eps) for cid, eps in _spec_eps(spec_dirs).items()}
             evidence["spec_oracles"] = _spec_oracles(spec_dirs)
+            evidence["spec_fixtures"] = _spec_fixtures(spec_dirs, workspace / "knowledge_base" / "state_recipes")
     resolution_data = load_resolutions(args.resolutions) if args.resolutions else None
     input_value = {"cases": load_document(cases_path), "requirements": requirements, "profile": profile,
                    "resolutions": resolution_data, "suite_asset_fingerprint": suite_assets.get("fingerprint", "")}
@@ -192,7 +197,7 @@ def main() -> int:
     onboard.add_argument("--resolutions", default=None, help="reviewed gap resolution YAML or JSON")
     onboard.add_argument("--evidence", default=None, help="probe evidence file ({reachable: [endpoint,...]}) used to close binding gaps")
     onboard.add_argument("--contracts", default=None, help="contract json/dir; declared endpoints close binding gaps as CONTRACT evidence")
-    onboard.add_argument("--specs", default=None, help="comma-separated runnable-spec dirs; per-case endpoints close binding gaps and verified assertions close oracle gaps as SPEC evidence")
+    onboard.add_argument("--specs", default=None, help="comma-separated runnable-spec dirs; per-case endpoints close binding gaps, verified assertions close oracle gaps, verified data_prep/prepare_state close fixture gaps")
     onboard.add_argument("--execute-ready", action="store_true", help="execute the intersection of onboarding READY and approved suite cases")
     onboard.add_argument("--ensure-login", action="store_true", help="ensure required sessions before execution")
     onboard.add_argument("--pilot-size", type=int, default=3, help="safe pilot size before batch expansion")
