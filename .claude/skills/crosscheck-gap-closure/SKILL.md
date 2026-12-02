@@ -28,10 +28,12 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 |---|---|---|
 | api BINDING | 接口探测 `scan --evidence-out`(PROBED)、录制流量 `<ws>/runs/**/<用例键>/api_request.json`(RECORDED,该用例实测发出的调用,按目录名对 `source_key`)、已核验规格 `--specs`(SPEC)、契约 `--contracts`(CONTRACT) | 补证据后重跑 |
 | 判定优先级 | 同一层按 priority 先试:探测 10 > **录制 15** > 规格 20 > 契约 30 > 页面结构/库表 | 录制到的调用比文字推断可靠,又不如探测权威;状态 `RECORDED` 置信度 0.85 |
+| 录制主接口 | 一个用例录到多个调用时,`RECORDED` 的 target 按"正文点名的接口 > 写方法(POST/PUT/PATCH/DELETE)> 读方法 > 路径排序"选;全部录制调用仍可复核 | 选错就补规格或人工改绑定 |
 | db BINDING | `knowledge_base/schema_map`(dbmap 自省)自动注入 | 缺库表结构就先跑库自省 |
 | ui BINDING | 已核验 ui 规格;`knowledge_base/sitemap` 的页面结构(PAGE_MODEL)自动注入 | 站点地图是登录页就先续登再扫描 |
 | ui ORACLE | `ui_oracle_drafts.json` 判定候选(只起草) | 交人审 |
-| FIXTURE | 已核验规格的 data_prep / prepare_state;`state_recipes`;**录制流量起草的配方** `fixture_recipe_drafts.json`(只起草) | 交人审 |
+| db ORACLE | `db_oracle_drafts.json`:按用例正文点名的表 + 录制响应里能对上表列的字段,起草 `db_row` 行存在性候选(只起草)。`where` 是录制时的静态值,`needs_review` 非空说明缺证据或缺少标识列 | 交人审并参数化 |
+| FIXTURE | 已核验规格的 data_prep / prepare_state;`state_recipes`;**录制流量起草的配方** `fixture_recipe_drafts.json`(只起草)。只在查询/列表响应里见过、没有对应写调用的状态会标 `requires_trigger: true`、`steps: []`,需要人补造数或安排触发 | 交人审 |
 
 单独看造数草稿:`python run_onboard.py draft-fixtures --workspace <ws> [--state A,B] [--output <file>]`。它读 `<ws>/runs/**/api_request.json + api_response.json`,同输入同输出。
 

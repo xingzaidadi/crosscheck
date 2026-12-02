@@ -132,16 +132,53 @@ registry.register("gap_rule", "api.contract", GapRule(
     "binding", "api", 30, lambda ev: (s := _api_sets(ev))["contract"] and s, _covered_by("contract"), "CONTRACT", 0.7))
 
 
+def _recorded_prepare(evidence: dict) -> dict | None:
+    """录制证据:{用例键: [{method, path}]}。优先带方法的 recorded_requests,兼容只有 path 的 recorded_calls。"""
+    out: dict[str, dict[tuple[str, str], dict]] = {}
+
+    def add(key: str, method: str, path: str) -> None:
+        method, path = str(method or "").upper(), str(path or "")
+        if path:
+            out.setdefault(str(key), {})[(method, path)] = {"method": method, "path": path}
+
+    requests = evidence.get("recorded_requests")
+    if isinstance(requests, dict):
+        for key, items in requests.items():
+            for item in items or ():
+                if isinstance(item, dict):
+                    add(key, item.get("method") or "", item.get("path") or "")
+                elif isinstance(item, str):
+                    add(key, "", item)
+    for key, paths in (evidence.get("recorded_calls") or {}).items():
+        for path in paths or ():
+            out.setdefault(str(key), {}).setdefault(("", str(path)), {"method": "", "path": str(path)})
+    return {key: [items[k] for k in sorted(items)] for key, items in sorted(out.items()) if items} or None
+
+
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
 def _recorded_match(case, recorded) -> list[str]:
-    from core.readiness import norm_endpoint
-    return sorted({norm_endpoint(p) for p in (_by_case(recorded, case) or ())} - {""})
+    """该用例录制到的接口,首位即主接口:正文点名的 > 写方法(POST/PUT/PATCH/DELETE)> 读,再按路径排序。
+    返回全部录制接口,便于审核人复核为什么选了这个。"""
+    from core.readiness import _endpoint_covered, _endpoints_from_text, norm_endpoint
+    items = _by_case(recorded, case) or []
+    paths = {norm_endpoint(item["path"]) for item in items} - {""}
+    if not paths:
+        return []
+    named = _endpoints_from_text(_prose(case))
+    writes = {norm_endpoint(item["path"]) for item in items if item["method"] in _WRITE_METHODS}
+
+    def rank(path: str) -> tuple:
+        named_hit = any(_endpoint_covered(n, {path}) or _endpoint_covered(path, {n}) for n in named)
+        return (0 if named_hit else 1, 0 if path in writes else 1, path)
+
+    return sorted(paths, key=rank)
 
 
 # 该用例自己跑过、录制下来的调用:实测发出的请求比文字推断更可靠,排在探测之后、规格之前
 registry.register("gap_rule", "api.recorded", GapRule(
-    "binding", "api", 15,
-    lambda ev: {str(key): [str(p) for p in (paths or ())] for key, paths in (ev.get("recorded_calls") or {}).items() if paths},
-    _recorded_match, "RECORDED", 0.85))
+    "binding", "api", 15, _recorded_prepare, _recorded_match, "RECORDED", 0.85))
 
 
 # ---- 内置:ui 绑定(已核验规格 > 页面结构) ----

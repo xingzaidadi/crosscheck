@@ -3,8 +3,8 @@
   evidence_reader  证据读取器:fn(ctx) -> {证据键: 值}。onboard 依次(按 key 排序)调用,结果并进 evidence,
                    交给 plan_onboarding 闭合缺口。内置证据键有
                    (reachable / contract_endpoints / spec_endpoints / spec_oracles / spec_ui_entries /
-                   spec_fixtures / recipe_states / schema_tables / page_models / recorded_calls);同键多来源:列表取并集,
-                   映射先到先得。新证据类型要配一条 gap_rule(core/gap_rules)说明凭它怎么闭合缺口,
+                   spec_fixtures / recipe_states / schema_tables / page_models / recorded_calls /
+                   recorded_requests);同键多来源:列表取并集,映射先到先得。新证据类型要配一条 gap_rule(core/gap_rules)说明凭它怎么闭合缺口,
                    两者放同一个插件文件即可,不改 framework。
   gap_drafter      草稿生成器:GapDrafter(draft=fn, inputs=fn)。
                    inputs(ctx) -> 素材(可选;非空时并入输入指纹,素材变则 onboarding 目录变);
@@ -148,7 +148,11 @@ def _specs(ctx: dict) -> dict:
 def _recorded_calls(ctx: dict) -> dict:
     from core.recorded_calls import load_recorded_calls
     calls = load_recorded_calls(Path(ctx["workspace"]) / "runs")
-    return {"recorded_calls": {key: sorted({c["path"] for c in items}) for key, items in calls.items()}} if calls else {}
+    if not calls:
+        return {}
+    return {"recorded_calls": {key: sorted({c["path"] for c in items}) for key, items in calls.items()},
+            "recorded_requests": {key: [{"method": c["method"], "path": c["path"]} for c in items]
+                                  for key, items in calls.items()}}
 
 
 # ---- 内置草稿生成器 ----
@@ -162,20 +166,45 @@ def _ui_oracle_draft(ctx, _inputs, gaps, cases) -> dict:
 
 
 def _fixture_recipe_inputs(ctx: dict) -> dict:
-    from core.fixture_draft import draft_state_recipes, load_observations
-    return draft_state_recipes(load_observations(Path(ctx["workspace"]) / "runs"))
+    from core.fixture_draft import draft_state_recipes, load_observations, observed_states
+    observations = load_observations(Path(ctx["workspace"]) / "runs")
+    recipes, observed = draft_state_recipes(observations), observed_states(observations)
+    return {"recipes": recipes, "observed": observed} if recipes or observed else {}
 
 
-def _fixture_recipe_draft(ctx, recipes, gaps, cases) -> dict:
-    from core.fixture_draft import condition_states
-    recipes = recipes or {}
+def _fixture_recipe_draft(ctx, material, gaps, cases) -> dict:
+    from core.fixture_draft import condition_state_names, observed_only_candidate
+    material = material or {}
+    recipes = material.get("recipes") or {}
+    observed = material.get("observed") or {}
     condition = {case.case_id: case.preconditions for case in cases}
-    drafts = {g["gap_id"]: [{"key": f"state_recipe_draft:{s}", "state": s, **recipes[s]} for s in states]
-              for g in gaps if g["type"] == "FIXTURE_MISSING"
-              for states in [condition_states(condition.get(g["case_id"], ""), recipes)] if states}
-    return {"drafts": drafts, "recipes": recipes,
-            "states": {gid: [d["state"] for d in items] for gid, items in drafts.items()}}
+    drafts = {}
+    for g in gaps:
+        if g["type"] != "FIXTURE_MISSING":
+            continue
+        names = condition_state_names(condition.get(g["case_id"], ""))
+        items = [{"key": f"state_recipe_draft:{s}", "state": s, **recipes[s]} for s in names if s in recipes]
+        items += [observed_only_candidate(s, observed[s]) for s in names if s not in recipes and s in observed]
+        if items:
+            drafts[g["gap_id"]] = items
+    result = {"drafts": drafts, "recipes": recipes,
+              "states": {gid: [d["state"] for d in items] for gid, items in drafts.items()}}
+    if observed:
+        result["observed_states"] = sorted(observed)
+    return result
+
+
+def _db_oracle_inputs(ctx: dict) -> dict:
+    from core.db_oracle_draft import build_inputs
+    return build_inputs(ctx["workspace"])
+
+
+def _db_oracle_draft(ctx, material, gaps, cases) -> dict:
+    from core.db_oracle_draft import draft_db_oracles
+    drafts = draft_db_oracles(gaps, cases, material)
+    return {"drafts": drafts, "gap_count": len(drafts)}
 
 
 registry.register("gap_drafter", "ui_oracle", GapDrafter(draft=_ui_oracle_draft))
 registry.register("gap_drafter", "fixture_recipe", GapDrafter(draft=_fixture_recipe_draft, inputs=_fixture_recipe_inputs))
+registry.register("gap_drafter", "db_oracle", GapDrafter(draft=_db_oracle_draft, inputs=_db_oracle_inputs))

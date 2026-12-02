@@ -9,6 +9,10 @@
 目标调用需要引用字段时,草稿 = [创建调用(capture 引用字段), 目标调用(引用字段改成 {{变量}})];
 两步之间是否还需中间状态,流量里看不出,如实标 unknown_intermediate=true 交人审。
 
+状态识别:成功写响应 data 里的状态字段(含嵌套 dict,键名以 status/state 结尾);列表行里的状态
+只算"见过"(observed_states),不能当这次调用造出的状态。前置条件点名、但只在查询里见过、没有
+对应写调用的状态,草稿标 requires_trigger=true、steps 为空,交人补造数或安排触发,不瞎编步骤。
+
 产物只是候选,永远不闭合缺口:写进 gap_resolutions 模板的 value.drafted_candidates,status 仍为 pending。
 """
 from __future__ import annotations
@@ -56,10 +60,34 @@ def _data(resp: Any) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _iter_status_values(obj: Any, lists: bool):
+    """收集 dict 里键名以 status/state 结尾、值为大写标识符的字段值。
+    lists=False 时不进列表:列表元素是查询返回的行/明细,只能算"见过",不能当这次调用造出的状态。"""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, str):
+                if k.lower().endswith(("status", "state")) and _STATE_VALUE.match(v):
+                    yield v
+            else:
+                yield from _iter_status_values(v, lists)
+    elif lists and isinstance(obj, list):
+        for v in obj:
+            if not isinstance(v, str):
+                yield from _iter_status_values(v, lists)
+
+
 def produced_states(resp: Any) -> list[str]:
-    """响应 data 顶层的状态字段值(键以 status/state 结尾、值为大写标识符)。"""
-    return sorted({v for k, v in _data(resp).items()
-                   if isinstance(v, str) and k.lower().endswith(("status", "state")) and _STATE_VALUE.match(v)})
+    """成功写响应 data(含嵌套 dict)里的状态字段值;列表行里的状态不算本调用产出。"""
+    return sorted(set(_iter_status_values(_data(resp), False)))
+
+
+def observed_states(observations: list[dict]) -> dict[str, list[str]]:
+    """任一响应(含查询/列表)里出现过的状态值 -> 录制来源。只说明"看见过",不代表能造出来。"""
+    out: dict[str, set[str]] = {}
+    for o in observations:
+        for state in _iter_status_values(_data(o.get("response")), True):
+            out.setdefault(state, set()).add(o["source"])
+    return {state: sorted(sources) for state, sources in sorted(out.items())}
 
 
 def _redact(body: Any) -> Any:
@@ -141,6 +169,18 @@ def draft_state_recipes(observations: list[dict]) -> dict[str, dict]:
     return out
 
 
+def condition_state_names(condition: str) -> list[str]:
+    """前置条件散文里点名的状态标识符(不要求已有配方)。"""
+    return sorted(set(_IDENT.findall(condition or "")))
+
+
 def condition_states(condition: str, drafted: dict[str, dict]) -> list[str]:
     """前置条件散文点名的、且有草稿的状态名。"""
-    return sorted({t for t in _IDENT.findall(condition or "") if t in drafted})
+    return [t for t in condition_state_names(condition) if t in drafted]
+
+
+def observed_only_candidate(state: str, sources: list[str]) -> dict:
+    """只在查询/详情响应里见过、录制流量里没有对应写调用的状态:诚实标"待触发",不给编造的步骤。"""
+    return {"key": f"state_observed_draft:{state}", "state": state, "strategy": "state_transition",
+            "requires_trigger": True, "observed_from": sorted(sources), "steps": [],
+            "unknown_intermediate": True, "unbound_vars": []}
