@@ -132,6 +132,18 @@ registry.register("gap_rule", "api.contract", GapRule(
     "binding", "api", 30, lambda ev: (s := _api_sets(ev))["contract"] and s, _covered_by("contract"), "CONTRACT", 0.7))
 
 
+def _recorded_match(case, recorded) -> list[str]:
+    from core.readiness import norm_endpoint
+    return sorted({norm_endpoint(p) for p in (_by_case(recorded, case) or ())} - {""})
+
+
+# 该用例自己跑过、录制下来的调用:实测发出的请求比文字推断更可靠,排在探测之后、规格之前
+registry.register("gap_rule", "api.recorded", GapRule(
+    "binding", "api", 15,
+    lambda ev: {str(key): [str(p) for p in (paths or ())] for key, paths in (ev.get("recorded_calls") or {}).items() if paths},
+    _recorded_match, "RECORDED", 0.85))
+
+
 # ---- 内置:ui 绑定(已核验规格 > 页面结构) ----
 
 registry.register("gap_rule", "ui.spec", GapRule(

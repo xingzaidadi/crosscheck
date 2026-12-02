@@ -29,6 +29,7 @@ def main():
 
     assert norm_endpoint("https://h.test/svc/api/order/close?x=1") == "/svc/api/order/close"
     assert norm_endpoint("/svc/api/item/detail/{id}") == "/svc/api/item/detail"
+    assert norm_endpoint("/svc/api/item/detail/{{code}}") == "/svc/api/item/detail"
     print("    ✓ endpoint 规整(去域名/query/花括号)")
 
     caps = Capabilities(

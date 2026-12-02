@@ -31,7 +31,7 @@ def norm_endpoint(ep: str) -> str:
     ep = ep.strip()
     ep = re.sub(r"^https?://[^/]+", "", ep)      # 去域名
     ep = ep.split("?", 1)[0].split("#", 1)[0]    # 去 query/fragment
-    ep = re.sub(r"\{[^}]*\}", "", ep)            # 去 {param}
+    ep = re.sub(r"\{+[^{}]*\}+", "", ep)        # 去 {param},支持 {{param}} 连环占位
     return ep.rstrip("/")
 
 

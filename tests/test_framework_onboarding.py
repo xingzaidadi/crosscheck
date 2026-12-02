@@ -346,3 +346,35 @@ def test_fixture_recipe_drafts_from_recorded_traffic_are_review_only(tmp_path: P
     row = yaml.safe_load(path.read_text(encoding="utf-8"))["resolutions"][0]
     assert row["status"] == "pending" and row["value"]["strategy"] == ""
     assert row["value"]["drafted_candidates"][0]["state"] == "RECALLED"
+
+
+def test_recorded_calls_are_binding_evidence(tmp_path: Path):
+    from core.recorded_calls import load_recorded_calls
+    profile = {"base_url": "https://example.invalid"}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/TC01-2", "A", "TC01", "P1", ["submit"], ["api"], "none", steps="点击提交")]
+    assert any(g["type"] == "BINDING_REVIEW_REQUIRED"
+               for g in plan_onboarding(cases, graph, profile)["gap_report"]["gaps"])
+    hit = plan_onboarding(cases, graph, profile, None,
+                          {"recorded_calls": {"TC01": ["/demo/api/demand/submit/{{code}}"]}})
+    assert hit["binding_candidates"][0]["status"] == "RECORDED"
+    assert hit["binding_candidates"][0]["target"] == "/demo/api/demand/submit"
+    assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in hit["gap_report"]["gaps"])
+    miss = plan_onboarding(cases, graph, profile, None, {"recorded_calls": {"TC99": ["/demo/api/x"]}})
+    assert any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in miss["gap_report"]["gaps"])
+    # 录制目录:每个 api_request.json 用所在目录名做用例键,多批次同键取并集、去重排序
+    runs = tmp_path / "runs"
+    for batch, key, url in (("b1", "TC01", "https://h.test/demo/api/demand/submit?x=1"),
+                            ("b2", "TC01", "https://h.test/demo/api/demand/detail/{{code}}"),
+                            ("b2", "TC01", "https://h.test/demo/api/demand/detail/{{code}}"),
+                            ("b1", "TC02", "https://h.test/demo/api/other/list")):
+        d = runs / batch / "cases" / key
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "api_request.json").write_text(json.dumps({"method": "post", "url": url}), encoding="utf-8")
+    (runs / "b1" / "cases" / "TC03").mkdir(parents=True)
+    (runs / "b1" / "cases" / "TC03" / "api_request.json").write_text("not json", encoding="utf-8")
+    assert load_recorded_calls(runs) == {
+        "TC01": [{"method": "POST", "path": "/demo/api/demand/detail/{{code}}"},
+                 {"method": "POST", "path": "/demo/api/demand/submit"}],
+        "TC02": [{"method": "POST", "path": "/demo/api/other/list"}]}
+    assert load_recorded_calls(tmp_path / "missing") == {}

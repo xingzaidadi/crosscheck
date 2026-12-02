@@ -3,7 +3,7 @@
   evidence_reader  证据读取器:fn(ctx) -> {证据键: 值}。onboard 依次(按 key 排序)调用,结果并进 evidence,
                    交给 plan_onboarding 闭合缺口。内置证据键有
                    (reachable / contract_endpoints / spec_endpoints / spec_oracles / spec_ui_entries /
-                   spec_fixtures / recipe_states / schema_tables / page_models);同键多来源:列表取并集,
+                   spec_fixtures / recipe_states / schema_tables / page_models / recorded_calls);同键多来源:列表取并集,
                    映射先到先得。新证据类型要配一条 gap_rule(core/gap_rules)说明凭它怎么闭合缺口,
                    两者放同一个插件文件即可,不改 framework。
   gap_drafter      草稿生成器:GapDrafter(draft=fn, inputs=fn)。
@@ -142,6 +142,13 @@ def _specs(ctx: dict) -> dict:
             "spec_oracles": spec_oracle_layers(spec_dirs),
             "spec_ui_entries": spec_ui_entries(spec_dirs),
             "spec_fixtures": spec_fixture_cases(spec_dirs, _kb(ctx) / "state_recipes")}
+
+
+@registry.register("evidence_reader", "recorded_calls")
+def _recorded_calls(ctx: dict) -> dict:
+    from core.recorded_calls import load_recorded_calls
+    calls = load_recorded_calls(Path(ctx["workspace"]) / "runs")
+    return {"recorded_calls": {key: sorted({c["path"] for c in items}) for key, items in calls.items()}} if calls else {}
 
 
 # ---- 内置草稿生成器 ----

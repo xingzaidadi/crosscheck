@@ -26,7 +26,8 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 ### 2. 每类缺口,查工具能不能补
 | 缺口 | 框架已有的证据/起草工具 | 你要做的 |
 |---|---|---|
-| api BINDING | 接口探测 `scan --evidence-out`、契约 `--contracts`、已核验规格 `--specs` | 补证据后重跑 |
+| api BINDING | 接口探测 `scan --evidence-out`(PROBED)、录制流量 `<ws>/runs/**/<用例键>/api_request.json`(RECORDED,该用例实测发出的调用,按目录名对 `source_key`)、已核验规格 `--specs`(SPEC)、契约 `--contracts`(CONTRACT) | 补证据后重跑 |
+| 判定优先级 | 同一层按 priority 先试:探测 10 > **录制 15** > 规格 20 > 契约 30 > 页面结构/库表 | 录制到的调用比文字推断可靠,又不如探测权威;状态 `RECORDED` 置信度 0.85 |
 | db BINDING | `knowledge_base/schema_map`(dbmap 自省)自动注入 | 缺库表结构就先跑库自省 |
 | ui BINDING | 已核验 ui 规格;`knowledge_base/sitemap` 的页面结构(PAGE_MODEL)自动注入 | 站点地图是登录页就先续登再扫描 |
 | ui ORACLE | `ui_oracle_drafts.json` 判定候选(只起草) | 交人审 |
