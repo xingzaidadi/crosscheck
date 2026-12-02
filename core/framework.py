@@ -321,19 +321,11 @@ def _gap(case_id: str, layer: str, kind: str, reason: str) -> dict[str, Any]:
 def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile: dict[str, Any],
                     suite_assets: dict[str, Any] | None = None,
                     evidence: dict[str, Any] | None = None) -> dict[str, Any]:
-    from core.readiness import (_endpoint_covered, _endpoints_from_text, condition_recipe_states,
-                                norm_endpoint, prose_page, prose_tables)
+    from core.gap_rules import active_rules
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
-    reach = {norm_endpoint(str(e)) for e in ((evidence or {}).get("reachable") or [])} - {""}
-    contract_eps = {norm_endpoint(str(e)) for e in ((evidence or {}).get("contract_endpoints") or [])} - {""}
-    spec_eps_by_case = {str(cid): {norm_endpoint(str(e)) for e in (eps or [])} - {""}
-                        for cid, eps in ((evidence or {}).get("spec_endpoints") or {}).items()}
-    spec_oracles = {str(cid): set(layers or []) for cid, layers in ((evidence or {}).get("spec_oracles") or {}).items()}
-    spec_fixtures = {str(cid): str(src) for cid, src in ((evidence or {}).get("spec_fixtures") or {}).items() if src}
-    spec_ui = {str(cid): str(entry) for cid, entry in ((evidence or {}).get("spec_ui_entries") or {}).items() if entry}
-    recipe_state_set = {str(s).lower() for s in ((evidence or {}).get("recipe_states") or [])}
-    schema = {str(t): [str(c) for c in (cols or [])] for t, cols in ((evidence or {}).get("schema_tables") or {}).items()}
-    page_models = {str(e): [str(t) for t in (ts or [])] for e, ts in ((evidence or {}).get("page_models") or {}).items()}
+    binding_rules = active_rules("binding", evidence)
+    oracle_rules = active_rules("oracle", evidence)
+    fixture_rules = active_rules("fixture", evidence)
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -361,40 +353,17 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             imported_verified = bool(imported_binding and imported_binding.get("verified"))
             probed: list[str] = []
             evidence_status = ""
-            if layer == "api" and not imported_binding and (reach or contract_eps or spec_eps_by_case):
-                prose = " ".join([case.title, case.preconditions, case.steps, case.expected])
-                spec_hit = spec_eps_by_case.get(case.case_id) or spec_eps_by_case.get(case.source_key)
-                case_eps = _endpoints_from_text(prose) | (spec_hit or set())
-                if reach and any(_endpoint_covered(e, reach) for e in case_eps):
-                    probed = sorted(e for e in case_eps if _endpoint_covered(e, reach))
-                    evidence_status = "PROBED"
-                elif spec_hit:
-                    probed = sorted(spec_hit)
-                    evidence_status = "SPEC"
-                elif contract_eps and any(_endpoint_covered(e, contract_eps) for e in case_eps):
-                    probed = sorted(e for e in case_eps if _endpoint_covered(e, contract_eps))
-                    evidence_status = "CONTRACT"
-                if probed:
-                    targets = probed[:1]
-            elif layer == "ui" and not imported_binding:
-                ui_entry = spec_ui.get(case.case_id) or spec_ui.get(case.source_key)
-                if ui_entry:
-                    probed, evidence_status, targets = [ui_entry], "SPEC", [ui_entry]
-                elif page_models:
-                    entry, _terms = prose_page(" ".join([case.title, case.preconditions, case.steps, case.expected]),
-                                               page_models)
-                    if entry:
-                        probed, evidence_status, targets = [entry], "PAGE_MODEL", [entry]
-            elif layer == "db" and not imported_binding and schema:
-                named = prose_tables(" ".join([case.title, case.preconditions, case.steps, case.expected]), schema)
-                if named:
-                    probed, evidence_status, targets = named, "SCHEMA", named[:1]
+            confidence = 0.0
+            for rule, prepared in ([] if imported_binding else binding_rules):
+                if rule.layer != layer:
+                    continue
+                matched = list(rule.match(case, prepared) or [])
+                if matched:
+                    probed, evidence_status, targets, confidence = matched, rule.status, matched[:1], rule.confidence
+                    break
             binding_status = "REVIEWED" if imported_verified else (evidence_status or ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
             confidence = 1.0 if imported_verified else (
-                0.9 if evidence_status == "PROBED" else
-                0.8 if evidence_status == "SPEC" else
-                0.7 if evidence_status in ("CONTRACT", "SCHEMA", "PAGE_MODEL") else
-                (0.6 if targets else 0.0))
+                confidence if evidence_status else (0.6 if targets else 0.0))
             bindings.append(BindingCandidate(f"binding:{case.case_id}:{layer}", case.case_id, layer,
                                               f"{layer}_target", targets[0] if targets else "",
                                               confidence, binding_status).to_dict())
@@ -405,11 +374,12 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             oracle_kind = "cross_layer_reconciliation" if len(case.required_layers) > 1 else f"{layer}_response"
             oracle_config = profile.get("oracles") or {}
             imported_oracle = ((suite_assets.get("oracles") or {}).get(case.source_key) or {}).get(layer)
-            spec_oracle = layer in (spec_oracles.get(case.case_id) or spec_oracles.get(case.source_key) or ())
+            oracle_rule = next((rule for rule, prepared in oracle_rules
+                                if rule.layer in ("*", layer) and rule.match(case, prepared, layer)), None)
             reviewed_oracle = bool(imported_oracle and imported_oracle.get("verified")) or (
                 isinstance(oracle_config, dict) and bool(oracle_config.get(layer)))
-            oracle_ready = reviewed_oracle or spec_oracle
-            oracle_status = "CONFIGURED" if reviewed_oracle else ("SPEC" if spec_oracle else "REVIEW_REQUIRED")
+            oracle_ready = reviewed_oracle or bool(oracle_rule)
+            oracle_status = "CONFIGURED" if reviewed_oracle else (oracle_rule.status if oracle_rule else "REVIEW_REQUIRED")
             oracles.append(OraclePlan(f"oracle:{case.case_id}:{layer}", case.case_id, layer, oracle_kind,
                                       oracle_status,
                                       [] if oracle_ready else ["expected business outcome"]).to_dict())
@@ -419,6 +389,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         readiness.append(ExecutionReadiness(case.case_id, "READY" if not case_gaps else "BLOCKED",
                                             case.required_layers, case_gaps).to_dict())
         gaps.extend(case_gaps)
+    by_id = {case.case_id: case for case in cases}
     for condition, consumers in sorted(grouped.items()):
         recipes = profile.get("fixture_recipes") or {}
         consumer_keys = {case.case_id: case.source_key for case in cases}
@@ -429,19 +400,19 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         preferred = str(recipes.get(condition)) if configured else None
         if imported_verified:
             preferred = f"suite_asset:{imported_verified[0]['fixture_id']}"
-        spec_preps = sorted({spec_fixtures.get(cid) or spec_fixtures.get(consumer_keys[cid]) or "" for cid in consumers})
-        recipe_hit = condition_recipe_states(condition, recipe_state_set)
-        if not configured and spec_preps and "" not in spec_preps:
-            configured, preferred = True, f"spec:{spec_preps[0]}"
-        elif not configured and recipe_hit:
-            configured, preferred = True, "state_recipe:" + ",".join(recipe_hit)
+        self_prepared: set[str] = set()
+        for rule, prepared in ([] if configured else fixture_rules):
+            source, covered = rule.match(condition, [by_id[cid] for cid in consumers], prepared)
+            self_prepared |= set(covered or ())
+            if source and not configured:
+                configured, preferred = True, source
         fixtures.append(FixtureRequirement(f"fixture:{fingerprint(condition)[:12]}", sorted(consumers), condition,
                                            ["api_workflow", "database_seed", "state_transition", "manual"],
                                            preferred, True, [] if configured or condition == "none" else
                                            ["fixture strategy and required business state"]).to_dict())
         if condition != "none" and not configured:
             for case_id in sorted(consumers):
-                if spec_fixtures.get(case_id) or spec_fixtures.get(consumer_keys[case_id]):
+                if case_id in self_prepared:
                     continue
                 item = _gap(case_id, "fixture", "FIXTURE_MISSING",
                             "precondition has no approved shared fixture recipe")

@@ -1,10 +1,11 @@
 """onboard 的两类可插拔能力(零业务),收口到 registry:
 
   evidence_reader  证据读取器:fn(ctx) -> {证据键: 值}。onboard 依次(按 key 排序)调用,结果并进 evidence,
-                   交给 plan_onboarding 闭合缺口。证据键须是 plan_onboarding 认识的词表
+                   交给 plan_onboarding 闭合缺口。内置证据键有
                    (reachable / contract_endpoints / spec_endpoints / spec_oracles / spec_ui_entries /
                    spec_fixtures / recipe_states / schema_tables / page_models);同键多来源:列表取并集,
-                   映射先到先得。新词表需要 plan 端同步支持,读取器不能凭空发明判定口径。
+                   映射先到先得。新证据类型要配一条 gap_rule(core/gap_rules)说明凭它怎么闭合缺口,
+                   两者放同一个插件文件即可,不改 framework。
   gap_drafter      草稿生成器:GapDrafter(draft=fn, inputs=fn)。
                    inputs(ctx) -> 素材(可选;非空时并入输入指纹,素材变则 onboarding 目录变);
                    draft(ctx, inputs, gaps, cases) -> {"drafts": {gap_id: [候选]}, ...附加产物字段}。

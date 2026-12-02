@@ -37,7 +37,8 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 工具补不上时,判断是**框架缺能力**:写成通用、可测试的代码(新证据读取/新起草器),不要临场手搓一次性的数据。
 
 新能力一律做成插件,不改 `run_onboard.py`(接口见 `core/onboard_plugins.py`):
-- **证据读取器**:`register("evidence_reader", "<名>", fn)`,`fn(ctx) -> {证据键: 值}`,ctx 含 `workspace / contracts / spec_dirs`。证据键只能用 plan 已认识的词表;要新判定口径,先在 `core/framework.plan_onboarding` 里加通用支持。
+- **证据读取器**:`register("evidence_reader", "<名>", fn)`,`fn(ctx) -> {证据键: 值}`,ctx 含 `workspace / contracts / spec_dirs`。
+- **判定规则**(新证据类型必配,接口见 `core/gap_rules.py`):`register("gap_rule", "<层>.<名>", GapRule(stage, layer, priority, prepare, match, status, confidence))`。stage 取 binding / oracle / fixture;priority 越小越先试,先命中者生效;已导入的人工核验资产恒优先。证据读取器 + 判定规则放同一个插件文件,不改 framework。
 - **草稿生成器**:`register("gap_drafter", "<名>", GapDrafter(draft=fn, inputs=fn))`。`inputs` 产出的素材会进输入指纹;`draft` 返回 `{"drafts": {gap_id: [候选]}, ...}`,候选进模板 `drafted_candidates`(仍 pending),整份结果写到 `<名>_drafts.json`。
 - 通用能力放 core 并登记;只属某站点的放 `<ws>/plugins/*.py`。每次 onboard 的 `onboard_plugins.json` 列出各插件贡献了什么、哪个报错。
 

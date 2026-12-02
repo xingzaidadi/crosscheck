@@ -7,6 +7,7 @@
   ui_kit       UI 套件选择器预设(数据态)             —— 换前端框架不改 core
   evidence_reader  onboard 证据读取器(见 core/onboard_plugins)  —— 加证据来源不改 run_onboard
   gap_drafter      onboard 缺口草稿生成器(只起草、不闭合)       —— 加起草能力不改 run_onboard
+  gap_rule         缺口判定规则:证据类型→凭什么算闭合(见 core/gap_rules) —— 加证据类型不改 framework
 
 现在统一成 kind→key→impl 的三层表:core 启动时登记内置实现;workspace/plugins/*.py
 在首次查找时被执行,可追加实现而**不碰框架码**(接入新业务零改框架码)。

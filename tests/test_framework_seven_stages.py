@@ -214,3 +214,62 @@ def test_workspace_plugins_add_evidence_and_drafts_without_touching_runner(tmp_p
     assert all(r["status"] == "pending" for r in rows)
     assert any(c["key"] == "echo" for r in rows for c in (r["value"] or {}).get("drafted_candidates", []))
     assert plugged.name != plain.name and onboard(ws).name == plugged.name
+
+
+_NEW_EVIDENCE_PLUGIN = '''
+from core.registry import register
+from core.gap_rules import GapRule
+
+# 新证据类型 "view_catalog":读取器 + 判定规则一起放进插件
+register("evidence_reader", "view_catalog", lambda ctx: {"view_catalog": ["v_record_daily"]})
+register("gap_rule", "db.view_catalog", GapRule(
+    "binding", "db", 5, lambda ev: set(ev.get("view_catalog") or ()),
+    lambda case, views: sorted(v for v in views if v in case.expected), "VIEW", 0.75))
+register("gap_rule", "oracle.view_catalog", GapRule(
+    "oracle", "db", 5, lambda ev: set(ev.get("view_catalog") or ()),
+    lambda case, views, layer: any(v in case.expected for v in views), "VIEW"))
+'''
+
+
+def test_new_evidence_type_with_its_gap_rule_ships_as_one_plugin(tmp_path: Path):
+    from core import registry
+    from core.gap_rules import GapRule, active_rules
+    # 内置规则覆盖全部现有证据类型,且按优先级排好
+    assert {k for k in registry.keys("gap_rule")} >= {
+        "api.probed", "api.spec", "api.contract", "ui.spec", "ui.page_model", "db.schema",
+        "oracle.spec", "fixture.spec", "fixture.state_recipe"}
+    assert all(isinstance(registry.resolve("gap_rule", k), GapRule) for k in registry.keys("gap_rule"))
+    keys = [r.status for r, _ in active_rules("binding", {"reachable": ["/a"], "contract_endpoints": ["/a"],
+                                                          "spec_endpoints": {"c": ["/a"]}})]
+    assert keys == ["PROBED", "SPEC", "CONTRACT"]
+    assert active_rules("binding", {}) == []
+
+    cases = tmp_path / "c.csv"
+    cases.write_text("case_id,name,preconditions,steps,expected,level\n"
+                     "C1,q,none,query,数据库 v_record_daily 新增一行,P1\n", encoding="utf-8")
+    profile = tmp_path / "p.yaml"
+    profile.write_text(yaml.safe_dump({"suite_id": "s", "db": {"readonly": "x-db"}}), encoding="utf-8")
+
+    def onboard(workspace: Path) -> Path:
+        command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
+                   "--profile", str(profile), "--workspace", str(workspace)]
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                              check=True).stdout)["output"])
+
+    def db_gaps(out: Path) -> list[str]:
+        report = json.loads((out / "gap_report.json").read_text(encoding="utf-8"))
+        return sorted(g["type"] for g in report["gaps"] if g["layer"] == "db")
+
+    plain = onboard(tmp_path / "plain")
+    assert db_gaps(plain) == ["BINDING_REVIEW_REQUIRED", "ORACLE_REVIEW_REQUIRED"]
+    ws = tmp_path / "plugged"
+    (ws / "plugins").mkdir(parents=True)
+    (ws / "plugins" / "views.py").write_text(_NEW_EVIDENCE_PLUGIN, encoding="utf-8")
+    plugged = onboard(ws)
+    assert db_gaps(plugged) == []
+    binding = next(r for r in json.loads((plugged / "binding_candidates" / "all.json").read_text(encoding="utf-8"))
+                   if r["layer"] == "db")
+    assert (binding["status"], binding["target"], binding["confidence"]) == ("VIEW", "v_record_daily", 0.75)
+    oracle = next(r for r in json.loads((plugged / "oracle_plan.json").read_text(encoding="utf-8")) if r["layer"] == "db")
+    assert oracle["status"] == "VIEW"
+    assert onboard(ws).name == plugged.name
