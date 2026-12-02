@@ -319,8 +319,11 @@ def _gap(case_id: str, layer: str, kind: str, reason: str) -> dict[str, Any]:
 
 
 def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile: dict[str, Any],
-                    suite_assets: dict[str, Any] | None = None) -> dict[str, Any]:
+                    suite_assets: dict[str, Any] | None = None,
+                    evidence: dict[str, Any] | None = None) -> dict[str, Any]:
+    from core.readiness import _endpoint_covered, _endpoints_from_text, norm_endpoint
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
+    reach = {norm_endpoint(str(e)) for e in ((evidence or {}).get("reachable") or [])} - {""}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -346,12 +349,18 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             imported_binding = ((suite_assets.get("bindings") or {}).get(case.source_key) or {}).get(layer)
             targets = ([imported_binding["target"]] if imported_binding else []) or _layer_assets(profile, layer)
             imported_verified = bool(imported_binding and imported_binding.get("verified"))
-            binding_status = "REVIEWED" if imported_verified else ("CANDIDATE" if targets else "REVIEW_REQUIRED")
+            probed: list[str] = []
+            if layer == "api" and reach and not imported_binding:
+                prose = " ".join([case.title, case.preconditions, case.steps, case.expected])
+                probed = sorted(e for e in _endpoints_from_text(prose) if _endpoint_covered(e, reach))
+                if probed:
+                    targets = probed[:1]
+            binding_status = "REVIEWED" if imported_verified else ("PROBED" if probed else ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
             bindings.append(BindingCandidate(f"binding:{case.case_id}:{layer}", case.case_id, layer,
                                               f"{layer}_target", targets[0] if targets else "",
                                               1.0 if imported_verified else (0.6 if targets else 0.0),
                                               binding_status).to_dict())
-            if ok and not imported_verified:
+            if ok and not imported_verified and not probed:
                 case_gaps.append(_gap(case.case_id, layer, "BINDING_REVIEW_REQUIRED",
                                       "candidate target requires review" if targets else
                                       "capability exists but no reviewed target binding is available"))

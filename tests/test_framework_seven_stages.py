@@ -71,3 +71,32 @@ def test_cross_system_compare_is_measured(tmp_path: Path):
     again = compare(first, first)
     assert again["checks"]["systems_distinct"] is False
     assert again["passed"] is False
+
+
+def test_scan_writes_evidence_consumed_by_onboard(tmp_path: Path, monkeypatch):
+    import run_onboard
+    from argparse import Namespace
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    fake = {"known": {"site": "demo", "probe": {"rows": [{"endpoint": "/demo/api/items/list", "reachable": True}],
+                                                 "reachable": ["/demo/api/items/list"], "host": "https://demo.invalid"}}}
+    monkeypatch.setattr(run_onboard, "scan_all", lambda *a, **k: fake)
+    args = Namespace(url="https://demo.invalid", site="demo", code_path=None, db=None, context="",
+                     session=None, workspace=str(ws), no_write=True, cases=None, readiness_out=None,
+                     evidence_out=None)
+    run_onboard.cmd_scan(args)
+    evidence = ws / "evidence-demo.json"
+    assert evidence.exists()
+    payload = json.loads(evidence.read_text(encoding="utf-8"))
+    assert payload["reachable"] == ["/demo/api/items/list"]
+
+    # onboard consumes that evidence file and closes the binding gap
+    cases, profile = _write_dataset(tmp_path, "demo", "items", "/demo/api/items/list")
+    cases.write_text("case_id,name,preconditions,steps,expected,level\n"
+                     "C1,demo query,none,call GET /demo/api/items/list,row,P1\n", encoding="utf-8")
+    result = subprocess.run([sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
+                             "--profile", str(profile), "--workspace", str(tmp_path / "ob"),
+                             "--evidence", str(evidence)], cwd=ROOT, capture_output=True, text=True, check=True)
+    out = Path(json.loads(result.stdout)["output"])
+    gaps = json.loads((out / "gap_report.json").read_text(encoding="utf-8"))
+    assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in gaps["gaps"])

@@ -41,9 +41,14 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         raise SystemExit("profile must be a mapping")
     requirements = load_document(args.requirements) if args.requirements else None
     suite_assets = load_suite_assets(args.suite_assets)
+    evidence = load_document(args.evidence) if args.evidence else None
+    if evidence is not None and not isinstance(evidence, dict):
+        raise SystemExit("evidence must be a mapping with a 'reachable' list")
     resolution_data = load_resolutions(args.resolutions) if args.resolutions else None
     input_value = {"cases": load_document(cases_path), "requirements": requirements, "profile": profile,
                    "resolutions": resolution_data, "suite_asset_fingerprint": suite_assets.get("fingerprint", "")}
+    if evidence:
+        input_value["evidence"] = evidence
     input_fingerprint = fingerprint(input_value)
     onboarding_id = f"onboarding-{input_fingerprint[:16]}"
     output = workspace / "onboarding" / onboarding_id
@@ -57,7 +62,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         _write_json(canonical_dir / filename, case.to_dict())
 
     graph = build_capability_graph(profile, workspace)
-    plan = plan_onboarding(cases, graph, profile, suite_assets)
+    plan = plan_onboarding(cases, graph, profile, suite_assets, evidence)
     resolution_audit = {"schema_version": 1, "status": "NOT_PROVIDED", "submitted": 0, "approved": 0}
     if args.resolutions:
         plan, resolution_audit = apply_resolutions(plan, resolution_data)
@@ -86,7 +91,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         schema_errors.extend(validate_document(case, schemas()["canonical_case"]))
     output_fingerprint = fingerprint({"graph": graph.to_dict(), "plan": plan,
                                       "canonical_cases": serialized_cases})
-    repeated_plan = plan_onboarding(cases, graph, profile, suite_assets)
+    repeated_plan = plan_onboarding(cases, graph, profile, suite_assets, evidence)
     repeated_fingerprint = fingerprint({"graph": graph.to_dict(), "plan": repeated_plan,
                                         "canonical_cases": serialized_cases})
     resolution_deterministic = True
@@ -148,9 +153,14 @@ def cmd_scan(args: argparse.Namespace) -> int:
     report = scan_all(args.url, site=args.site, code_path=args.code_path, db_name=args.db,
                       context=args.context or "", session_file=args.session, write=not args.no_write)
     probe = (report.get("known") or {}).get("probe") or {}
+    site = (report.get("known") or {}).get("site") or args.site or "site"
+    if probe.get("reachable"):
+        ev_out = Path(args.evidence_out) if args.evidence_out else Path(args.workspace or "workspace") / f"evidence-{site}.json"
+        _write_json(ev_out, {"schema_version": 1, "reachable": sorted(probe["reachable"]),
+                             "probe_host": probe.get("host", "")})
+        report["evidence_path"] = str(ev_out)
     if args.cases and probe.get("rows"):
         from core.reachability import case_endpoints_from_cases, write_probe_readiness
-        site = (report.get("known") or {}).get("site") or args.site or "site"
         cases = canonicalize(Path(args.cases).resolve(), site)
         out = Path(args.readiness_out) if args.readiness_out else Path(args.workspace or "workspace") / f"readiness-{site}.yaml"
         merged = write_probe_readiness(out, case_endpoints_from_cases(cases), probe["rows"], host=probe.get("host", ""))
@@ -170,6 +180,7 @@ def main() -> int:
     onboard.add_argument("--profile", default=None, help="system profile")
     onboard.add_argument("--suite-assets", default=None, help="existing suite assets for candidate reuse")
     onboard.add_argument("--resolutions", default=None, help="reviewed gap resolution YAML or JSON")
+    onboard.add_argument("--evidence", default=None, help="probe evidence file ({reachable: [endpoint,...]}) used to close binding gaps")
     onboard.add_argument("--execute-ready", action="store_true", help="execute the intersection of onboarding READY and approved suite cases")
     onboard.add_argument("--ensure-login", action="store_true", help="ensure required sessions before execution")
     onboard.add_argument("--pilot-size", type=int, default=3, help="safe pilot size before batch expansion")
@@ -187,6 +198,7 @@ def main() -> int:
     scan.add_argument("--no-write", action="store_true")
     scan.add_argument("--cases", default=None, help="case file; with probe evidence, writes readiness rows")
     scan.add_argument("--readiness-out", default=None, help="readiness yaml path (default workspace/readiness-<site>.yaml)")
+    scan.add_argument("--evidence-out", default=None, help="probe evidence json path (default workspace/evidence-<site>.json), feeds onboard --evidence")
     scan.set_defaults(func=cmd_scan)
 
     args = parser.parse_args()

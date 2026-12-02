@@ -26,6 +26,21 @@ def test_framework_plan_reports_missing_layer():
     assert report["gap_report"]["gaps"][0]["type"] == "ENVIRONMENT_MISSING"
 
 
+def test_probe_evidence_closes_binding_gap(tmp_path: Path):
+    profile = {"base_url": "https://example.invalid"}
+    cases = [CanonicalCase("suite/C1-2", "A", "C1", "P1", ["query"], ["api"], "none",
+                           steps="call GET /demo/api/items/list")]
+    graph = build_capability_graph(profile, tmp_path)
+    base = plan_onboarding(cases, graph, profile)
+    assert any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in base["gap_report"]["gaps"])
+    closed = plan_onboarding(cases, graph, profile, None, {"reachable": ["/demo/api/items/list"]})
+    assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in closed["gap_report"]["gaps"])
+    assert closed["binding_candidates"][0]["status"] == "PROBED"
+    miss = plan_onboarding(cases, graph, profile, None, {"reachable": ["/other/api/x"]})
+    assert any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in miss["gap_report"]["gaps"])
+    assert fingerprint(closed) == fingerprint(plan_onboarding(cases, graph, profile, None, {"reachable": ["/demo/api/items/list"]}))
+
+
 def test_canonical_schema_validation_is_real():
     schema = schemas()["canonical_case"]
     assert validate_document({"schema_version": 1, "case_id": "x", "title": "X",
