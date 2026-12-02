@@ -36,6 +36,11 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 
 工具补不上时,判断是**框架缺能力**:写成通用、可测试的代码(新证据读取/新起草器),不要临场手搓一次性的数据。
 
+新能力一律做成插件,不改 `run_onboard.py`(接口见 `core/onboard_plugins.py`):
+- **证据读取器**:`register("evidence_reader", "<名>", fn)`,`fn(ctx) -> {证据键: 值}`,ctx 含 `workspace / contracts / spec_dirs`。证据键只能用 plan 已认识的词表;要新判定口径,先在 `core/framework.plan_onboarding` 里加通用支持。
+- **草稿生成器**:`register("gap_drafter", "<名>", GapDrafter(draft=fn, inputs=fn))`。`inputs` 产出的素材会进输入指纹;`draft` 返回 `{"drafts": {gap_id: [候选]}, ...}`,候选进模板 `drafted_candidates`(仍 pending),整份结果写到 `<名>_drafts.json`。
+- 通用能力放 core 并登记;只属某站点的放 `<ws>/plugins/*.py`。每次 onboard 的 `onboard_plugins.json` 列出各插件贡献了什么、哪个报错。
+
 ### 3. 交人审核
 告诉审核人:模板路径、哪些缺口有候选、每个候选的依据(`observed_from` 录制来源)和风险(`unknown_intermediate`、`unbound_vars`)。审核人在模板里改 `status: approved`、填 `approved_by`,必要时改写 `value`(造数缺口的 value 至少要有 strategy/recipe/steps 之一)。
 

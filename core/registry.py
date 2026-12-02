@@ -5,6 +5,8 @@
   login_mode   登录模式(manual / credential / …)     —— 换鉴权方式不改 core
   adapter      操作·感知适配器(api / ui / …)          —— 换驱动方式不改 core(兑现 Adapter ABC 开闭承诺)
   ui_kit       UI 套件选择器预设(数据态)             —— 换前端框架不改 core
+  evidence_reader  onboard 证据读取器(见 core/onboard_plugins)  —— 加证据来源不改 run_onboard
+  gap_drafter      onboard 缺口草稿生成器(只起草、不闭合)       —— 加起草能力不改 run_onboard
 
 现在统一成 kind→key→impl 的三层表:core 启动时登记内置实现;workspace/plugins/*.py
 在首次查找时被执行,可追加实现而**不碰框架码**(接入新业务零改框架码)。

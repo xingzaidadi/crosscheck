@@ -44,40 +44,19 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     evidence = load_document(args.evidence) if args.evidence else None
     if evidence is not None and not isinstance(evidence, dict):
         raise SystemExit("evidence must be a mapping with a 'reachable' list")
-    from core.readiness import recipe_states as _recipe_states
-    _states = sorted(_recipe_states(workspace / "knowledge_base" / "state_recipes"))
-    if _states:
-        evidence = {**(evidence or {}), "recipe_states": _states}
-    from core.readiness import schema_tables as _schema_tables
-    _tables = _schema_tables(workspace / "knowledge_base" / "schema_map")
-    if _tables:
-        evidence = {**(evidence or {}), "schema_tables": _tables}
-    from core.readiness import sitemap_page_models as _page_models
-    _models = _page_models(workspace / "knowledge_base" / "sitemap")
-    if _models:
-        evidence = {**(evidence or {}), "page_models": _models}
-    if args.contracts or args.specs:
-        from core.readiness import (contract_endpoints as _contract_eps, spec_endpoints as _spec_eps,
-                                    spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles,
-                                    spec_ui_entries as _spec_ui)
-        evidence = dict(evidence or {})
-        if args.contracts:
-            evidence["contract_endpoints"] = sorted(_contract_eps(load_document(args.contracts)))
-        if args.specs:
-            spec_dirs = [Path(d) for d in args.specs.split(",") if d]
-            evidence["spec_endpoints"] = {cid: sorted(eps) for cid, eps in _spec_eps(spec_dirs).items()}
-            evidence["spec_oracles"] = _spec_oracles(spec_dirs)
-            evidence["spec_ui_entries"] = _spec_ui(spec_dirs)
-            evidence["spec_fixtures"] = _spec_fixtures(spec_dirs, workspace / "knowledge_base" / "state_recipes")
+    from core.onboard_plugins import draft_gaps, drafter_inputs, read_evidence
+    plugin_ctx = {"workspace": workspace, "contracts": args.contracts or None,
+                  "spec_dirs": [Path(d) for d in (args.specs or "").split(",") if d]}
+    evidence, evidence_report = read_evidence(plugin_ctx, evidence)
+    draft_inputs, input_errors = drafter_inputs(plugin_ctx)
     resolution_data = load_resolutions(args.resolutions) if args.resolutions else None
     input_value = {"cases": load_document(cases_path), "requirements": requirements, "profile": profile,
                    "resolutions": resolution_data, "suite_asset_fingerprint": suite_assets.get("fingerprint", "")}
     if evidence:
         input_value["evidence"] = evidence
-    from core.fixture_draft import draft_state_recipes, load_observations
-    recipe_drafts = draft_state_recipes(load_observations(workspace / "runs"))
-    if recipe_drafts:
-        input_value["recipe_drafts"] = fingerprint(recipe_drafts)
+    for key, material in draft_inputs.items():
+        if material:
+            input_value.setdefault("drafter_inputs", {})[key] = fingerprint(material)
     input_fingerprint = fingerprint(input_value)
     onboarding_id = f"onboarding-{input_fingerprint[:16]}"
     output = workspace / "onboarding" / onboarding_id
@@ -110,25 +89,12 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     _write_json(output / "binding_candidates" / "all.json", plan["binding_candidates"])
     _write_json(output / "resolution_audit.json", resolution_audit)
     _write_json(output / "resolved_configuration.json", resolution_audit.get("resolved_assets", {}))
-    from core.ui_oracle_draft import draft_ui_oracles
-    expected_by_case = {case.case_id: case.expected for case in cases}
-    oracle_drafts = {gap["gap_id"]: drafted for gap in plan["gap_report"]["gaps"]
-                     if gap["type"] == "ORACLE_REVIEW_REQUIRED" and gap["layer"] == "ui"
-                     for drafted in [draft_ui_oracles(expected_by_case.get(gap["case_id"], ""))] if drafted}
-    from core.fixture_draft import condition_states
-    condition_by_case = {case.case_id: case.preconditions for case in cases}
-    fixture_drafts = {gap["gap_id"]: [{"key": f"state_recipe_draft:{state}", "state": state, **recipe_drafts[state]}
-                                      for state in states]
-                      for gap in plan["gap_report"]["gaps"] if gap["type"] == "FIXTURE_MISSING"
-                      for states in [condition_states(condition_by_case.get(gap["case_id"], ""), recipe_drafts)] if states}
-    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data,
-                   {**oracle_drafts, **fixture_drafts})
-    _write_json(output / "fixture_recipe_drafts.json", {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW",
-                                                        "recipes": recipe_drafts, "gaps": len(fixture_drafts),
-                                                        "drafts": {gap_id: [d["state"] for d in items]
-                                                                   for gap_id, items in fixture_drafts.items()}})
-    _write_json(output / "ui_oracle_drafts.json", {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW",
-                                                   "gaps": len(oracle_drafts), "drafts": oracle_drafts})
+    gap_drafts, draft_artifacts, draft_report = draft_gaps(plugin_ctx, draft_inputs, plan["gap_report"]["gaps"], cases)
+    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data, gap_drafts)
+    for key, artifact in draft_artifacts.items():
+        _write_json(output / f"{key}_drafts.json", artifact)
+    _write_json(output / "onboard_plugins.json", {"schema_version": 1, "evidence_reader": evidence_report,
+                                                  "gap_drafter": input_errors + draft_report})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
     _write_json(output / "execution_plan.json", {"schema_version": 1, "mode": "ready_only",
                                                   "case_ids": ready_ids})

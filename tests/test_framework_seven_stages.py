@@ -165,3 +165,52 @@ def test_scan_writes_evidence_consumed_by_onboard(tmp_path: Path, monkeypatch):
     out = Path(json.loads(result.stdout)["output"])
     gaps = json.loads((out / "gap_report.json").read_text(encoding="utf-8"))
     assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in gaps["gaps"])
+
+
+_WS_PLUGIN = '''
+from core.registry import register
+from core.onboard_plugins import GapDrafter
+
+register("evidence_reader", "zz_table_list", lambda ctx: {"schema_tables": {"record_t": ["id", "amount"]}})
+register("evidence_reader", "zz_broken", lambda ctx: 1 / 0)
+register("gap_drafter", "zz_echo", GapDrafter(
+    inputs=lambda ctx: {"seen": "v1"},
+    draft=lambda ctx, inputs, gaps, cases: {"drafts": {g["gap_id"]: [{"key": "echo", "from": inputs["seen"]}]
+                                                      for g in gaps}, "note": "ok"}))
+'''
+
+
+def test_workspace_plugins_add_evidence_and_drafts_without_touching_runner(tmp_path: Path):
+    cases = tmp_path / "c.csv"
+    cases.write_text("case_id,name,preconditions,steps,expected,level\n"
+                     "C1,q,none,query record_t,数据库 record_t 新增一行,P1\n", encoding="utf-8")
+    profile = tmp_path / "p.yaml"
+    profile.write_text(yaml.safe_dump({"suite_id": "s", "db": {"readonly": "x-db"}}), encoding="utf-8")
+
+    def onboard(workspace: Path) -> Path:
+        command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
+                   "--profile", str(profile), "--workspace", str(workspace)]
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                              check=True).stdout)["output"])
+
+    def db_binding(out: Path) -> str:
+        rows = json.loads((out / "binding_candidates" / "all.json").read_text(encoding="utf-8"))
+        return next(r["status"] for r in rows if r["layer"] == "db")
+
+    plain = onboard(tmp_path / "plain")
+    ws = tmp_path / "plugged"
+    (ws / "plugins").mkdir(parents=True)
+    (ws / "plugins" / "extra.py").write_text(_WS_PLUGIN, encoding="utf-8")
+    plugged = onboard(ws)
+    # 证据读取器:插件给的库表结构闭合了 db 绑定,坏插件只记报告不拖垮
+    assert db_binding(plain) != "SCHEMA" and db_binding(plugged) == "SCHEMA"
+    report = json.loads((plugged / "onboard_plugins.json").read_text(encoding="utf-8"))
+    readers = {r["key"]: r for r in report["evidence_reader"]}
+    assert readers["zz_table_list"]["contributed"] == ["schema_tables"] and "error" in readers["zz_broken"]
+    # 草稿生成器:候选进模板 + 自己的产物文件,素材进输入指纹;缺口仍 pending
+    artifact = json.loads((plugged / "zz_echo_drafts.json").read_text(encoding="utf-8"))
+    assert artifact["status"] == "DRAFT_REQUIRES_REVIEW" and artifact["note"] == "ok" and artifact["gaps"] >= 1
+    rows = yaml.safe_load((plugged / "gap_resolutions.template.yaml").read_text(encoding="utf-8"))["resolutions"]
+    assert all(r["status"] == "pending" for r in rows)
+    assert any(c["key"] == "echo" for r in rows for c in (r["value"] or {}).get("drafted_candidates", []))
+    assert plugged.name != plain.name and onboard(ws).name == plugged.name
