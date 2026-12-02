@@ -1,13 +1,13 @@
 '''BPM businessKey 解析(通用、零业务):审批前统一拿 businessKey 的单一入口。
 
 来源按优先级依次回退,任一命中即返回,全部落空返回 None(由调用方记原因,不崩):
-  1. response:从主动作响应按路径取(如 data.bpmBusinessKey)——最干净,提交即带回
+  1. response:从主动作响应按路径取(如 data.businessKey)——最干净,提交即带回
   2. db:按单号/marker 查库取最新一条(对齐 isc-scm 的 queryBusinessKeyByPurchaseNo:按单号过滤、id 倒序取 1)
   3. vars:前置步骤已抓进变量表的键(如 db_capture 抓到的 bk)
   4. probe:调用方注入的探测函数(页面/接口兜底,如读待办列表),core 不认具体页面
 
 配置(approve.business_key_from,全部可选,可组合):
-  response: data.bpmBusinessKey
+  response: data.businessKey
   db: {table, column, where, order_by?}   # where 支持 {{marker}}/{{AUTOTEST_标记值}}/{{任意var}}
   vars: bk
   order: [response, db, vars, probe]       # 缺省即此顺序

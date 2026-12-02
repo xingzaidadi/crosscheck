@@ -57,7 +57,7 @@ def _env_site_key(site: str) -> str:
 
 def _env_credentials(site: str) -> dict[str, Any]:
     """从环境变量读某站点凭据(运行时注入、内存持有、绝不落盘)。
-    约定:VTA_CRED_<SITE>__<KEY>=值,如 VTA_CRED_MIGOU__ACCOUNT=xxx。
+    约定:VTA_CRED_<SITE>__<KEY>=值,如 VTA_CRED_SHOP__ACCOUNT=xxx。
     这是凭据口径的代码固化 —— 凭据可运行时传入、用完随进程消失,不写进 credentials.yaml。"""
     prefix = f"VTA_CRED_{_env_site_key(site)}__"
     out: dict[str, Any] = {}
