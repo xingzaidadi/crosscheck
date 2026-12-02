@@ -48,6 +48,36 @@ def test_two_systems_share_output_schema_and_dual_score(tmp_path: Path):
     assert score_onboarding(first)["framework_score"] == score_onboarding(second)["framework_score"]
 
 
+def test_boundary_audit_derives_terms_from_workspace(tmp_path: Path):
+    from scripts.framework_boundary_audit import audit as boundary_audit, derive_terms
+    ws = tmp_path / "workspace"
+    (ws / "profiles").mkdir(parents=True)
+    (ws / "knowledge_base" / "contracts").mkdir(parents=True)
+    (ws / "profiles" / "shop.yaml").write_text(yaml.safe_dump({
+        "site": "acmeshop", "base_url": "https://acmehost.test.example.cn",
+        "db": {"readonly": "acme_orders"}, "defaults": {"table": "order_line", "feature": "订单中心"}}),
+        encoding="utf-8")
+    (ws / "knowledge_base" / "contracts" / "c.json").write_text(
+        json.dumps([{"path": "/ordersvc/api/v1/list"}]), encoding="utf-8")
+    terms = derive_terms(ws)
+    assert {"acmeshop", "acmehost", "acme_orders", "order_line", "订单中心", "ordersvc"} <= set(terms)
+    assert "api" not in terms and "test" not in terms
+    (tmp_path / "core").mkdir()
+    (tmp_path / "core" / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    clean = boundary_audit(tmp_path, workspace="workspace")
+    assert clean["passed"] and clean["terms"]["derived"] >= 6
+    # 换一套 workspace 就能抓到新业务词,无需改静态词表
+    (tmp_path / "core" / "leak.py").write_text("URL = '/ordersvc/api/v1/list'\n", encoding="utf-8")
+    leaked = boundary_audit(tmp_path, workspace="workspace")
+    assert not leaked["passed"]
+    assert leaked["business_word_hits"][0]["source"] == "contracts/c.json"
+    # 通用类别词可经豁免清单放行,且豁免可审计
+    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
+    (tmp_path / "tests" / "fixtures" / "generic_terms.txt").write_text("ordersvc\t测试豁免\n", encoding="utf-8")
+    exempt = boundary_audit(tmp_path, workspace="workspace")
+    assert exempt["passed"] and exempt["exempted"] == {"ordersvc": "测试豁免"}
+
+
 def test_framework_score_dimensions_are_measured_and_falsifiable(tmp_path: Path):
     from scripts.cross_system_onboarding import compare
     from scripts.framework_boundary_audit import audit as boundary_audit

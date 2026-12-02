@@ -22,7 +22,7 @@ _FIELD = re.compile(r'private\s+([\w<>,\.\[\]]+)\s+(\w+)\s*;')
 
 
 def norm_path(*parts: str) -> str:
-    """拼接并规整 URL 段(去空段、单斜杠),如 ('demand','/api/x','/y') → '/demand/api/x/y'。"""
+    """拼接并规整 URL 段(去空段、单斜杠),如 ('svc','/api/x','/y') → '/svc/api/x/y'。"""
     segs = []
     for p in parts:
         for s in (p or "").split("/"):

@@ -159,7 +159,7 @@ def _endpoint_covered(ep: str, contract_eps: set[str]) -> bool:
     """一个用例接口是否被契约覆盖(规整后比对)。
 
     精确相等;或契约 path 是用例接口的前缀(用例接口把 {param} 填成了字面量,
-    如 /demand/api/demand/detail/REQ... 对应契约 /demand/api/demand/detail);
+    如 /svc/api/order/detail/R001 对应契约 /svc/api/order/detail);
     或反向前缀(用例接口更粗)。全部在 norm_endpoint 规整(去域名/query/{param})之上判,
     不认任何业务语义,纯 path 结构匹配。"""
     if not ep:
