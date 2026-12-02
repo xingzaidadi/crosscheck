@@ -72,6 +72,13 @@ def normalize_routes(hrefs: list[str], base_url: str) -> list[str]:
     return out
 
 
+def same_site_pages(catalog: dict) -> list[dict]:
+    """目录里与根同主机(或相对路径)的页面。登录态失效时爬虫会落到外站登录页,那不是被测系统的页面。纯函数。"""
+    host = urlparse(str((catalog or {}).get("root") or "")).netloc
+    return [p for p in (catalog or {}).get("pages") or []
+            if isinstance(p, dict) and urlparse(str(p.get("url") or "")).netloc in ("", host)]
+
+
 def discover(root_url: str, session_file: str | None = None, *, max_pages: int = 12,
              url_pattern: str = "", headless: bool = True, wait_ms: int = 2500) -> dict:
     """从根 URL 爬一层:收候选路由 → 逐个访问抓接口 → 返回 {root, pages:[{title,url,apis}]}。"""
@@ -118,6 +125,12 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
         except Exception:  # noqa: BLE001
             page.goto(root_url, wait_until="domcontentloaded")
         page.wait_for_timeout(wait_ms)
+        landed = page.url
+        if urlparse(landed).netloc != urlparse(root_url).netloc:
+            # 根页被跳到外站(多为统一登录):登录态无效,不把登录页当成被测页面落盘
+            ctx.close(); browser.close()
+            return {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": "AUTH_REQUIRED", "landed": landed, "pages": []}
         cands = page.evaluate(_COLLECT_JS)
         routes = normalize_routes([c["href"] for c in cands], root_url)[:max_pages]
 
@@ -154,7 +167,10 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                 pass
 
         ctx.close(); browser.close()
-    return {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
+    catalog = {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
+    catalog["pages"] = same_site_pages(catalog)
+    catalog["status"] = "OK" if catalog["pages"] else "EMPTY"
+    return catalog
 
 
 def save_sitemap(site: str, catalog: dict) -> Path:

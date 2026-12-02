@@ -74,6 +74,15 @@ def _has_any_json(d: Path) -> bool:
     return d.is_dir() and any(d.glob("*.json"))
 
 
+def _sitemap_usable(path: Path) -> bool:
+    """页面目录里至少有一个与根同主机的页面才算已配;只爬到外站登录页的目录等于没有。"""
+    from core.sitemap import same_site_pages
+    try:
+        return bool(same_site_pages(json.loads(path.read_text(encoding="utf-8"))))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def inspect_workspace(site: str, db_name: str | None = None) -> dict:
     """读 workspace,判断各通用槽位是否已配。返回 {slot: bool}。纯读、零业务。"""
     from core.workspace import (workspace_root, profiles_dir, kb_dir, cases_dir)
@@ -97,7 +106,7 @@ def inspect_workspace(site: str, db_name: str | None = None) -> dict:
         "db_conn": db_params(db_name) is not None if db_name else False,
         "schema_map": _has_any_json(kb / "schema_map"),
         "contracts": _has_any_json(kb / "contracts"),
-        "sitemap": (kb / "sitemap" / f"{site}.json").exists(),
+        "sitemap": _sitemap_usable(kb / "sitemap" / f"{site}.json"),
         "query_mapping": _has_any_json(kb / "query_mapping"),
         "business_rules": (kb / "business_rules.json").exists(),
         "cases": cases_dir().is_dir() and any(cases_dir().iterdir()),
@@ -220,7 +229,9 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
     if err:
         scan_errors["sitemap"] = err
     elif sm:
-        pages = sm.get("pages") or []
+        pages = _sitemap.same_site_pages({"root": sm.get("root") or final_url or base_url, **sm})
+        if sm.get("status") == "AUTH_REQUIRED":
+            scan_errors["sitemap"] = f"登录态无效:根页跳到 {sm.get('landed', '')},未采集页面"
 
     # 接口实测可达性:对 sitemap 扫到的接口做只读探测(写方法跳过,401 自动续签),证据可审计
     probe_rows: list[dict] = []

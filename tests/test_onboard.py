@@ -94,7 +94,9 @@ def test_scan_populated_workspace():
         "    password: x\n    database: shop\ndefault_readonly: shop_db\n", encoding="utf-8")
     (kb / "schema_map" / "shop.json").write_text("{}", encoding="utf-8")
     (kb / "contracts" / "shop.json").write_text("{}", encoding="utf-8")
-    (kb / "sitemap" / "shop.json").write_text("{}", encoding="utf-8")
+    (kb / "sitemap" / "shop.json").write_text(
+        '{"root": "https://shop.test.example.cn", "pages": [{"url": "https://shop.test.example.cn/list"}]}',
+        encoding="utf-8")
     (kb / "business_rules.json").write_text("{}", encoding="utf-8")
     (ws / "cases" / "x.xlsx").write_text("stub", encoding="utf-8")
 
@@ -106,6 +108,26 @@ def test_scan_populated_workspace():
                             contracts_fn=lambda p, c: []))
     assert rep["gaps"] == [], rep["gaps"]
     print("    ✓ 已配workspace:认得出配齐,零重复追问")
+
+
+def test_login_redirect_sitemap_is_not_a_page_catalog():
+    """登录态失效时爬到的只有外站登录页:不算已配目录,扫描结果也不收这类页面,并给出原因。"""
+    from core.sitemap import same_site_pages
+    ws = Path(tempfile.mkdtemp())
+    set_workspace(str(ws))
+    (ws / "knowledge_base" / "sitemap").mkdir(parents=True)
+    (ws / "knowledge_base" / "sitemap" / "shop.json").write_text(
+        '{"root": "https://shop.test.example.cn", "pages": [{"url": "https://sso.example.cn/login"}]}',
+        encoding="utf-8")
+    assert inspect_workspace("shop")["sitemap"] is False
+    assert same_site_pages({"root": "https://a.example", "pages": [
+        {"url": "https://a.example/x"}, {"url": "https://sso.example/login"}, {"url": "#/y"}]}) == [
+        {"url": "https://a.example/x"}, {"url": "#/y"}]
+    rep = scan_all(URL, site="shop", write=False, **_fakes(sitemap_fn=lambda r, s: {
+        "root": r, "status": "AUTH_REQUIRED", "landed": "https://sso.example.cn/login", "pages": []}))
+    assert rep["known"]["pages"] == []
+    assert "page_catalog" in _slots(rep["gaps"])
+    assert "登录态无效" in rep["known"]["scan_errors"]["sitemap"]
 
 
 def test_scan_stage_failure_no_crash():
