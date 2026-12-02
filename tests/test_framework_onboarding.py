@@ -192,6 +192,32 @@ def test_ui_oracle_drafts_prefill_template_but_never_close(tmp_path: Path):
     assert row["value"]["drafted_candidates"][0]["key"] == "ui.expect_validation"
 
 
+def test_schema_map_closes_db_binding_by_table_or_unique_column(tmp_path: Path):
+    from core.readiness import prose_tables, schema_tables
+    schema_dir = tmp_path / "schema_map"
+    schema_dir.mkdir()
+    (schema_dir / "svc.json").write_text(json.dumps({
+        "order_head": {"columns": ["id", "version", "order_status"]},
+        "order_line": {"columns": ["id", "version", "unit_price"]},
+    }), encoding="utf-8")
+    tables = schema_tables(schema_dir)
+    assert prose_tables("写入 order_line 表", tables) == ["order_line"]
+    assert prose_tables("返回 orderStatus=DONE", tables) == ["order_head"]
+    # 多表共有的列不作证据
+    assert prose_tables("version 加 1,id 不变", tables) == []
+    profile = {"base_url": "https://example.invalid", "db": {"readonly": "x"}}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/C1-1", "T", "C1", "P1", ["q"], ["db"], "none", expected="unitPrice 落库"),
+             CanonicalCase("suite/C2-2", "T", "C2", "P1", ["q"], ["db"], "none", expected="version 加 1")]
+    plan = plan_onboarding(cases, graph, profile, None, {"schema_tables": tables})
+    left = [g["case_id"] for g in plan["gap_report"]["gaps"] if g["type"] == "BINDING_REVIEW_REQUIRED"]
+    assert left == ["suite/C2-2"]
+    assert plan["binding_candidates"][0]["status"] == "SCHEMA"
+    assert plan["binding_candidates"][0]["target"] == "order_line"
+    # 判定缺口不受绑定证据影响
+    assert sum(g["type"] == "ORACLE_REVIEW_REQUIRED" for g in plan["gap_report"]["gaps"]) == 2
+
+
 def test_canonical_schema_validation_is_real():
     schema = schemas()["canonical_case"]
     assert validate_document({"schema_version": 1, "case_id": "x", "title": "X",

@@ -48,6 +48,10 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     _states = sorted(_recipe_states(workspace / "knowledge_base" / "state_recipes"))
     if _states:
         evidence = {**(evidence or {}), "recipe_states": _states}
+    from core.readiness import schema_tables as _schema_tables
+    _tables = _schema_tables(workspace / "knowledge_base" / "schema_map")
+    if _tables:
+        evidence = {**(evidence or {}), "schema_tables": _tables}
     if args.contracts or args.specs:
         from core.readiness import (contract_endpoints as _contract_eps, spec_endpoints as _spec_eps,
                                     spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles,

@@ -361,6 +361,45 @@ def recipe_states(recipes_dir) -> set[str]:
     return out
 
 
+def schema_tables(schema_dir) -> dict[str, list[str]]:
+    '''schema_map 目录(dbmap 自省产物)-> {表: [列]},多库合并,纯读。'''
+    import json
+    out: dict[str, list[str]] = {}
+    p = Path(schema_dir) if schema_dir else None
+    if not p or not p.is_dir():
+        return out
+    for f in sorted(p.glob('*.json')):
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        for table, meta in (data.items() if isinstance(data, dict) else ()):
+            cols = (meta or {}).get('columns') if isinstance(meta, dict) else None
+            if isinstance(cols, list):
+                out.setdefault(str(table), sorted({str(c) for c in cols}))
+    return out
+
+
+_WORD = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def prose_tables(prose: str, tables: dict[str, list[str]]) -> list[str]:
+    '''散文点名的真实表:先认表名原文;没有则认"只属于一张表"的列名(驼峰转下划线后比对)。
+    多表共有的列(如通用版本号)不作证据。纯结构匹配、零业务。'''
+    if not prose or not tables:
+        return []
+    words = set(_WORD.findall(prose))
+    named = sorted(t for t in tables if t in words)
+    if named:
+        return named
+    owners: dict[str, set[str]] = {}
+    for table, cols in tables.items():
+        for col in cols:
+            owners.setdefault(col, set()).add(table)
+    snake = {re.sub(r'(?<=[a-z0-9])([A-Z])', r'_\1', w).lower() for w in words}
+    return sorted({next(iter(owners[w])) for w in snake if len(owners.get(w, ())) == 1})
+
+
 _CLAUSE = re.compile(r'(?:^|\s)\d+[.、)]\s*')
 _IDENT = re.compile(r'[A-Za-z][A-Za-z_]*')
 # 去掉状态名后,条款里只允许剩下这类纯状态描述用词与分隔符
