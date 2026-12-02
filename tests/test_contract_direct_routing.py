@@ -66,6 +66,12 @@ def main():
     assert direct == {"C1", "C2", "C3"}, f"零路由集合应为 C1,C2,C3, got {sorted(direct)}"
     print("    ✓ 零路由集合 = {C1,C2,C3}(note/路由命中契约才算,无痕/未覆盖/非 ready 均排除)")
 
+    # 可跑规格里的 request.url 也是接口证据:C4 无痕但规格接口命中契约 → 计入;未命中的仍不计
+    spec_eps = {"C4": {"/svc/api/order/page"}, "C5": {"/svc/api/order/export"}}
+    direct2 = contract_direct_cases(readiness, eps, routes, spec_eps)
+    assert direct2 == {"C1", "C2", "C3", "C4"}, sorted(direct2)
+    print("    ✓ 规格接口作证据:C4 因规格 request.url 命中契约计入,C5 未命中仍排除")
+
     # 无契约 → 空集(诚实不冒充)
     assert contract_direct_cases(readiness, set(), routes) == set()
     assert contract_direct_cases({}, eps, routes) == set()

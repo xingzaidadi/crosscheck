@@ -113,7 +113,9 @@ def _read_readiness(workspace: str | None) -> tuple[int, int, int]:
     ready = sum(1 for v in data.values() if v.get("ready"))
     contract_eps, _ = _load_contract_endpoints(ws)
     routes = _load_workspace_routes(ws)
-    zero_route = len(contract_direct_cases(data, contract_eps, routes))
+    from core.readiness import spec_endpoints
+    spec_eps = spec_endpoints([ws / "specs_verified"])
+    zero_route = len(contract_direct_cases(data, contract_eps, routes, spec_eps))
     return total, ready, zero_route
 
 

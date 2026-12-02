@@ -211,8 +211,39 @@ def contract_endpoints(contracts: Any) -> set[str]:
     return {e for e in out if e}
 
 
+def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
+    '''可跑规格目录 -> {case_id: 接口集合}(读 request.url / endpoints,纯读、零业务)。'''
+    import yaml
+    out: dict[str, set[str]] = {}
+    for d in spec_dirs or []:
+        p = Path(d)
+        if not p.is_dir():
+            continue
+        for f in sorted(p.glob('*.yaml')):
+            try:
+                data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            cid = str(data.get('case_id') or f.stem)
+            eps: set[str] = set()
+            req = data.get('request')
+            if isinstance(req, dict) and req.get('url'):
+                eps.add(norm_endpoint(str(req['url'])))
+            for e in data.get('endpoints') or []:
+                u = (e.get('url') or e.get('path')) if isinstance(e, dict) else e
+                if u:
+                    eps.add(norm_endpoint(str(u)))
+            eps.discard('')
+            if eps:
+                out.setdefault(cid, set()).update(eps)
+    return out
+
+
 def contract_direct_cases(readiness: dict[str, dict], contract_eps: set[str],
-                          routes: dict | None = None) -> set[str]:
+                          routes: dict | None = None,
+                          spec_eps: dict | None = None) -> set[str]:
     """『零人工路由直出』的 case_id 集合(确定性、纯函数、可复算)。
 
     定义(诚实口径):一条 **ready** 用例,其需要的接口能被 **已摄取的契约** 覆盖——
@@ -235,6 +266,7 @@ def contract_direct_cases(readiness: dict[str, dict], contract_eps: set[str],
         if route:
             eps |= case_endpoints(cid, "", route)
         eps |= _note_endpoints(str(row.get("note", "")))
+        eps |= set((spec_eps or {}).get(cid) or ())
         if any(_endpoint_covered(e, contract_eps) for e in eps):
             out.add(cid)
     return out
