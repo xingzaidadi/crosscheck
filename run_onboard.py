@@ -52,6 +52,10 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     _tables = _schema_tables(workspace / "knowledge_base" / "schema_map")
     if _tables:
         evidence = {**(evidence or {}), "schema_tables": _tables}
+    from core.readiness import sitemap_page_models as _page_models
+    _models = _page_models(workspace / "knowledge_base" / "sitemap")
+    if _models:
+        evidence = {**(evidence or {}), "page_models": _models}
     if args.contracts or args.specs:
         from core.readiness import (contract_endpoints as _contract_eps, spec_endpoints as _spec_eps,
                                     spec_fixture_cases as _spec_fixtures, spec_oracle_layers as _spec_oracles,

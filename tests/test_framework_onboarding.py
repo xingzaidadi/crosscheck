@@ -240,3 +240,37 @@ def test_reviewed_suite_assets_reduce_gaps(tmp_path: Path):
     types = {item["type"] for item in report["gap_report"]["gaps"]}
     assert "BINDING_REVIEW_REQUIRED" not in types
     assert "FIXTURE_MISSING" not in types
+
+
+def test_sitemap_page_structure_closes_ui_binding_by_unique_terms(tmp_path: Path):
+    from core.readiness import prose_page, sitemap_page_models
+    sm = tmp_path / "sitemap"
+    sm.mkdir()
+    (sm / "site.json").write_text(json.dumps({"root": "https://h.example", "pages": [
+        {"url": "https://h.example/app#/orders", "structure": {
+            "tables": [["单据编号", "供应商名称", "操作"]], "fields": [{"label": "申请日期", "control": "date"}]}},
+        {"url": "https://h.example/app#/budget", "structure": {
+            "tables": [["预算科目", "可用余额", "操作"]], "fields": []}},
+        {"url": "https://h.example/app#/empty", "structure": {"tables": [], "fields": []}},
+        # 登录态失效落到外站的页面不算
+        {"url": "https://sso.example/login", "structure": {"tables": [["账号名称", "供应商名称"]]}},
+    ]}), encoding="utf-8")
+    models = sitemap_page_models(sm)
+    assert sorted(models) == ["/app#/budget", "/app#/orders"]
+    assert prose_page("列表显示单据编号和供应商名称", models) == ("/app#/orders", ["供应商名称", "单据编号"])
+    # 只命中一个独有词、或只命中多页共有词,都不算
+    assert prose_page("显示单据编号,点操作", models) == ("", [])
+    # 两页都命中 -> 不唯一,不算
+    assert prose_page("单据编号 供应商名称 预算科目 可用余额", models) == ("", [])
+    profile = {"base_url": "https://example.invalid", "ui": {"enabled": True}}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/C1-1", "T", "C1", "P1", ["q"], ["ui"], "none",
+                           steps="按申请日期筛选", expected="列表展示供应商名称"),
+             CanonicalCase("suite/C2-2", "T", "C2", "P1", ["q"], ["ui"], "none", expected="点击操作")]
+    plan = plan_onboarding(cases, graph, profile, None, {"page_models": models})
+    left = [g["case_id"] for g in plan["gap_report"]["gaps"] if g["type"] == "BINDING_REVIEW_REQUIRED"]
+    assert left == ["suite/C2-2"]
+    assert plan["binding_candidates"][0]["status"] == "PAGE_MODEL"
+    assert plan["binding_candidates"][0]["target"] == "/app#/orders"
+    # 判定缺口不受页面结构影响
+    assert sum(g["type"] == "ORACLE_REVIEW_REQUIRED" for g in plan["gap_report"]["gaps"]) == 2

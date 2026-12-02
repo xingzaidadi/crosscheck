@@ -244,3 +244,35 @@ def main():
 if __name__ == "__main__":
     main()
 
+
+
+def test_page_structure_reads_table_headers_and_form_fields(tmp_path):
+    from core.sitemap import page_structure
+    html = tmp_path / "p.html"
+    html.write_text(
+        '<div class="form-item"><label>*申请日期</label><input type="date"></div>'
+        '<div class="form-item"><label>备注</label><textarea></textarea></div>'
+        '<div class="x-table"><table><thead><tr><th>单据编号</th><th>金额</th></tr></thead>'
+        '<tbody><tr><td>R1</td><td>3</td></tr></tbody></table></div>'
+        '<table><thead><tr><th> </th></tr></thead></table>', encoding="utf-8")
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(html.as_uri())
+        result = page_structure(page)
+        browser.close()
+    assert result["tables"] == [["单据编号", "金额"]]
+    assert result["fields"] == [{"label": "申请日期", "control": "date", "required": True},
+                                {"label": "备注", "control": "textarea", "required": False}]
+
+
+def test_discover_records_structure_per_crawled_page(tmp_path):
+    from core.sitemap import discover
+    (tmp_path / "list.html").write_text(
+        '<title>L</title><table><thead><tr><th>单据编号</th></tr></thead><tbody></tbody></table>', encoding="utf-8")
+    root = tmp_path / "index.html"
+    root.write_text('<a href="list.html">列表</a>', encoding="utf-8")
+    catalog = discover(root.as_uri(), wait_ms=50)
+    assert catalog["status"] == "OK"
+    assert catalog["pages"][0]["structure"]["tables"] == [["单据编号"]]

@@ -3,7 +3,8 @@
 产出页面目录喂给建模——少问用户要东西(只给一个根 URL,不用逐页报)。
 
 做法:打开根页 → 收导航候选(a[href]、菜单/页签、SPA 路由)→ 规整成同站绝对路由 →
-逐个访问(有上限)→ 复用响应拦截抓每页的 XHR/fetch 接口 → 汇成 {page,url,apis} 目录。
+逐个访问(有上限)→ 复用响应拦截抓每页的 XHR/fetch 接口、采集页面结构(表头/表单字段)→
+汇成 {page,url,apis,structure} 目录。
 目录落 workspace/knowledge_base/sitemap/<site>.json,供路由/建模取用。
 normalize_routes 是纯函数(可离线测);discover 用 Playwright 实爬。
 """
@@ -79,6 +80,28 @@ def same_site_pages(catalog: dict) -> list[dict]:
             if isinstance(p, dict) and urlparse(str(p.get("url") or "")).netloc in ("", host)]
 
 
+def page_structure(page) -> dict:
+    """当前页面的结构:表格表头(组件库表头/表体分表也认)+ 表单字段。复用框架已有探针,零业务。
+    采集失败不影响爬页,返回空结构。"""
+    from core.discovery.fields import discover_fields
+    from core.discovery.page_probe import _DUMP_JS
+    out: dict = {"tables": [], "fields": []}
+    try:
+        for t in page.evaluate(_DUMP_JS) or []:
+            heads = [h.strip() for h in (t.get("headers") or []) if (h or "").strip()]
+            if heads and heads not in out["tables"]:
+                out["tables"].append(heads)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["fields"] = [{"label": f.get("label", ""), "control": f.get("control", ""),
+                          "required": bool(f.get("required"))}
+                         for f in discover_fields(page) or [] if f.get("label")]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def discover(root_url: str, session_file: str | None = None, *, max_pages: int = 12,
              url_pattern: str = "", headless: bool = True, wait_ms: int = 2500) -> dict:
     """从根 URL 爬一层:收候选路由 → 逐个访问抓接口 → 返回 {root, pages:[{title,url,apis}]}。"""
@@ -140,9 +163,11 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                 page.goto(u, wait_until="networkidle", timeout=20000)
                 page.wait_for_timeout(wait_ms)
                 title = page.title()
+                structure = page_structure(page)
             except Exception:  # noqa: BLE001
-                title = ""
-            pages_out.append({"title": title, "url": u, "apis": apis_by_url.get(u, [])})
+                title, structure = "", {"tables": [], "fields": []}
+            pages_out.append({"title": title, "url": u, "apis": apis_by_url.get(u, []),
+                              "structure": structure})
 
         # 交互式发现(SPA 菜单无 href):点每个导航项,记点击后的真实 URL + 触发的接口
         seen = {p["url"] for p in pages_out}
@@ -162,7 +187,8 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                 # 只记"点击后 URL 真变了"的(排除 收起/切tab 这类不导航的噪音)
                 if real and real != root_url and real not in seen:
                     seen.add(real)
-                    pages_out.append({"title": page.title(), "url": real, "nav": t, "apis": apis})
+                    pages_out.append({"title": page.title(), "url": real, "nav": t, "apis": apis,
+                                      "structure": page_structure(page)})
             except Exception:  # noqa: BLE001
                 pass
 

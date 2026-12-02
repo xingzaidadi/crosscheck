@@ -400,6 +400,56 @@ def prose_tables(prose: str, tables: dict[str, list[str]]) -> list[str]:
     return sorted({next(iter(owners[w])) for w in snake if len(owners.get(w, ())) == 1})
 
 
+def sitemap_page_models(sitemap_dir) -> dict[str, list[str]]:
+    '''sitemap 目录(站点发现产物)-> {页面入口 path[#路由]: [表头列名 + 表单字段名]},纯读。
+    只认与根同主机的页面(登录态失效落到外站登录页的不算),没采到结构的页面不计。'''
+    import json
+    from urllib.parse import urlparse
+    from core.sitemap import same_site_pages
+    out: dict[str, set[str]] = {}
+    p = Path(sitemap_dir) if sitemap_dir else None
+    if not p or not p.is_dir():
+        return {}
+    for f in sorted(p.glob('*.json')):
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        for page in same_site_pages(data):
+            st = page.get('structure') or {}
+            terms = {str(h).strip() for heads in (st.get('tables') or []) for h in (heads or [])}
+            terms |= {str(x.get('label') or '').strip() for x in (st.get('fields') or []) if isinstance(x, dict)}
+            terms.discard('')
+            if not terms:
+                continue
+            u = urlparse(str(page.get('url') or ''))
+            out.setdefault((u.path or '/') + (f'#{u.fragment}' if u.fragment else ''), set()).update(terms)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def prose_page(prose: str, models: dict[str, list[str]], min_hits: int = 2) -> tuple[str, list[str]]:
+    '''散文点名的唯一页面:只认"只出现在一个页面上"的列名/字段名(至少 2 字),
+    某页命中至少 min_hits 个且仅此一页命中才算,返回 (入口, 命中词);否则 ("", [])。
+    多页共有的通用词(查询/操作/状态…)不作证据。纯结构匹配、零业务。'''
+    if not prose or not models:
+        return "", []
+    owners: dict[str, set[str]] = {}
+    for entry, terms in models.items():
+        for t in terms:
+            if len(t) >= 2:
+                owners.setdefault(t, set()).add(entry)
+    hits: dict[str, list[str]] = {}
+    for term, pages in owners.items():
+        if len(pages) == 1 and term in prose:
+            hits.setdefault(next(iter(pages)), []).append(term)
+    hits = {e: sorted(ts) for e, ts in hits.items() if len(ts) >= min_hits}
+    if len(hits) != 1:
+        return "", []
+    return next(iter(hits.items()))
+
+
 _CLAUSE = re.compile(r'(?:^|\s)\d+[.、)]\s*')
 _IDENT = re.compile(r'[A-Za-z][A-Za-z_]*')
 # 去掉状态名后,条款里只允许剩下这类纯状态描述用词与分隔符

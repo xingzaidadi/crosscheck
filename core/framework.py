@@ -322,7 +322,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
                     suite_assets: dict[str, Any] | None = None,
                     evidence: dict[str, Any] | None = None) -> dict[str, Any]:
     from core.readiness import (_endpoint_covered, _endpoints_from_text, condition_recipe_states,
-                                norm_endpoint, prose_tables)
+                                norm_endpoint, prose_page, prose_tables)
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
     reach = {norm_endpoint(str(e)) for e in ((evidence or {}).get("reachable") or [])} - {""}
     contract_eps = {norm_endpoint(str(e)) for e in ((evidence or {}).get("contract_endpoints") or [])} - {""}
@@ -333,6 +333,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
     spec_ui = {str(cid): str(entry) for cid, entry in ((evidence or {}).get("spec_ui_entries") or {}).items() if entry}
     recipe_state_set = {str(s).lower() for s in ((evidence or {}).get("recipe_states") or [])}
     schema = {str(t): [str(c) for c in (cols or [])] for t, cols in ((evidence or {}).get("schema_tables") or {}).items()}
+    page_models = {str(e): [str(t) for t in (ts or [])] for e, ts in ((evidence or {}).get("page_models") or {}).items()}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -379,6 +380,11 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
                 ui_entry = spec_ui.get(case.case_id) or spec_ui.get(case.source_key)
                 if ui_entry:
                     probed, evidence_status, targets = [ui_entry], "SPEC", [ui_entry]
+                elif page_models:
+                    entry, _terms = prose_page(" ".join([case.title, case.preconditions, case.steps, case.expected]),
+                                               page_models)
+                    if entry:
+                        probed, evidence_status, targets = [entry], "PAGE_MODEL", [entry]
             elif layer == "db" and not imported_binding and schema:
                 named = prose_tables(" ".join([case.title, case.preconditions, case.steps, case.expected]), schema)
                 if named:
@@ -387,7 +393,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             confidence = 1.0 if imported_verified else (
                 0.9 if evidence_status == "PROBED" else
                 0.8 if evidence_status == "SPEC" else
-                0.7 if evidence_status in ("CONTRACT", "SCHEMA") else
+                0.7 if evidence_status in ("CONTRACT", "SCHEMA", "PAGE_MODEL") else
                 (0.6 if targets else 0.0))
             bindings.append(BindingCandidate(f"binding:{case.case_id}:{layer}", case.case_id, layer,
                                               f"{layer}_target", targets[0] if targets else "",
