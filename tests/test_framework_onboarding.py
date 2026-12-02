@@ -72,6 +72,34 @@ def test_contract_and_spec_evidence_close_binding_gap(tmp_path: Path):
     assert both["binding_candidates"][0]["status"] == "PROBED"
 
 
+def test_evidence_beats_unverified_imported_binding_and_draft_specs_are_not_evidence(tmp_path: Path):
+    from core.readiness import spec_endpoints
+    profile = {"base_url": "https://example.invalid"}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/C1-2", "A", "C1", "P1", ["submit"], ["api"], "none",
+                           steps="POST /demo/api/demand/submit")]
+    evidence = {"contract_endpoints": ["/demo/api/demand/submit"]}
+    # 未核验的导入目标只是候选:证据命中时让位,缺口闭合
+    draft_asset = {"bindings": {"C1": {"api": {"target": "specs/C1.yaml", "verified": False}}}}
+    plan = plan_onboarding(cases, graph, profile, draft_asset, evidence)
+    assert plan["binding_candidates"][0]["status"] == "CONTRACT"
+    assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in plan["gap_report"]["gaps"])
+    # 没有证据时仍保留导入的候选目标
+    plain = plan_onboarding(cases, graph, profile, draft_asset)
+    assert (plain["binding_candidates"][0]["status"], plain["binding_candidates"][0]["target"]) == ("CANDIDATE", "specs/C1.yaml")
+    # 已核验的导入资产仍压过证据
+    verified = {"bindings": {"C1": {"api": {"target": "specs/C1.yaml", "verified": True}}}}
+    assert plan_onboarding(cases, graph, profile, verified, evidence)["binding_candidates"][0]["status"] == "REVIEWED"
+    # 草稿规格里的接口不算证据,与其余规格读取同口径
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    (specs / "C1.yaml").write_text(yaml.safe_dump({"case_id": "C1", "verify_status": "draft",
+                                                   "endpoints": ["/demo/api/demand/submit"]}), encoding="utf-8")
+    (specs / "C2.yaml").write_text(yaml.safe_dump({"case_id": "C2", "verify_status": "human_verified",
+                                                   "endpoints": ["/demo/api/demand/draft"]}), encoding="utf-8")
+    assert spec_endpoints([specs]) == {"C2": {"/demo/api/demand/draft"}}
+
+
 def test_spec_assertions_close_oracle_gap(tmp_path: Path):
     from core.readiness import spec_oracle_layers
     specs = tmp_path / "specs"

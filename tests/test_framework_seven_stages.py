@@ -333,3 +333,9 @@ def test_broken_gap_rules_are_isolated_and_reported(tmp_path: Path):
     # 出错前已登记的实现照样生效,也照样列出
     assert plugins["half.py"] == {"file": "half.py", "error": "RuntimeError: boom",
                                   "registered": ["evidence_reader:zz_half"]}
+
+
+def test_gap_closure_does_not_count_unreviewed_candidates():
+    from scripts.framework_score import _closure
+    bindings = [{"layer": "api", "status": s} for s in ("CANDIDATE", "REVIEW_REQUIRED", "CONTRACT", "REVIEWED")]
+    assert _closure(bindings, [], []) == {"planned": 4, "closed": 2, "rate": 0.5}

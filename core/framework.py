@@ -353,7 +353,8 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             probed: list[str] = []
             evidence_status = ""
             confidence = 0.0
-            for key, rule, prepared in ([] if imported_binding else book.rules("binding")):
+            # 只有已核验的导入资产才压过证据规则;未核验的导入目标只是候选,证据命中时让位
+            for key, rule, prepared in ([] if imported_verified else book.rules("binding")):
                 if rule.layer != layer:
                     continue
                 matched = [str(t) for t in (book.match(key, rule, case, prepared) or [])]

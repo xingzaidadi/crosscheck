@@ -15,9 +15,13 @@ import json
 from pathlib import Path
 
 
+_OPEN_BINDING = {"REVIEW_REQUIRED", "CANDIDATE"}
+
+
 def _closure(bindings, oracles, fixtures) -> dict:
-    """被证据闭合的计划项占比。manual 层不计;无前置条件的 fixture 不计。"""
-    items = [b.get("status") != "REVIEW_REQUIRED" for b in bindings or [] if b.get("layer") != "manual"]
+    """被证据闭合的计划项占比。manual 层不计;无前置条件的 fixture 不计。
+    CANDIDATE(只有未核验的候选目标,缺口仍在)不算闭合。"""
+    items = [b.get("status") not in _OPEN_BINDING for b in bindings or [] if b.get("layer") != "manual"]
     items += [o.get("status") != "REVIEW_REQUIRED" for o in oracles or [] if o.get("layer") != "manual"]
     items += [bool(f.get("preferred_strategy")) for f in fixtures or []
               if (f.get("source_condition") or "none") != "none"]

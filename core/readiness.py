@@ -222,7 +222,8 @@ def _spec_case_key(data: dict, path: Path) -> str:
 
 
 def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
-    '''可跑规格目录 -> {case_id: 接口集合}(读 request.url / endpoints,纯读、零业务)。'''
+    '''可跑规格目录 -> {case_id: 接口集合}(读 request.url / endpoints,纯读、零业务)。
+    与其余规格读取同口径:只认人工核验过的规格,草稿规格里的接口不能当闭合证据。'''
     import yaml
     out: dict[str, set[str]] = {}
     for d in spec_dirs or []:
@@ -234,7 +235,7 @@ def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
                 data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
             except Exception:
                 continue
-            if not isinstance(data, dict):
+            if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
             cid = _spec_case_key(data, f)
             eps: set[str] = set()
