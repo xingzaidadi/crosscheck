@@ -49,7 +49,7 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 ```bash
 python run_onboard.py onboard ... --resolutions <审过的模板>
 ```
-确认 `resolution_audit.json` 的 approved 数和缺口下降数一致。改过框架代码时,收尾必须全过:
+确认 `resolution_audit.json` 的 approved 数和缺口下降数一致。框架补上证据后自动闭合的缺口,旧模板里对应的未批准行会列进 `stale`(不报错);已批准的行对不上缺口仍报错,要人确认。改过框架代码时,收尾必须全过:
 - 全量测试 `pytest tests -q`;
 - 同输入跑两次 onboard,输出目录与 `gap_report.json` 一致(确定性);
 - 边界审计 `python scripts/framework_boundary_audit.py --root . --output <输出目录>/framework_boundary_audit.json` 通过;
