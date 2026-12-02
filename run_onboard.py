@@ -45,6 +45,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     if evidence is not None and not isinstance(evidence, dict):
         raise SystemExit("evidence must be a mapping with a 'reachable' list")
     from core.onboard_plugins import draft_gaps, drafter_inputs, read_evidence
+    from core.registry import workspace_plugin_files
     plugin_ctx = {"workspace": workspace, "contracts": args.contracts or None,
                   "spec_dirs": [Path(d) for d in (args.specs or "").split(",") if d]}
     evidence, evidence_report = read_evidence(plugin_ctx, evidence)
@@ -97,7 +98,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         _write_json(output / f"{key}_drafts.json", artifact)
     _write_json(output / "onboard_plugins.json", {"schema_version": 1, "evidence_reader": evidence_report,
                                                   "gap_drafter": input_errors + draft_report,
-                                                  "gap_rule": rule_book.report()})
+                                                  "gap_rule": rule_book.report(),
+                                                  "plugin_file": workspace_plugin_files()})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
     _write_json(output / "execution_plan.json", {"schema_version": 1, "mode": "ready_only",
                                                   "case_ids": ready_ids})

@@ -40,7 +40,7 @@ python run_onboard.py onboard --cases <用例文件> --profile <profile> --works
 - **证据读取器**:`register("evidence_reader", "<名>", fn)`,`fn(ctx) -> {证据键: 值}`,ctx 含 `workspace / contracts / spec_dirs`。
 - **判定规则**(新证据类型必配,接口见 `core/gap_rules.py`):`register("gap_rule", "<层>.<名>", GapRule(stage, layer, priority, prepare, match, status, confidence))`。stage 取 binding / oracle / fixture;priority 越小越先试,先命中者生效;已导入的人工核验资产恒优先。证据读取器 + 判定规则放同一个插件文件,不改 framework。
 - **草稿生成器**:`register("gap_drafter", "<名>", GapDrafter(draft=fn, inputs=fn))`。`inputs` 产出的素材会进输入指纹;`draft` 返回 `{"drafts": {gap_id: [候选]}, ...}`,候选进模板 `drafted_candidates`(仍 pending),整份结果写到 `<名>_drafts.json`。
-- 通用能力放 core 并登记;只属某站点的放 `<ws>/plugins/*.py`。每次 onboard 的 `onboard_plugins.json` 列出各插件贡献了什么、哪个报错;其 `gap_rule` 段逐条列出规则的 `active`(本次有无该证据)、`hits`(闭合了几处)、`errors`(prepare/match 报错,出错按未命中处理)。新规则不生效时先看这里:`active=false` 是证据没进来,`hits=0` 是匹配没对上,`errors` 非空是规则本身有 bug。
+- 通用能力放 core 并登记;只属某站点的放 `<ws>/plugins/*.py`。每次 onboard 的 `onboard_plugins.json` 列出各插件贡献了什么、哪个报错;其 `gap_rule` 段逐条列出规则的 `active`(本次有无该证据)、`hits`(闭合了几处)、`errors`(prepare/match 报错,出错按未命中处理)。新规则不生效时先看这里:`active=false` 是证据没进来,`hits=0` 是匹配没对上,`errors` 非空是规则本身有 bug。插件根本没出现在报告里时,看 `plugin_file` 段:`<ws>/plugins` 下每个文件一行,列出它登记了哪些 `kind:key`,加载失败(语法错误、导入失败等)记 `error`;出错前已登记的实现仍然生效。
 
 ### 3. 交人审核
 告诉审核人:模板路径、哪些缺口有候选、每个候选的依据(`observed_from` 录制来源)和风险(`unknown_intermediate`、`unbound_vars`)。审核人在模板里改 `status: approved`、填 `approved_by`,必要时改写 `value`(造数缺口的 value 至少要有 strategy/recipe/steps 之一)。

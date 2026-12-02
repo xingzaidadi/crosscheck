@@ -309,6 +309,10 @@ def test_broken_gap_rules_are_isolated_and_reported(tmp_path: Path):
     ws = tmp_path / "broken"
     (ws / "plugins").mkdir(parents=True)
     (ws / "plugins" / "bad.py").write_text(_BROKEN_RULE_PLUGIN, encoding="utf-8")
+    (ws / "plugins" / "syntax.py").write_text("def broken(:\n", encoding="utf-8")
+    (ws / "plugins" / "half.py").write_text("from core.registry import register\n"
+                                            "register('evidence_reader', 'zz_half', lambda ctx: {})\n"
+                                            "raise RuntimeError('boom')\n", encoding="utf-8")
     broken = onboard(ws)
     # 坏规则当作未命中:缺口与不装插件完全一致
     for name in ("gap_report.json", "binding_candidates/all.json", "oracle_plan.json", "fixture_requirements.json"):
@@ -321,3 +325,11 @@ def test_broken_gap_rules_are_isolated_and_reported(tmp_path: Path):
     assert report["zz.not_a_rule"]["errors"] == ["not a GapRule: object"]
     # 内置规则也在报告里,无证据时不活跃
     assert report["db.schema"]["active"] is False and report["db.schema"]["errors"] == []
+    # 插件文件逐个记账:加载失败的留痕,加载成功的列出登记了哪些实现
+    plugins = {r["file"]: r for r in json.loads((broken / "onboard_plugins.json").read_text(encoding="utf-8"))["plugin_file"]}
+    assert plugins["syntax.py"]["error"].startswith("SyntaxError") and plugins["syntax.py"]["registered"] == []
+    assert "error" not in plugins["bad.py"]
+    assert {"gap_rule:db.bad_prepare", "gap_rule:db.bad_match", "gap_rule:zz.not_a_rule"} <= set(plugins["bad.py"]["registered"])
+    # 出错前已登记的实现照样生效,也照样列出
+    assert plugins["half.py"] == {"file": "half.py", "error": "RuntimeError: boom",
+                                  "registered": ["evidence_reader:zz_half"]}

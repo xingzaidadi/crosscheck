@@ -10,7 +10,8 @@
   gap_rule         缺口判定规则:证据类型→凭什么算闭合(见 core/gap_rules) —— 加证据类型不改 framework
 
 现在统一成 kind→key→impl 的三层表:core 启动时登记内置实现;workspace/plugins/*.py
-在首次查找时被执行,可追加实现而**不碰框架码**(接入新业务零改框架码)。
+在首次查找时被执行,可追加实现而**不碰框架码**(接入新业务零改框架码);
+每个文件登记了什么、是否加载失败,由 workspace_plugin_files() 给出。
 各 kind 的 key 语义与 impl 形态由调用方约定(函数 / 工厂 / 数据皆可),registry 只管登记与查找。
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any
 
 _REG: dict[str, dict[str, Any]] = {}
 _WS_LOADED = False
+_WS_FILES: list[dict] = []
 
 
 def register(kind: str, key: str, impl: Any = None):
@@ -48,13 +50,19 @@ def _load_workspace_plugins() -> None:
         for f in sorted(pdir.glob("*.py")):
             if f.name.startswith("_"):
                 continue
+            before = {kind: dict(impls) for kind, impls in _REG.items()}
+            row: dict = {"file": f.name}
             try:
                 spec = importlib.util.spec_from_file_location(f"ws_plugin_{f.stem}", f)
                 if spec and spec.loader:
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)  # 执行即注册(模块体内调 registry.register)
-            except Exception:  # noqa: BLE001  单个插件坏了不连累其余
-                pass
+            except Exception as exc:  # noqa: BLE001  单个插件坏了不连累其余,但记账
+                row["error"] = f"{type(exc).__name__}: {exc}"
+            # 出错前已登记的照样生效,一并列出;覆盖内置同名 key 也算
+            row["registered"] = sorted(f"{kind}:{key}" for kind, impls in _REG.items() for key, impl in impls.items()
+                                       if before.get(kind, {}).get(key) is not impl)
+            _WS_FILES.append(row)
     except Exception:  # noqa: BLE001
         pass
 
@@ -78,3 +86,10 @@ def keys(kind: str) -> list[str]:
     """某 kind 下已注册的 key(可发现性:一处看全某类插件)。"""
     _load_workspace_plugins()
     return sorted(_REG.get(kind, {}))
+
+
+def workspace_plugin_files() -> list[dict]:
+    """workspace/plugins 下每个文件的加载结果:[{file, registered:[kind:key], error?}]。
+    语法错误等加载失败不致命,但会在这里留痕,供 onboard_plugins.json 排查。"""
+    _load_workspace_plugins()
+    return [dict(row) for row in _WS_FILES]
