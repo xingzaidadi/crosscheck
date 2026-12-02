@@ -241,6 +241,39 @@ def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
     return out
 
 
+# 断言键 -> 所属层。只认结构键,不认业务字段。
+_ASSERTION_LAYER = {'db': 'db', 'response': 'api', 'roundtrip': 'api', 'idempotent': 'api',
+                    'api': 'api', 'ui': 'ui', 'event': 'event', 'mq': 'mq'}
+_VERIFIED = {'human_verified', 'approved', 'verified'}
+
+
+def spec_oracle_layers(spec_dirs) -> dict[str, list[str]]:
+    '''可跑规格目录 -> {case_id: [有断言的层]}(纯读、零业务)。
+
+    只认人工核验过的规格(verify_status ∈ human_verified/approved/verified),
+    且断言键非空才算该层有断言来源;未核验或空断言不计,避免把草稿当判定依据。'''
+    import yaml
+    out: dict[str, set[str]] = {}
+    for d in spec_dirs or []:
+        p = Path(d)
+        if not p.is_dir():
+            continue
+        for f in sorted(p.glob('*.yaml')):
+            try:
+                data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
+            except Exception:
+                continue
+            if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
+                continue
+            asr = data.get('assertions') or data.get('engine_assertions') or {}
+            if not isinstance(asr, dict):
+                continue
+            layers = {_ASSERTION_LAYER[k] for k, v in asr.items() if k in _ASSERTION_LAYER and v}
+            if layers:
+                out.setdefault(str(data.get('case_id') or f.stem), set()).update(layers)
+    return {cid: sorted(v) for cid, v in out.items()}
+
+
 def contract_direct_cases(readiness: dict[str, dict], contract_eps: set[str],
                           routes: dict | None = None,
                           spec_eps: dict | None = None) -> set[str]:

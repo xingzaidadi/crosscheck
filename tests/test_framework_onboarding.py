@@ -70,6 +70,29 @@ def test_contract_and_spec_evidence_close_binding_gap(tmp_path: Path):
     assert both["binding_candidates"][0]["status"] == "PROBED"
 
 
+def test_spec_assertions_close_oracle_gap(tmp_path: Path):
+    from core.readiness import spec_oracle_layers
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    (specs / "C1.yaml").write_text("case_id: C1\nverify_status: human_verified\n"
+                                   "assertions:\n  db:\n  - table: t\n    row_count: 1\n", encoding="utf-8")
+    (specs / "C2.yaml").write_text("case_id: C2\nverify_status: draft\n"
+                                   "assertions:\n  db:\n  - table: t\n", encoding="utf-8")
+    (specs / "C3.yaml").write_text("case_id: C3\nverify_status: human_verified\nassertions: {}\n", encoding="utf-8")
+    layers = spec_oracle_layers([specs])
+    assert layers == {"C1": ["db"]}
+    profile = {"base_url": "https://example.invalid", "db": {"readonly": "x"}}
+    graph = build_capability_graph(profile, tmp_path)
+    cases = [CanonicalCase("suite/C1-2", "A", "C1", "P1", ["q"], ["db"], "none"),
+             CanonicalCase("suite/C2-3", "B", "C2", "P1", ["q"], ["db"], "none")]
+    base = plan_onboarding(cases, graph, profile)
+    assert sum(g["type"] == "ORACLE_REVIEW_REQUIRED" for g in base["gap_report"]["gaps"]) == 2
+    closed = plan_onboarding(cases, graph, profile, None, {"spec_oracles": layers})
+    oracle_gaps = [g for g in closed["gap_report"]["gaps"] if g["type"] == "ORACLE_REVIEW_REQUIRED"]
+    assert [g["case_id"] for g in oracle_gaps] == ["suite/C2-3"]
+    assert closed["oracle_plan"][0]["status"] == "SPEC"
+
+
 def test_canonical_schema_validation_is_real():
     schema = schemas()["canonical_case"]
     assert validate_document({"schema_version": 1, "case_id": "x", "title": "X",

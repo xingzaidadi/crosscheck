@@ -327,6 +327,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
     contract_eps = {norm_endpoint(str(e)) for e in ((evidence or {}).get("contract_endpoints") or [])} - {""}
     spec_eps_by_case = {str(cid): {norm_endpoint(str(e)) for e in (eps or [])} - {""}
                         for cid, eps in ((evidence or {}).get("spec_endpoints") or {}).items()}
+    spec_oracles = {str(cid): set(layers or []) for cid, layers in ((evidence or {}).get("spec_oracles") or {}).items()}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -385,10 +386,13 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             oracle_kind = "cross_layer_reconciliation" if len(case.required_layers) > 1 else f"{layer}_response"
             oracle_config = profile.get("oracles") or {}
             imported_oracle = ((suite_assets.get("oracles") or {}).get(case.source_key) or {}).get(layer)
-            oracle_ready = bool(imported_oracle and imported_oracle.get("verified")) or (
+            spec_oracle = layer in (spec_oracles.get(case.case_id) or spec_oracles.get(case.source_key) or ())
+            reviewed_oracle = bool(imported_oracle and imported_oracle.get("verified")) or (
                 isinstance(oracle_config, dict) and bool(oracle_config.get(layer)))
+            oracle_ready = reviewed_oracle or spec_oracle
+            oracle_status = "CONFIGURED" if reviewed_oracle else ("SPEC" if spec_oracle else "REVIEW_REQUIRED")
             oracles.append(OraclePlan(f"oracle:{case.case_id}:{layer}", case.case_id, layer, oracle_kind,
-                                      "CONFIGURED" if oracle_ready else "REVIEW_REQUIRED",
+                                      oracle_status,
                                       [] if oracle_ready else ["expected business outcome"]).to_dict())
             if ok and not oracle_ready:
                 case_gaps.append(_gap(case.case_id, layer, "ORACLE_REVIEW_REQUIRED",
