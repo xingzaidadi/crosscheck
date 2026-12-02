@@ -189,6 +189,7 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
              db_factory: Callable[[str], Any] | None = None,
              contracts_fn: Callable[..., list] | None = None,
              probe_fn: Callable[..., list] | None = None,
+             relogin_fn: Callable[[str, str | None], str | None] | None = None,
              write: bool = True) -> dict:
     """URL(+可选 代码库/库名)→ 串各路自发现 → gap_report。活部件默认走真实实现,全部可注入。"""
     from core.bootstrap import derive_site_and_base, detect_ui_kit, _default_detect
@@ -222,14 +223,23 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
                                            redirected_offsite=redirected or lp.get("redirected_offsite", False),
                                            page_tokens=lp.get("page_tokens") or [])
 
-    # 页面+接口目录
+    # 页面+接口目录:落地被跳到外站(登录页)时仍从被测站点爬,否则会把登录页当根
+    crawl_root = base_url if redirected else (final_url or base_url)
     pages: list[dict] = []
     sm_fn = sitemap_fn or _sitemap.discover
-    sm, err = _safe(sm_fn, final_url or base_url, session_file)
+    sm, err = _safe(sm_fn, crawl_root, session_file)
+    if not err and sm and sm.get("status") == "AUTH_REQUIRED":
+        # 登录态无效:能声明式登录就自动续登一次再爬;续不了如实记缺口,不重试
+        renewed, rerr = _safe(relogin_fn or _default_relogin, site, session_file)
+        if rerr:
+            scan_errors["relogin"] = rerr
+        elif renewed:
+            session_file = renewed
+            sm, err = _safe(sm_fn, crawl_root, session_file)
     if err:
         scan_errors["sitemap"] = err
     elif sm:
-        pages = _sitemap.same_site_pages({"root": sm.get("root") or final_url or base_url, **sm})
+        pages = _sitemap.same_site_pages({"root": sm.get("root") or crawl_root, **sm})
         if sm.get("status") == "AUTH_REQUIRED":
             scan_errors["sitemap"] = f"登录态无效:根页跳到 {sm.get('landed', '')},未采集页面"
 
@@ -324,6 +334,26 @@ def _default_login_probe(login_url: str) -> dict:
     from core.bootstrap import derive_site_and_base
     redirected = derive_site_and_base(final)[0] != derive_site_and_base(login_url)[0]
     return {"input_fields": fields, "page_tokens": toks, "redirected_offsite": redirected}
+
+
+def _default_relogin(site: str, session_file: str | None) -> str | None:
+    """按站点 profile 的声明式登录(mode=credential)重建登录态,返回会话文件;条件不满足返回 None。
+    账密走 site_credentials(环境变量 VTA_CRED_<SITE>__<KEY> 优先),只落会话 cookie,不落账密。"""
+    from core.config import _env_site_key, site_credentials
+    from core.login import LoginError, ensure_session, missing_credential_keys
+    from core.profile import load_profile
+    try:
+        profile = load_profile(site)
+    except Exception:  # noqa: BLE001
+        return None
+    if profile.login.mode != "credential" or not profile.login.steps:
+        return None
+    creds = site_credentials(site)
+    missing = missing_credential_keys(profile.login.steps, creds)
+    if missing:
+        raise LoginError("无法自动续登:缺凭据 " + ", ".join(
+            f"VTA_CRED_{_env_site_key(site)}__{key.upper()}" for key in missing))
+    return ensure_session(profile, creds, force=True, session_file=session_file or profile.session_file)
 
 
 def _default_db_factory(db_name: str):

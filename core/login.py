@@ -43,8 +43,8 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None) -> N
                 key = spec["value_from"]
                 if key not in creds or creds[key] in (None, ""):
                     raise LoginError(
-                        f"凭据缺少 {key!r}:mode=credential 需在 config/credentials.yaml 的 "
-                        f"sites.<site> 下配 {key}")
+                        f"凭据缺少 {key!r}:mode=credential 需注入环境变量 VTA_CRED_<SITE>__{str(key).upper()}"
+                        f"(零落盘,推荐),或在 config/credentials.yaml 的 sites.<site> 下配 {key}")
                 val = creds[key]
             if val is None:
                 raise LoginError(f"fill 步骤缺少 value / value_from: {spec!r}")
@@ -69,6 +69,13 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None) -> N
             raise LoginError(
                 f"未知步骤: {action!r}"
                 "(支持 goto/fill/click/select/press/wait_for/wait_ms/screenshot)")
+
+
+def missing_credential_keys(steps: list[dict], creds: dict | None) -> list[str]:
+    """登录步骤要用(value_from)但凭据里没有的键。纯函数:登录前先判,缺了就不去撞登录页。"""
+    need = [str(spec["value_from"]) for step in steps or [] if isinstance(step, dict)
+            for spec in step.values() if isinstance(spec, dict) and spec.get("value_from")]
+    return sorted({key for key in need if (creds or {}).get(key) in (None, "")})
 
 
 def _page_logged_in(page, cfg) -> bool:

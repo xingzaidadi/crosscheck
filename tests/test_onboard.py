@@ -130,6 +130,44 @@ def test_login_redirect_sitemap_is_not_a_page_catalog():
     assert "登录态无效" in rep["known"]["scan_errors"]["sitemap"]
 
 
+def test_auth_required_sitemap_relogins_once_then_rescans():
+    """登录态失效 -> 自动续登一次 -> 用新会话重爬;续登不了则保留"登录态无效"缺口。"""
+    ws = Path(tempfile.mkdtemp())
+    set_workspace(str(ws))
+    seen = []
+
+    def sitemap(root, sess):
+        seen.append(sess)
+        if sess != "fresh.json":
+            return {"root": root, "status": "AUTH_REQUIRED", "landed": "https://sso.example.cn/login", "pages": []}
+        return {"root": root, "status": "OK", "pages": [{"url": root + "/list", "apis": []}]}
+
+    rep = scan_all(URL, site="shop", session_file="old.json", write=False,
+                   **_fakes(sitemap_fn=sitemap, relogin_fn=lambda site, sess: "fresh.json"))
+    assert seen == ["old.json", "fresh.json"]
+    assert len(rep["known"]["pages"]) == 1 and "sitemap" not in rep["known"]["scan_errors"]
+    assert "page_catalog" not in _slots(rep["gaps"])
+    seen.clear()
+    rep = scan_all(URL, site="shop", session_file="old.json", write=False,
+                   **_fakes(sitemap_fn=sitemap, relogin_fn=lambda site, sess: None))
+    assert seen == ["old.json"]
+    assert "登录态无效" in rep["known"]["scan_errors"]["sitemap"]
+    # 落地被跳到外站登录页时,爬取起点仍是被测站点而不是登录页
+    roots = []
+    scan_all(URL, site="shop", write=False, **_fakes(
+        detect_fn=lambda u: ("https://sso.example.cn/login", []),
+        sitemap_fn=lambda root, sess: roots.append(root) or {"root": root, "pages": []}))
+    assert roots == ["https://shop.test.example.cn"]
+    from core.login import missing_credential_keys
+    steps = [{"fill": {"selector": "#u", "value_from": "username"}},
+             {"fill": {"selector": "#p", "value_from": "password"}}, {"click": {"selector": "b"}}]
+    assert missing_credential_keys(steps, {"username": "u"}) == ["password"]
+    assert missing_credential_keys(steps, {"username": "u", "password": "p"}) == []
+    # 默认续登:无 profile / 无凭据时不登录,返回 None
+    from core.onboard import _default_relogin
+    assert _default_relogin("shop", None) is None
+
+
 def test_scan_stage_failure_no_crash():
     set_workspace(tempfile.mkdtemp())
 
