@@ -17,6 +17,16 @@ from core.gap_resolutions import (apply_resolutions, load_resolutions, validate_
                                  write_template)  # noqa: E402
 
 
+def _core_fingerprint() -> str:
+    """core/ 下全部 .py 的内容指纹:证明两次 onboard 用的是同一份 core。"""
+    import hashlib
+    digest = hashlib.sha256()
+    for path in sorted((ROOT / "core").rglob("*.py")):
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
@@ -95,7 +105,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
              "gap_count": plan["gap_report"]["total"], "deterministic": deterministic,
              "schema_valid": not schema_errors, "schema_errors": schema_errors,
              "output_fingerprint": output_fingerprint, "repeated_fingerprint": repeated_fingerprint,
-             "resolution_fingerprint": fingerprint(resolution_data) if resolution_data else ""}
+             "resolution_fingerprint": fingerprint(resolution_data) if resolution_data else "",
+             "core_fingerprint": _core_fingerprint()}
     _write_json(output / "audit.json", audit)
     _write_json(output / "framework_audit.json", audit)
     resolution_errors = validate_resolutions(resolution_data) if resolution_data else []
@@ -112,9 +123,9 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     leakage = json.loads(boundary_path.read_text(encoding="utf-8")) if boundary_path.exists() else {
         "schema_version": 1, "passed": False, "status": "BOUNDARY_AUDIT_NOT_RUN"}
     _write_json(output / "business_leakage_report.json", leakage)
-    _write_json(output / "cross_system_report.json", {"schema_version": 1, "status": "NOT_RUN",
+    _write_json(output / "cross_system_report.json", {"schema_version": 1, "status": "PENDING_COMPARE",
                                                         "passed": False,
-                                                        "reason": "second-system migration validation is a separate acceptance gate"})
+                                                        "reason": "run scripts/cross_system_onboarding.py with two onboarding dirs to measure migration"})
     _write_json(output / "test_results.json", {"schema_version": 1, "status": "ONBOARD_SELF_CHECKS",
                                                 "passed": not schema_errors and deterministic,
                                                 "schema_validation": not schema_errors,

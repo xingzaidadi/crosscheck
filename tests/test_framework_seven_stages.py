@@ -55,3 +55,19 @@ def test_same_input_has_same_onboarding_id(tmp_path: Path):
     first = json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout)
     second = json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout)
     assert first["onboarding_id"] == second["onboarding_id"]
+
+
+def test_cross_system_compare_is_measured(tmp_path: Path):
+    from scripts.cross_system_onboarding import compare
+    first = _run(tmp_path, "alpha", "record_a", "/api/a")
+    second = _run(tmp_path, "beta", "record_b", "/api/b")
+    pending = json.loads((first / "cross_system_report.json").read_text(encoding="utf-8"))
+    assert pending["status"] == "PENDING_COMPARE" and pending["passed"] is False
+    result = compare(first, second)
+    assert result["status"] == "COMPARED"
+    assert result["passed"] is True
+    assert result["checks"]["same_core"] and result["checks"]["systems_distinct"]
+    assert len(result["systems"]) == 2 and "gap_types" in result["systems"][0]
+    again = compare(first, first)
+    assert again["checks"]["systems_distinct"] is False
+    assert again["passed"] is False
