@@ -145,6 +145,31 @@ def test_write_report():
     print(f"    ✓ gap_report 落盘可读回:{p.name}")
 
 
+def test_probe_wired():
+    set_workspace(tempfile.mkdtemp())
+    seen = {}
+
+    def fake_probe(eps, *, base_url, session_file):
+        seen['eps'] = eps
+        seen['base_url'] = base_url
+        return [{'endpoint': e['url'], 'method': e['method'], 'http_status': 200 if e['url'] == '/x' else 401,
+                 'reachable': e['url'] == '/x', 'error': None} for e in eps]
+    rep = scan_all(URL, site='shop', write=False, **_fakes(probe_fn=fake_probe))
+    pr = rep['known']['probe']
+    assert pr['reachable'] == ['/x'], pr
+    assert pr['host'] == 'https://shop.test.example.cn', pr
+    assert seen['eps'] == [{'method': 'GET', 'url': '/x'}], seen
+    # 没有登录态也没注入探测函数 -> 不探测,不臆断可达
+    rep2 = scan_all(URL, site='shop', write=False, **_fakes())
+    assert rep2['known']['probe']['rows'] == [] and rep2['known']['probe']['reachable'] == [], rep2['known']['probe']
+    # 探测挂了 -> 记成 scan_error,其余照常
+    def boom(eps, *, base_url, session_file):
+        raise RuntimeError('probe down')
+    rep3 = scan_all(URL, site='shop', write=False, **_fakes(probe_fn=boom))
+    assert 'probe' in rep3['known']['scan_errors'] and rep3['known']['probe']['rows'] == [], rep3['known']
+    print('    ✓ 探测接入 scan_all:证据进 known.probe / 无登录态不探测 / 探测挂掉不崩')
+
+
 def main():
     print("接入编排器 验证:\n")
     test_login_method()

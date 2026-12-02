@@ -179,6 +179,7 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
              sitemap_fn: Callable[..., dict] | None = None,
              db_factory: Callable[[str], Any] | None = None,
              contracts_fn: Callable[..., list] | None = None,
+             probe_fn: Callable[..., list] | None = None,
              write: bool = True) -> dict:
     """URL(+可选 代码库/库名)→ 串各路自发现 → gap_report。活部件默认走真实实现,全部可注入。"""
     from core.bootstrap import derive_site_and_base, detect_ui_kit, _default_detect
@@ -221,6 +222,26 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
     elif sm:
         pages = sm.get("pages") or []
 
+    # 接口实测可达性:对 sitemap 扫到的接口做只读探测(写方法跳过,401 自动续签),证据可审计
+    probe_rows: list[dict] = []
+    if pages and (probe_fn or session_file):
+        eps: list[dict] = []
+        seen_ep: set = set()
+        for pg_ in pages:
+            for a in pg_.get("apis") or []:
+                key = (str(a.get("method") or "GET").upper(), a.get("path") or a.get("url") or "")
+                if key[1] and key not in seen_ep:
+                    seen_ep.add(key)
+                    eps.append({"method": key[0], "url": key[1]})
+        if eps:
+            from core import reachability as _reach
+            pf = probe_fn or _reach.probe_endpoints
+            rows, err = _safe(pf, eps, base_url=base_url, session_file=session_file)
+            if err:
+                scan_errors["probe"] = err
+            else:
+                probe_rows = rows or []
+
     # 库 schema(给了库名且能连)
     tables: dict = {}
     if db_name:
@@ -250,6 +271,9 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
         "api_count": sum(len(p.get("apis") or []) for p in pages),
         "tables": {t: tables[t] for t in list(tables)[:50]},
         "contracts": contracts, "scan_errors": scan_errors,
+        "probe": {"rows": probe_rows,
+                  "reachable": sorted({r["endpoint"] for r in probe_rows if r.get("reachable")}),
+                  "host": base_url},
     }
     have = inspect_workspace(site, db_name)
     report = build_gap_report(known, have)

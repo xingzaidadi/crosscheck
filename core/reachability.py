@@ -81,3 +81,37 @@ def readiness_from_probe(case_endpoints: dict, results: list[dict], *, host: str
             out[cid] = {'ready': False, 'blocked_by': ['unprobed'], 'probe_host': host,
                         'note': '未获得实测可达证据(写接口默认不探测,需另行证明)'}
     return out
+
+
+def case_endpoints_from_cases(cases: list) -> dict:
+    '''用例集合 -> {case_id: [接口 path]}(只从用例散文里抽,纯函数、零业务)。
+
+    兼容 CanonicalCase 对象与 dict 两种载体。'''
+    from core.readiness import _endpoints_from_text
+    out: dict = {}
+    for c in cases or []:
+        get = (lambda k: c.get(k, '')) if isinstance(c, dict) else (lambda k: getattr(c, k, ''))
+        cid = str(get('case_id') or '')
+        if not cid:
+            continue
+        text = '\n'.join(str(get(k) or '') for k in ('title', 'preconditions', 'steps', 'expected'))
+        out[cid] = sorted(_endpoints_from_text(text))
+    return out
+
+
+def write_probe_readiness(path, case_endpoints: dict, results: list[dict], *, host: str = '') -> dict:
+    '''探测结果 -> readiness 行并合并落盘。已有 ready=True 的行不降级;新证据只升不降。'''
+    import yaml
+    from pathlib import Path
+    p = Path(path)
+    old = (yaml.safe_load(p.read_text(encoding='utf-8')) or {}) if p.exists() else {}
+    new = readiness_from_probe(case_endpoints, results, host=host)
+    merged = dict(old)
+    for cid, row in new.items():
+        prev = old.get(cid) or {}
+        if prev.get('ready') and not row['ready']:
+            continue
+        merged[cid] = {**prev, **row}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(yaml.safe_dump(merged, allow_unicode=True, sort_keys=True), encoding='utf-8')
+    return merged

@@ -136,6 +136,15 @@ def cmd_onboard(args: argparse.Namespace) -> int:
 def cmd_scan(args: argparse.Namespace) -> int:
     report = scan_all(args.url, site=args.site, code_path=args.code_path, db_name=args.db,
                       context=args.context or "", session_file=args.session, write=not args.no_write)
+    probe = (report.get("known") or {}).get("probe") or {}
+    if args.cases and probe.get("rows"):
+        from core.reachability import case_endpoints_from_cases, write_probe_readiness
+        site = (report.get("known") or {}).get("site") or args.site or "site"
+        cases = canonicalize(Path(args.cases).resolve(), site)
+        out = Path(args.readiness_out) if args.readiness_out else Path(args.workspace or "workspace") / f"readiness-{site}.yaml"
+        merged = write_probe_readiness(out, case_endpoints_from_cases(cases), probe["rows"], host=probe.get("host", ""))
+        report["readiness_path"] = str(out)
+        report["readiness_ready"] = sum(1 for v in merged.values() if v.get("ready"))
     print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
     return 0
 
@@ -165,6 +174,8 @@ def main() -> int:
     scan.add_argument("--session", default=None)
     scan.add_argument("--workspace", default=None)
     scan.add_argument("--no-write", action="store_true")
+    scan.add_argument("--cases", default=None, help="case file; with probe evidence, writes readiness rows")
+    scan.add_argument("--readiness-out", default=None, help="readiness yaml path (default workspace/readiness-<site>.yaml)")
     scan.set_defaults(func=cmd_scan)
 
     args = parser.parse_args()
