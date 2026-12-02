@@ -324,6 +324,9 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
     from core.readiness import _endpoint_covered, _endpoints_from_text, norm_endpoint
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
     reach = {norm_endpoint(str(e)) for e in ((evidence or {}).get("reachable") or [])} - {""}
+    contract_eps = {norm_endpoint(str(e)) for e in ((evidence or {}).get("contract_endpoints") or [])} - {""}
+    spec_eps_by_case = {str(cid): {norm_endpoint(str(e)) for e in (eps or [])} - {""}
+                        for cid, eps in ((evidence or {}).get("spec_endpoints") or {}).items()}
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -350,16 +353,31 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             targets = ([imported_binding["target"]] if imported_binding else []) or _layer_assets(profile, layer)
             imported_verified = bool(imported_binding and imported_binding.get("verified"))
             probed: list[str] = []
-            if layer == "api" and reach and not imported_binding:
+            evidence_status = ""
+            if layer == "api" and not imported_binding and (reach or contract_eps or spec_eps_by_case):
                 prose = " ".join([case.title, case.preconditions, case.steps, case.expected])
-                probed = sorted(e for e in _endpoints_from_text(prose) if _endpoint_covered(e, reach))
+                spec_hit = spec_eps_by_case.get(case.case_id) or spec_eps_by_case.get(case.source_key)
+                case_eps = _endpoints_from_text(prose) | (spec_hit or set())
+                if reach and any(_endpoint_covered(e, reach) for e in case_eps):
+                    probed = sorted(e for e in case_eps if _endpoint_covered(e, reach))
+                    evidence_status = "PROBED"
+                elif spec_hit:
+                    probed = sorted(spec_hit)
+                    evidence_status = "SPEC"
+                elif contract_eps and any(_endpoint_covered(e, contract_eps) for e in case_eps):
+                    probed = sorted(e for e in case_eps if _endpoint_covered(e, contract_eps))
+                    evidence_status = "CONTRACT"
                 if probed:
                     targets = probed[:1]
-            binding_status = "REVIEWED" if imported_verified else ("PROBED" if probed else ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
+            binding_status = "REVIEWED" if imported_verified else (evidence_status or ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
+            confidence = 1.0 if imported_verified else (
+                0.9 if evidence_status == "PROBED" else
+                0.8 if evidence_status == "SPEC" else
+                0.7 if evidence_status == "CONTRACT" else
+                (0.6 if targets else 0.0))
             bindings.append(BindingCandidate(f"binding:{case.case_id}:{layer}", case.case_id, layer,
                                               f"{layer}_target", targets[0] if targets else "",
-                                              1.0 if imported_verified else (0.6 if targets else 0.0),
-                                              binding_status).to_dict())
+                                              confidence, binding_status).to_dict())
             if ok and not imported_verified and not probed:
                 case_gaps.append(_gap(case.case_id, layer, "BINDING_REVIEW_REQUIRED",
                                       "candidate target requires review" if targets else

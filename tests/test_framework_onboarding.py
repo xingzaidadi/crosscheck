@@ -41,6 +41,35 @@ def test_probe_evidence_closes_binding_gap(tmp_path: Path):
     assert fingerprint(closed) == fingerprint(plan_onboarding(cases, graph, profile, None, {"reachable": ["/demo/api/items/list"]}))
 
 
+def test_contract_and_spec_evidence_close_binding_gap(tmp_path: Path):
+    profile = {"base_url": "https://example.invalid"}
+    graph = build_capability_graph(profile, tmp_path)
+    # write endpoint in prose: GET probe cannot reach it, but contract declares it
+    cases = [CanonicalCase("suite/C1-2", "A", "C1", "P1", ["submit"], ["api"], "none",
+                           steps="POST /demo/api/demand/submit")]
+    base = plan_onboarding(cases, graph, profile)
+    assert any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in base["gap_report"]["gaps"])
+    # contract evidence: system declares the endpoint -> CONTRACT closure
+    by_contract = plan_onboarding(cases, graph, profile, None,
+                                  {"contract_endpoints": ["/demo/api/demand/submit"]})
+    assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in by_contract["gap_report"]["gaps"])
+    assert by_contract["binding_candidates"][0]["status"] == "CONTRACT"
+    # spec evidence keyed by case_id -> SPEC closure, independent of prose
+    by_spec = plan_onboarding(cases, graph, profile, None,
+                              {"spec_endpoints": {"suite/C1-2": ["/demo/api/demand/submit"]}})
+    assert by_spec["binding_candidates"][0]["status"] == "SPEC"
+    # spec evidence keyed by source_key (raw TC id) also matches
+    by_spec_key = plan_onboarding(cases, graph, profile, None,
+                                  {"spec_endpoints": {"C1": ["/demo/api/demand/submit"]}})
+    assert by_spec_key["binding_candidates"][0]["status"] == "SPEC"
+    # probe wins over contract when both present
+    cases2 = [CanonicalCase("suite/C2-3", "A", "C2", "P1", ["query"], ["api"], "none",
+                            steps="GET /demo/api/x/list")]
+    both = plan_onboarding(cases2, graph, profile, None,
+                           {"reachable": ["/demo/api/x/list"], "contract_endpoints": ["/demo/api/x/list"]})
+    assert both["binding_candidates"][0]["status"] == "PROBED"
+
+
 def test_canonical_schema_validation_is_real():
     schema = schemas()["canonical_case"]
     assert validate_document({"schema_version": 1, "case_id": "x", "title": "X",
