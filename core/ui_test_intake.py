@@ -1,6 +1,7 @@
 """Turn prose UI cases into conservative browser execution intents."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -85,6 +86,7 @@ class UiIntent:
     write_risk: bool = False
     unresolved_expectations: list[str] = field(default_factory=list)
     missing_inputs: list[str] = field(default_factory=list)
+    filled_inputs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -214,6 +216,66 @@ def _structured_actions(value: str) -> list[dict]:
     for match in re.finditer(r"(?:取消勾选|取消选中|uncheck)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", text, re.I):
         actions.append({"action": "uncheck", "label": match.group(1).strip()})
     return actions
+
+
+_TEST_DATA_PAIR = re.compile(r"^\s*([^=:：]+?)\s*[=:：]\s*(.+?)\s*$")
+
+
+def parse_test_data(text: str) -> dict[str, str]:
+    """把「测试数据」列解析成 {字段: 值}。
+
+    支持 JSON/YAML 风格对象,或逐行/分号分隔的 `字段=值`、`字段：值`。
+    解析不出来的片段直接忽略——宁可留 NEEDS_VALUE,也不猜值。
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            return {str(key).strip(): str(value).strip()
+                    for key, value in data.items() if str(key).strip()}
+    out: dict[str, str] = {}
+    for chunk in re.split(r"[\n;；]+", raw):
+        match = _TEST_DATA_PAIR.match(chunk)
+        if not match:
+            continue
+        key = match.group(1).strip().strip("“”‘’\"'")
+        value = match.group(2).strip().strip("“”‘’\"'")
+        if key and value:
+            out[key] = value
+    return out
+
+
+_BIND_HINT = re.compile(r"输入|填写|填入|设置|选择|检索")
+
+
+def _bind_test_data(intent: UiIntent, test_data: dict[str, str], steps_text: str) -> None:
+    """用测试数据把缺值步骤绑成可执行动作;绑上的行不再算 missing_input。"""
+    if not test_data:
+        return
+    candidates = [line for line in _lines(steps_text)
+                  if _BIND_HINT.search(line)
+                  and not (BOUND_VALUE.search(line) or QUOTED_VALUE_AFTER_VERB.search(line))]
+    missing = set(intent.missing_inputs)
+    for line in candidates:
+        key = next((name for name in test_data if name and name in line), None)
+        if key is None:
+            continue
+        action = "select" if "选择" in line else "text"
+        candidate = {"action": action, "label": key, "value": test_data[key]}
+        if candidate not in intent.actions:
+            intent.actions.append(candidate)
+        if action == "select":
+            # 「选择X」原被当成点击;有值后由 select 完成,避免重复交互。
+            intent.actions = [item for item in intent.actions
+                              if item != {"action": "click", "text": key}]
+        intent.filled_inputs.append(line)
+        missing.discard(line)
+    intent.missing_inputs = [line for line in intent.missing_inputs if line in missing]
 
 
 def _missing_inputs(text: str) -> list[str]:
@@ -359,6 +421,7 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         if count_match:
             continue
         intent.unresolved_expectations.append(line)
+    _bind_test_data(intent, parse_test_data(getattr(raw_case, "test_data", "") or ""), steps)
     return intent
 
 
