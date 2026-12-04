@@ -45,6 +45,15 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="检查 Python、依赖和 Chromium")
+    login = sub.add_parser("login", help="登录并保存可复用登录态（先体检再登录）")
+    login.add_argument("--url", required=True)
+    login.add_argument("--workspace", default="workspace")
+    login.add_argument("--site")
+    login.add_argument("--session")
+    login.add_argument("--headed", action="store_true")
+    login.add_argument("--force", action="store_true")
+    login.add_argument("--timeout", type=int, default=240)
+    login.add_argument("--json", action="store_true")
     init = sub.add_parser("init", help="创建业务 workspace")
     init.add_argument("workspace")
 
@@ -115,6 +124,8 @@ def main() -> int:
     test = sub.add_parser("test", help="自然语言优先的统一测试入口")
     test.add_argument("request", nargs="*", help="URL 和自然语言目标；URL 可放在句子任意位置")
     test.add_argument("--cases", help="xlsx/csv/json/yaml 用例文件；提供后进入用例驱动模式")
+    test.add_argument("--compiled", action="store_true",
+                      help="--cases 指向编译后的 v2 用例(目录/文件)，按 steps/oracles 直跑")
     test.add_argument("--url", dest="url_option")
     test.add_argument("--answer", action="append", default=[], help="回答 Agent 的澄清问题，可重复")
     test.add_argument("--source", action="append", help="代码、技术方案、数据库 schema 或目录，可重复")
@@ -147,7 +158,9 @@ def main() -> int:
     real_acceptance.add_argument("--workspace", default="workspace")
     case_run = sub.add_parser("case-run", help="以用例为主线执行自主 UI 测试并生成覆盖报告")
     case_run.add_argument("--cases", required=True, help="xlsx/csv/json/yaml 用例文件")
-    case_run.add_argument("--url", required=True)
+    case_run.add_argument("--url", default="")
+    case_run.add_argument("--compiled", action="store_true",
+                          help="按编译后的 v2 steps/oracles 直跑，不再用散文正则解析")
     case_run.add_argument("--workspace", default="workspace")
     case_run.add_argument("--source", action="append", help="代码、技术方案、数据库 schema 或目录，可重复")
     case_run.add_argument("--only")
@@ -157,6 +170,18 @@ def main() -> int:
     case_run.add_argument("--max-steps", type=int, default=30)
     case_run.add_argument("--headed", action="store_true")
     case_run.add_argument("--plan-only", action="store_true")
+    case_run.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
+    case_run.add_argument("--allow-write", action="store_true")
+    case_run.add_argument("--write-scope")
+    case_run.add_argument("--no-persist", action="store_true")
+    case_run.add_argument("--no-session-refresh", action="store_true")
+
+    compile_case = sub.add_parser("case-compile", help="把散文用例确定性编译为 v2 steps/oracles")
+    compile_case.add_argument("--cases", required=True, help="xlsx/csv/json/yaml 散文用例")
+    compile_case.add_argument("--url", required=True)
+    compile_case.add_argument("--workspace", default="workspace")
+    compile_case.add_argument("--out", help="编译报告目录")
+    compile_case.add_argument("--cases-out", dest="cases_out", help="编译后 v2 yaml 输出目录")
 
     ui_onboard = sub.add_parser("ui-onboard", help="用系统信息生成 profile、UI 应用模型和接入任务")
     ui_onboard.add_argument("--workspace", default="workspace")
@@ -391,6 +416,9 @@ def main() -> int:
 
     if args.command == "doctor":
         return _run("scripts/preflight_install.py", [])
+    if args.command == "login":
+        return _run("scripts/login.py", ["connect"] + _forward(args, [
+            "url", "workspace", "site", "session", "headed", "force", "timeout", "json"]))
     if args.command == "init":
         return _run("scripts/init_workspace.py", [args.workspace])
     if args.command == "onboard":
@@ -436,11 +464,15 @@ def main() -> int:
                 (request_text[:url_match.start()] + " " + request_text[url_match.end():]).split()
             )
         if args.cases:
-            if not target_url:
+            if not target_url and not getattr(args, "compiled", False):
                 parser.error("test --cases requires --url")
-            values = ["--cases", args.cases, "--url", target_url,
+            values = ["--cases", args.cases,
                       "--workspace", args.workspace, "--max-steps", str(args.max_steps),
                       "--role", args.role, "--risk-policy", args.risk_policy]
+            if target_url:
+                values.extend(["--url", target_url])
+            if getattr(args, "compiled", False):
+                values.append("--compiled")
             for name in ("session", "write_scope", "run_id"):
                 value = getattr(args, name, None)
                 if value:
@@ -483,10 +515,15 @@ def main() -> int:
         return _run("scripts/real_ui_acceptance.py", _forward(args, ["manifest", "output", "workspace"]))
     if args.command == "case-run":
         values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "run_id",
-                                 "max_steps", "headed", "plan_only"])
+                                 "max_steps", "headed", "plan_only", "compiled",
+                                 "risk_policy", "allow_write", "write_scope",
+                                 "no_persist", "no_session_refresh"])
         for source in args.source or []:
             values.extend(["--source", source])
         return _run("scripts/case_run.py", values)
+    if args.command == "case-compile":
+        return _run("scripts/case_compile.py", _forward(args, ["cases", "url", "workspace",
+                                                               "out", "cases_out"]))
     if args.command == "ui-onboard":
         values = _forward(args, ["workspace", "system", "url", "cases", "login_mode",
                                  "allow_write", "cleanup"])

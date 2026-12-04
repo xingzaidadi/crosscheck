@@ -24,6 +24,42 @@ def _layer_outcome(verdict: str | None) -> tuple[bool | None, str | None]:
     return None, verdict
 
 
+def _actual_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)[:500]
+    return str(value)[:500]
+
+
+def _cross_layer_rows(item: dict) -> list[dict]:
+    """API/DB 有真实判定时渲染实际结果;没有时保持"未执行"的诚实标注。"""
+    layers = item.get("layers") or {}
+    rows = []
+    for key, label in (("api", "API"), ("db", "DB")):
+        value = layers.get(key) or {}
+        results = value.get("results") or []
+        if not results:
+            rows.append({"name": f"{label}（未执行）", "ok": None,
+                         "actual": "NOT_EXECUTED：" + str(
+                             value.get("message") or "UI-first 阶段不执行该层验收")})
+            continue
+        status = str(value.get("status") or value.get("verdict") or "")
+        rows.append({
+            "name": f"{label} 验收",
+            "ok": True if status == "PASSED" else False if status == "FAILED" else None,
+            "status": status,
+            "expected": "跨层 typed 断言全部可判定且通过",
+            "actual": str(value.get("message") or status or ""),
+            "cols": ["断言", "来源/预期", "实际", "结果"],
+            "rows": [[row.get("id") or row.get("kind"),
+                      str(row.get("source") or row.get("expected") or "")[:160],
+                      _actual_text(row.get("actual")),
+                      str(row.get("status") or "")] for row in results],
+        })
+    return rows
+
+
 def render_summary(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -91,8 +127,7 @@ def render_summary(run_dir: str | Path) -> Path:
                      "rows": [[row.get("id"), row.get("expected"), row.get("actual"),
                                "PASS" if row.get("ok") is True else "FAIL" if row.get("ok") is False
                                else "NOT_EXECUTED"] for row in assertion_rows]},
-                    {"name": "API（未执行）", "ok": None, "actual": "NOT_EXECUTED：UI-first 阶段不执行 API 验收"},
-                    {"name": "DB（未执行）", "ok": None, "actual": "NOT_EXECUTED：UI-first 阶段不执行数据库验收"},
+                    *_cross_layer_rows(item),
                 ],
                 "evidence": evidence,
                 "ui_diagnostics": diagnostics,

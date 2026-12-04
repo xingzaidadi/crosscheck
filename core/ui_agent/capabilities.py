@@ -221,7 +221,7 @@ def generate_scenarios(instruction: str) -> list[dict[str, Any]]:
 # 不再把场景意图拼进散文尾句重新解析。
 
 # 异常/边界场景的**可观察断言**(结构化 oracle,不经自然语言正则往返)。
-# 只用 runtime(scripts/ui_test.py::_evaluate_oracle)**已支持**的 kind,保证能判 PASS/FAIL:
+# 只用 core/ui_exec.evaluate_oracle **已支持**的 kind,保证能判 PASS/FAIL:
 #   · page_health   : 页面未崩、无 500/系统异常 —— 边界输入后页面仍健康,是客观可判信号。
 #   · filter_controls: 查询区仍有可交互控件(input/select/button)—— 查询能力未被边界输入破坏。
 #   · count=0       : 结果表 `table tbody tr` 行数为 0 —— 空结果的硬信号之一。

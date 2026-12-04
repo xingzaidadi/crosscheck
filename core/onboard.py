@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import time
+from core.wait_policy import WAIT, pause
 from pathlib import Path
 from typing import Any, Callable
 
@@ -313,15 +314,14 @@ def _write_report(site: str, report: dict) -> Path:
 
 def _default_login_probe(login_url: str) -> dict:
     """活探登录页:开无痕浏览器,取输入框特征 + 可见按钮文本 + 是否跳外站。"""
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
-        pg = b.new_context().new_page()
+    from core.browser_session import open_session
+    with open_session() as session:
+        pg = session.page
         try:
             pg.goto(login_url, wait_until="networkidle", timeout=45000)
         except Exception:  # noqa: BLE001
             pg.goto(login_url, wait_until="domcontentloaded")
-        pg.wait_for_timeout(2500)
+        pause(pg, WAIT.nav)
         final = pg.url
         fields = pg.evaluate(
             "() => Array.from(document.querySelectorAll('input,select')).slice(0,40)"
@@ -330,7 +330,6 @@ def _default_login_probe(login_url: str) -> dict:
         toks = pg.evaluate(
             "() => Array.from(document.querySelectorAll('button,a,[class*=login],[class*=sso]'))"
             ".slice(0,60).map(e => (e.innerText||'').trim()).filter(Boolean)")
-        b.close()
     from core.bootstrap import derive_site_and_base
     redirected = derive_site_and_base(final)[0] != derive_site_and_base(login_url)[0]
     return {"input_fields": fields, "page_tokens": toks, "redirected_offsite": redirected}

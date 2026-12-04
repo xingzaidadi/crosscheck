@@ -11,8 +11,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.agent_test_intake import AgentTestRequest, build_agent_plan, validate_request  # noqa: E402
+from core.api_events import ApiEventCollector  # noqa: E402
+from core.layer_assertions import evaluate_api_layer, evaluate_db_layer  # noqa: E402
 from core.config import site_credentials  # noqa: E402
-from core.login import LoginError, ensure_session  # noqa: E402
+from core.login import LoginError, ensure_session, login_preflight  # noqa: E402
 from core.ui_agent.hardening import find_reusable_asset, harden_run  # noqa: E402
 from core.ui_agent.auth import looks_like_login, wait_for_human_login  # noqa: E402
 from core.ui_agent.runtime import AgentRuntime  # noqa: E402
@@ -21,10 +23,8 @@ from core.ui_agent.capabilities import (  # noqa: E402
     generate_scenarios,
     scenario_execution_drafts,
     history_summary,
-    summarize_api_payload,
 )
-from core.ui_agent.capabilities import extract_scalar  # noqa: E402
-from core.ui_agent.connectors import cross_layer_plan, db_scalar_check, event_readiness  # noqa: E402
+from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
 from scripts.ui_run import _profile_for_url  # noqa: E402
 
@@ -147,7 +147,10 @@ def run(args) -> dict:
     run_dir.mkdir(parents=True, exist_ok=True)
     if missing:
         return {"status": "NEEDS_INPUT", "missing_information": missing, "run_id": run_id}
-    plan = build_agent_plan(request)
+    # 编译用例直连:调用方已完成确定性解析,直接把 plan 交进来执行,
+    # 不再用散文正则二次解析(否则 steps 契约等于白立)。
+    injected_plan = getattr(args, "plan", None)
+    plan = injected_plan if injected_plan is not None else build_agent_plan(request)
     if plan.clarifications:
         return {
             "status": "NEEDS_INPUT",
@@ -177,14 +180,16 @@ def run(args) -> dict:
                 } for item in plan.unresolved_expectations]}
     session = args.session or ""
     profile = _profile_for_url(workspace, args.url)
+    credential_site = profile.credential_site if profile else ""
+    creds = site_credentials(credential_site) if credential_site else {}
     session_source = "explicit" if session else "none"
     if profile and not args.no_session_refresh:
         try:
-            session = ensure_session(profile, site_credentials(profile.site), session_file=session)
+            session = ensure_session(profile, creds, session_file=session)
             session_source = "ensure_session" if session else session_source
         except (LoginError, OSError, ValueError) as exc:
             return {"status": "AUTH_REQUIRED", "reason": str(exc), "run_id": run_id,
-                    "plan": plan.to_dict()}
+                    "login": login_preflight(profile, creds), "plan": plan.to_dict()}
     elif session and not Path(session).is_file():
         return {"status": "AUTH_REQUIRED", "reason": "session file does not exist", "run_id": run_id,
                 "plan": plan.to_dict()}
@@ -194,55 +199,28 @@ def run(args) -> dict:
         resolved = _resolve_session(workspace, args.session or "", profile)
         session = resolved["session"]
         session_source = resolved["source"]
-    reusable_asset = find_reusable_asset(workspace, plan.to_dict())
+    reusable_asset = None if injected_plan is not None else find_reusable_asset(workspace, plan.to_dict())
     if reusable_asset:
         plan.actions = list((reusable_asset.get("payload") or {}).get("actions") or plan.actions)
         plan.oracles = list((reusable_asset.get("payload") or {}).get("oracles") or plan.oracles)
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=not args.headed)
-        context_args = {"storage_state": session} if session else {}
-        context = browser.new_context(**context_args)
-        page = context.new_page()
-        api_events = []
-
-        def capture_response(response):
-            if response.request.resource_type not in {"xhr", "fetch"}:
-                return
-            event = {
-                "method": response.request.method,
-                "url": response.url,
-                "status": response.status,
-                "resource_type": response.request.resource_type,
-            }
-            try:
-                event["content_type"] = response.headers.get("content-type", "")
-            except Exception:
-                event["content_type"] = ""
-            if "json" in event["content_type"].lower():
-                try:
-                    event["body"] = summarize_api_payload(response.json())
-                except Exception:
-                    event["body"] = "[unavailable]"
-            api_events.append(event)
-
-        page.on("response", capture_response)
+    from core.browser_session import SessionOptions, open_session
+    with open_session(SessionOptions(headless=not args.headed,
+                                     storage_state=session or None)) as browser_session:
+        context = browser_session.context
+        page = browser_session.page
+        # 统一证据模型:与 ui_test 共用同一采集器,每步带 step_id + 请求体 + 响应体。
+        collector = ApiEventCollector().attach(context)
+        collector.begin_step("page-load", {"action": "page", "target": plan.url})
         page.goto(plan.url, wait_until="domcontentloaded", timeout=20000)
         if looks_like_login(page):
             if not args.interactive_login:
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED", "reason": "login page detected", "run_id": run_id,
                         "plan": plan.to_dict()}
             if not args.headed:
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED",
                         "reason": "login page detected; rerun with --headed for one-time human handoff",
                         "run_id": run_id, "plan": plan.to_dict()}
             if not wait_for_human_login(page):
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED", "reason": "human login timed out", "run_id": run_id,
                         "plan": plan.to_dict()}
             discovered_session = workspace / ".auth" / "discovered-session.json"
@@ -250,7 +228,8 @@ def run(args) -> dict:
             context.storage_state(path=str(discovered_session))
         def _make_runtime():
             return AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
-                                write_scope=request.write_scope, max_steps=args.max_steps)
+                                write_scope=request.write_scope, max_steps=args.max_steps,
+                                collector=collector)
 
         scenario_matrix = None
         if getattr(args, "scenarios", False):
@@ -274,75 +253,51 @@ def run(args) -> dict:
         else:
             runtime = _make_runtime()
             execution = runtime.run(page, plan, run_dir / "evidence").to_dict()
-        if "api" in plan.requested_layers:
-            api_path = run_dir / "evidence" / "api-events.json"
-            api_path.write_text(json.dumps(api_events, ensure_ascii=False, indent=2), encoding="utf-8")
-            execution.setdefault("evidence", []).append(str(api_path))
-        context.close()
-        browser.close()
+        # 统一证据落盘:原始 body 在 api-bodies/,列表只带摘要与 body_path。
+        flushed = collector.flush(run_dir / "evidence")
+        if "api" in plan.requested_layers or collector.events:
+            execution.setdefault("evidence", []).append(str(flushed["path"]))
     hardening = harden_run(workspace=workspace, plan=plan.to_dict(), result=execution) \
         if request.persist_regression else {
             "status": "NOT_SAVED",
             "message": "即时测试默认不沉淀回归资产；使用 --save-regression 可保存成功轨迹",
         }
     layer_status = {"ui": {"status": execution["status"], "evidence": execution.get("evidence", [])}}
+    api_kinds = {"api_request", "api_status", "api_field", "api_state", "api_value",
+                 "api_params", "api_absent", "api_observed"}
+    db_kinds = {"db_scalar", "db_row_exists", "db_observed"}
     if "api" in plan.requested_layers:
-        api_events = []
-        api_file = run_dir / "evidence" / "api-events.json"
-        if api_file.is_file():
-            api_events = json.loads(api_file.read_text(encoding="utf-8"))
-        api_oracles = [item for item in plan.oracles if item.get("kind") in {"api_status", "api_observed"}]
-        api_field_oracles = [item for item in plan.oracles if item.get("kind") == "api_field"]
-        status_expectation = next((item for item in api_oracles if item.get("kind") == "api_status"), None)
-        if status_expectation:
-            expected_status = int(status_expectation["value"])
-            matching = [item for item in api_events if int(item.get("status") or 0) == expected_status]
-            api_verdict = "PASSED" if matching else "FAILED"
-        elif api_events:
-            api_verdict = "OBSERVED"
-        else:
-            api_verdict = "INCONCLUSIVE"
-        field_results = []
-        for oracle in api_field_oracles:
-            matches = [event for event in api_events if isinstance(event.get("body"), (dict, list))]
-            actual_values = [extract_scalar(event["body"], oracle["path"]) for event in matches]
-            passed = any(str(value) == str(oracle["value"]) for value in actual_values)
-            field_results.append({"path": oracle["path"], "expected": oracle["value"],
-                                  "actual": actual_values, "passed": passed})
-        if field_results and not all(item["passed"] for item in field_results):
-            api_verdict = "FAILED"
-        elif field_results:
-            api_verdict = "PASSED"
-        layer_status["api"] = {
-            "status": api_verdict,
-            "events": len(api_events),
-            "field_results": field_results,
-            "message": "captured browser XHR/fetch metadata; response-body assertions require an explicit oracle",
-        }
+        api_oracles = [item for item in plan.oracles
+                       if item.get("proof") == "api" or item.get("kind") in api_kinds]
+        layer_status["api"] = evaluate_api_layer(api_oracles, collector.events)
     if "db" in plan.requested_layers:
-        db_oracle = next((item for item in plan.oracles if item.get("kind") == "db_scalar"), None)
-        layer_status["db"] = db_scalar_check(
-            workspace,
-            table=db_oracle["table"], column=db_oracle["column"], expected=db_oracle["value"],
-        ) if db_oracle else {
-            "status": "NEEDS_CONFIG",
-            "message": "database verification requires a workspace DB connector and an explicit data oracle",
-        }
+        db_oracles = [item for item in plan.oracles
+                      if item.get("proof") == "db" or item.get("kind") in db_kinds]
+        layer_status["db"] = evaluate_db_layer(db_oracles, workspace)
     if "event" in plan.requested_layers:
         layer_status["event"] = event_readiness(workspace)
     readiness = connector_readiness(workspace)
     cross_layer = cross_layer_plan(workspace, plan.requested_layers)
+    # 连接器"可用"只说明环境就绪,不能覆盖真正的 PASSED/FAILED 判定。
     for layer in ("db", "event"):
-        if layer in plan.requested_layers and readiness[layer]["status"] == "AVAILABLE":
-            layer_status[layer]["status"] = "READY"
-            layer_status[layer]["message"] = readiness[layer]["message"]
-    layer_blockers = [
-        layer for layer, value in layer_status.items()
-        if layer != "ui" and value.get("status") in {"FAILED", "NEEDS_CONFIG", "INCONCLUSIVE"}
-    ]
-    if layer_blockers and execution.get("status") == "PASSED":
+        if layer not in plan.requested_layers:
+            continue
+        current = layer_status.get(layer) or {}
+        if readiness[layer]["status"] != "AVAILABLE" or current.get("results"):
+            continue
+        current["status"] = "READY"
+        current["message"] = readiness[layer]["message"]
+        layer_status[layer] = current
+    failed_layers = [layer for layer, value in layer_status.items()
+                     if layer != "ui" and value.get("status") == "FAILED"]
+    blocking_layers = [layer for layer, value in layer_status.items()
+                       if layer != "ui" and value.get("blocks")]
+    if failed_layers and execution.get("status") == "PASSED":
+        execution["status"] = "FAILED"
+        execution["error"] = "cross-layer expectation failed: " + ", ".join(failed_layers)
+    elif blocking_layers and execution.get("status") == "PASSED":
         execution["status"] = "INCONCLUSIVE"
-        execution["error"] = "cross-layer evidence incomplete: " + ", ".join(layer_blockers)
+        execution["error"] = "cross-layer evidence incomplete: " + ", ".join(blocking_layers)
     visual = {"status": "NOT_REQUESTED"}
     if any(term in request.instruction.lower() for term in ("视觉", "截图", "布局", "样式", "visual", "layout")):
         from core.visual_gate import compare

@@ -10,6 +10,14 @@ from typing import Any
 V2_REQUIRED = {"schema_version", "case_id", "title", "traceability", "intent", "preconditions", "action", "oracles"}
 ORACLE_PROOFS = {"ui", "api", "db", "event", "manual"}
 ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gte", "lte", "in"}
+# Only these operators may turn a run green. Weak checks (contains/exists) stay
+# as auxiliary evidence; a case with none of these is INCONCLUSIVE, not PASS.
+STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in"}
+STEP_ACTIONS = {"page", "click", "fill", "select", "date", "press", "switch_tabs",
+                "go_to_page", "select_first_row", "open_first_record",
+                "prepare_filter", "check", "uncheck", "hover", "frame_click"}
+STEP_VALUE_ACTIONS = {"fill", "select", "date", "press"}
+STEP_TARGET_ACTIONS = {"click", "fill", "select", "date", "check", "uncheck", "hover", "frame_click"}
 
 
 def migrate_v1(case: dict[str, Any]) -> dict[str, Any]:
@@ -95,6 +103,31 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
     wait = case.get("wait") or {}
     if wait and (float(wait.get("timeout_s", 1)) <= 0 or float(wait.get("interval_s", 1)) <= 0):
         errors.append("wait timeout_s and interval_s must be positive")
+    if "steps" in case:
+        errors.extend(_validate_steps(case.get("steps")))
+    return errors
+
+
+def _validate_steps(steps: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(steps, list):
+        return ["steps must be a list"]
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            errors.append(f"step {index} must be an object")
+            continue
+        action = str(step.get("action") or "")
+        if action not in STEP_ACTIONS:
+            errors.append(f"unsupported step action: {action or '<empty>'}")
+            continue
+        if action in STEP_TARGET_ACTIONS and not str(step.get("target") or "").strip():
+            errors.append(f"step {action} requires target")
+        if action in STEP_VALUE_ACTIONS and "value" not in step:
+            errors.append(f"step {action} requires value")
+        if action == "switch_tabs" and not isinstance(step.get("targets"), list):
+            errors.append("step switch_tabs requires targets list")
+        if action == "go_to_page" and step.get("value") in (None, ""):
+            errors.append("step go_to_page requires value")
     return errors
 
 
@@ -145,6 +178,8 @@ def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
     execution.setdefault("engine_assertions", projected["assertions"])
     execution.setdefault("assertion_bindings", bindings)
     execution.setdefault("data_prep", list(case.get("preconditions") or []))
+    if isinstance(case.get("steps"), list):
+        execution["steps"] = copy.deepcopy(case["steps"])
     projected["execution"] = execution
     projected["status"] = "ready" if case.get("status") == "ready" else str(case.get("status") or "draft")
     projected["raw_v2"] = copy.deepcopy(case)

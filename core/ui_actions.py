@@ -22,6 +22,7 @@ from typing import Any
 
 from core.discovery.fields import DEFAULT_UI
 from core.ui_heal import resolve_input
+from core.wait_policy import WAIT, pause
 
 
 def _item(page, label: str, ui: dict):
@@ -46,7 +47,7 @@ def _select(page, label, value, ui) -> None:
         native.first.select_option(label=str(value))
         return
     it.click(timeout=3000)                    # 自定义下拉:点开
-    page.wait_for_timeout(250)
+    pause(page, WAIT.tick)
     page.get_by_text(str(value), exact=True).first.click(timeout=3000)
 
 
@@ -89,7 +90,7 @@ def _search_select(page, a, ui) -> None:
             last = exc
     else:
         raise RuntimeError(f"找不到可见搜索选择器『{label}』: {str(last)[:120]}")
-    page.wait_for_timeout(600)
+    pause(page, WAIT.expand)
     # 可见弹层(hi-v5 弹层挂 body);取最后一个可见的下拉/picker 弹层
     popper = page.locator(
         '[class*="picker__popper"]:visible, [class*="select__dropdown"]:visible, '
@@ -99,7 +100,7 @@ def _search_select(page, a, ui) -> None:
         si = popper.locator('input:visible').first
         if si.count():
             si.fill(str(value), timeout=3000)
-            page.wait_for_timeout(900)
+            pause(page, WAIT.animation)
     # 选项:弹层内 option/item/li;给了 value 优先按文本点,否则点第 idx 个
     picked = False
     if value:
@@ -110,16 +111,16 @@ def _search_select(page, a, ui) -> None:
     if not picked:
         opts = popper.locator('[class*="option"]:visible, [class*="item"]:visible, li:visible')
         opts.nth(idx).click(timeout=4000)
-    page.wait_for_timeout(800)   # 等联动带出
+    pause(page, WAIT.render)   # 等联动带出
 
 
 def _cascader(page, label, path, ui) -> None:
     """级联:点开控件,按 path 逐级点选项文本(多级类目这类)。"""
     _item(page, label, ui).click(timeout=3000)
-    page.wait_for_timeout(250)
+    pause(page, WAIT.tick)
     for seg in path:
         page.get_by_text(str(seg), exact=True).first.click(timeout=3000)
-        page.wait_for_timeout(150)
+        pause(page, WAIT.micro)
 
 
 def _date(page, label, value, ui, llm_resolver=None) -> str:
@@ -132,7 +133,7 @@ def _date(page, label, value, ui, llm_resolver=None) -> str:
         inp.press("Enter")
     except Exception:  # noqa: BLE001
         inp.click(timeout=2500)
-        page.wait_for_timeout(250)
+        pause(page, WAIT.tick)
         page.get_by_text(str(value), exact=True).first.click(timeout=2500)
     return strat
 
@@ -152,7 +153,7 @@ def _grid_cell(page, column, value, ui, row: int = 0) -> None:
         raise RuntimeError(f"网格找不到列『{column}』")
     cell = table.locator("tbody tr").nth(row).locator("td").nth(col_idx)
     cell.click(timeout=3000)                  # 激活该格的编辑器
-    page.wait_for_timeout(150)
+    pause(page, WAIT.micro)
     editor = cell.locator("input, textarea")
     if editor.count():
         editor.first.fill(str(value), timeout=3000)

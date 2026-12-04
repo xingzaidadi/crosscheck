@@ -169,16 +169,20 @@ def _fixture_recipe_inputs(ctx: dict) -> dict:
     from core.fixture_draft import draft_state_recipes, load_observations, observed_states
     observations = load_observations(Path(ctx["workspace"]) / "runs")
     recipes, observed = draft_state_recipes(observations), observed_states(observations)
-    return {"recipes": recipes, "observed": observed} if recipes or observed else {}
+    calls = {o["source"]: {"method": o["method"], "path": o["path"]} for o in observations}
+    return {"recipes": recipes, "observed": observed, "calls": calls} if recipes or observed else {}
 
 
 def _fixture_recipe_draft(ctx, material, gaps, cases) -> dict:
-    from core.fixture_draft import condition_state_names, observed_only_candidate
+    from core.fixture_draft import (condition_state_names, observed_only_candidate,
+                                    state_trigger_evidence)
     material = material or {}
     recipes = material.get("recipes") or {}
     observed = material.get("observed") or {}
+    calls = material.get("calls") or {}
     condition = {case.case_id: case.preconditions for case in cases}
-    drafts = {}
+    source_key = {case.case_id: case.source_key for case in cases}
+    drafts, evidence = {}, {}
     for g in gaps:
         if g["type"] != "FIXTURE_MISSING":
             continue
@@ -187,10 +191,16 @@ def _fixture_recipe_draft(ctx, material, gaps, cases) -> dict:
         items += [observed_only_candidate(s, observed[s]) for s in names if s not in recipes and s in observed]
         if items:
             drafts[g["gap_id"]] = items
+        states = {s: state_trigger_evidence(s, source_key.get(g["case_id"], ""), recipes, observed, calls)
+                  for s in names}
+        if states:
+            evidence[g["gap_id"]] = states
     result = {"drafts": drafts, "recipes": recipes,
               "states": {gid: [d["state"] for d in items] for gid, items in drafts.items()}}
     if observed:
         result["observed_states"] = sorted(observed)
+    if evidence:
+        result["state_evidence"] = evidence
     return result
 
 

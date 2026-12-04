@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from core.wait_policy import WAIT, pause
 from typing import Callable
 
 
@@ -52,7 +53,7 @@ def recover_and_click(page, label: str, *, attempts: int = 3,
             if "intercepts pointer" in str(exc).lower() or "not visible" in str(exc).lower():
                 try:
                     page.keyboard.press("Escape")
-                    page.wait_for_timeout(150)
+                    pause(page, WAIT.micro)
                     event["recovery"] = "dismiss_overlay_with_escape"
                 except Exception:
                     pass

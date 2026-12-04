@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from core.wait_policy import WAIT, pause
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -105,16 +106,15 @@ def page_structure(page) -> dict:
 def discover(root_url: str, session_file: str | None = None, *, max_pages: int = 12,
              url_pattern: str = "", headless: bool = True, wait_ms: int = 2500) -> dict:
     """从根 URL 爬一层:收候选路由 → 逐个访问抓接口 → 返回 {root, pages:[{title,url,apis}]}。"""
-    from playwright.sync_api import sync_playwright
+    from core.browser_session import SessionOptions, open_session
 
     pages_out, apis_by_url = [], {}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx_kw = {"viewport": {"width": 1440, "height": 900}}
-        if session_file and Path(session_file).exists():
-            ctx_kw["storage_state"] = session_file
-        ctx = browser.new_context(**ctx_kw)
-        page = ctx.new_page()
+    state = session_file if session_file and Path(session_file).exists() else None
+    options = SessionOptions(headless=headless, storage_state=state,
+                             viewport={"width": 1440, "height": 900})
+    with open_session(options) as session:
+        ctx = session.context
+        page = session.page
 
         cur = {"url": None}
 
@@ -151,7 +151,6 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
         landed = page.url
         if urlparse(landed).netloc != urlparse(root_url).netloc:
             # 根页被跳到外站(多为统一登录):登录态无效,不把登录页当成被测页面落盘
-            ctx.close(); browser.close()
             return {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "status": "AUTH_REQUIRED", "landed": landed, "pages": []}
         cands = page.evaluate(_COLLECT_JS)
@@ -178,7 +177,7 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
         for t in navs[:max_pages]:
             try:
                 page.goto(root_url, wait_until="domcontentloaded")
-                page.wait_for_timeout(1200)
+                pause(page, WAIT.region)
                 cur["url"] = f"nav:{t}"
                 page.get_by_text(t, exact=True).first.click(timeout=4000)
                 page.wait_for_timeout(wait_ms)
@@ -192,7 +191,6 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
             except Exception:  # noqa: BLE001
                 pass
 
-        ctx.close(); browser.close()
     catalog = {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
     catalog["pages"] = same_site_pages(catalog)
     catalog["status"] = "OK" if catalog["pages"] else "EMPTY"

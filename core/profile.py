@@ -43,6 +43,12 @@ class Profile:
         """登录态按站点隔离:<workspace>/.auth/<site>.json。"""
         return str(auth_dir() / f"{self.site}.json")
 
+    @property
+    def credential_site(self) -> str:
+        """凭据取用站点。同一 host 下多系统共用一套 SSO 账号时,
+        可在 profile 里写 credential_site: <另一站点名>,避免重复维护凭据。"""
+        return str((self.raw or {}).get("credential_site") or self.site)
+
 
 def _coerce(data: dict[str, Any], source: Path) -> Profile:
     login_raw = data.get("login") or {}

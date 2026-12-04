@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from core.wait_policy import WAIT, pause
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
@@ -133,7 +134,7 @@ class Prober:
                 page.goto(page_url, wait_until="networkidle", timeout=30000)
             except Exception:  # noqa: BLE001
                 page.goto(page_url, wait_until="domcontentloaded")
-            page.wait_for_timeout(1500)
+            pause(page, WAIT.list)
             shot("loaded")
 
             if replay_actions:

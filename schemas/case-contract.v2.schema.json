@@ -79,7 +79,7 @@
         "type": "object",
         "required": ["code", "message"],
         "properties": {
-          "code": {"enum": ["NEEDS_VALUE", "COMPOUND_STEP", "NAVIGATION_UNRESOLVED", "NOT_OBSERVABLE", "ROUTED_API", "ROUTED_DB", "NEEDS_CAPABILITY", "WEAK_SCOPE", "WRITE_CASE"]},
+          "code": {"enum": ["NEEDS_VALUE", "COMPOUND_STEP", "NAVIGATION_UNRESOLVED", "NOT_OBSERVABLE", "ROUTED_API", "ROUTED_DB", "NEEDS_CAPABILITY", "WEAK_SCOPE", "WRITE_CASE", "NEEDS_CONFIG"]},
           "message": {"type": "string"},
           "line": {"type": "string"}
         }

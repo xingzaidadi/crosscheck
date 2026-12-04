@@ -24,13 +24,20 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.login import LoginError, ensure_session, session_metadata  # noqa: E402
+from core.login import (  # noqa: E402
+    LoginError,
+    ensure_session,
+    login_manually,
+    login_preflight,
+    session_metadata,
+)
 from core.profile import load_profile, list_profiles  # noqa: E402
 from core.config import site_credentials  # noqa: E402
 
@@ -91,7 +98,7 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         return 3
     if args.mode:
         profile.login.mode = args.mode   # 临时覆盖登录方式(不改 profile 文件)
-    creds = site_credentials(profile.site) if profile.login.mode == "credential" else None
+    creds = site_credentials(profile.credential_site) if profile.login.mode == "credential" else None
     session_file = args.session or profile.session_file
     started = time.time()
     try:
@@ -104,6 +111,70 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     print(f"✓ 登录态就绪 → {path}")
     print(f"  cookie 数: {meta.get('cookies')}  耗时 {int(time.time() - started)}s")
     return 0
+
+
+def _print_preflight(pre: dict) -> None:
+    session = pre.get("session") or {}
+    cred_site = pre.get("credential_site") or pre["site"]
+    print(f"站点：{pre['site']}（mode={pre['mode']}，凭据取 sites.{cred_site}）")
+    print(f"登录地址：{pre['login_url']}")
+    print(f"登录态文件：{pre['session_file']}"
+          + (f"（已存在，{int(session.get('age_seconds', 0) // 60)} 分钟前保存）"
+             if session.get("exists") else "（不存在）"))
+    print(f"凭据键：{', '.join(pre['credential_keys']) or '（无）'}")
+    if pre["missing_credential_keys"]:
+        print(f"缺少凭据：{', '.join(pre['missing_credential_keys'])}")
+        for action in pre["remediation"]:
+            print(f"  - {action}")
+    else:
+        print("凭据：齐全")
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    """按 URL 自动识别站点:先体检,凭据齐全就自动登录,否则明确提示缺口/手动登录。"""
+    from core.workspace import set_workspace
+
+    if not args.url and not args.site:
+        print("✗ 需要 --url 或 --site")
+        return 3
+    workspace_path = Path(args.workspace).resolve()
+    workspace_path.mkdir(parents=True, exist_ok=True)
+    set_workspace(workspace_path)
+    try:
+        if args.site:
+            profile = load_profile(args.site)
+        else:
+            from scripts.ui_run import _profile_for_url
+            profile = _profile_for_url(workspace_path, args.url)
+            if profile is None:
+                print(f"✗ 没有可用 profile 匹配 {args.url};请用 --site 指定")
+                return 3
+        creds = site_credentials(profile.credential_site) if profile.login.mode == "credential" else {}
+        pre = login_preflight(profile, creds, session_file=args.session)
+        if not args.json:
+            _print_preflight(pre)
+        if args.headed:
+            session = login_manually(profile, args.session, timeout_seconds=args.timeout)
+            result = {"status": "OK", "mode": "manual", "session": session, **pre}
+        elif pre["missing_credential_keys"]:
+            result = {"status": "AUTH_REQUIRED", **pre}
+        else:
+            session = ensure_session(profile, creds, force=args.force,
+                                     check=args.check, session_file=args.session)
+            result = {"status": "OK", "mode": "reused_or_refreshed", "session": session, **pre}
+    except LoginError as e:
+        result = {"status": "AUTH_REQUIRED", "reason": str(e)}
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(f"✗ 登录失败：{e}")
+        return 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        mark = "✓" if result["status"] == "OK" else "✗"
+        print(f"{mark} {result['status']}：登录态 {result.get('session') or result.get('session_file')}")
+    return 0 if result["status"] == "OK" else 2
 
 
 def cmd_list(_args: argparse.Namespace) -> int:
@@ -143,6 +214,18 @@ def main() -> int:
 
     lp = sub.add_parser("list", help="列出可登录站点")
     lp.set_defaults(func=cmd_list)
+
+    cp = sub.add_parser("connect", help="按 URL 体检并登录(一条命令)")
+    cp.add_argument("--url")
+    cp.add_argument("--site")
+    cp.add_argument("--workspace", default="workspace")
+    cp.add_argument("--session", help="指定登录态文件(多角色)")
+    cp.add_argument("--headed", action="store_true", help="打开有头浏览器人工登录一次")
+    cp.add_argument("--force", action="store_true", help="强制重登")
+    cp.add_argument("--timeout", type=int, default=240, help="人工登录轮询秒数")
+    cp.add_argument("--json", action="store_true")
+    cp.add_argument("--no-check", dest="check", action="store_false", help="跳过登录后存活校验")
+    cp.set_defaults(func=cmd_connect, check=True)
 
     args = ap.parse_args()
     return args.func(args)

@@ -125,6 +125,43 @@ def test_observed_only_state_is_drafted_as_needs_trigger(tmp_path: Path):
     assert artifacts["fixture_recipe"]["schema_version"] == 1
 
 
+def test_fixture_drafts_report_state_trigger_evidence(tmp_path: Path):
+    """每个前置状态给出可复核的证据分级:有配方 / 仅观测(附观测接口+候选写接口) / 录制未覆盖。"""
+    from core.onboard_plugins import draft_gaps, drafter_inputs
+    ws = tmp_path / "ws"
+    runs = ws / "runs"
+    _record(runs, "b1", "TC10", "POST", "/demo/api/demand/draft", {"code": ""},
+            _ok({"code": "D1", "requestStatus": "DRAFT"}))
+    _record(runs, "b2", "TC10", "GET", "/demo/api/demand/detail/D1", None,
+            _ok({"requestStatus": "TO_ACCEPT"}))
+    profile = {"base_url": "https://example.invalid"}
+    cases = [CanonicalCase("suite/TC10-11", "A", "TC10", "P1", ["api"], ["api"],
+                           "1. 准备 TO_ACCEPT 与 FINISHED 单据")]
+    plan = plan_onboarding(cases, build_capability_graph(profile, ws), profile)
+    gap = next(g for g in plan["gap_report"]["gaps"] if g["type"] == "FIXTURE_MISSING")
+    ctx = {"workspace": ws, "contracts": None, "spec_dirs": []}
+    inputs, errors = drafter_inputs(ctx)
+    assert not errors
+    drafts, artifacts, report = draft_gaps(ctx, inputs, plan["gap_report"]["gaps"], cases)
+    assert not [row for row in report if "error" in row]
+    evidence = artifacts["fixture_recipe"]["state_evidence"][gap["gap_id"]]
+    # 有观测:列出见过的调用,并给出录制里前缀相近的写接口作候选触发器(不保证有效)
+    seen = evidence["TO_ACCEPT"]
+    assert seen["recipe"] is False and seen["observed"] is True
+    assert seen["observed_at"] == [{"source": "b2/cases/TC10", "method": "GET",
+                                    "path": "/demo/api/demand/detail/D1"}]
+    assert [{"method": c["method"], "path": c["path"]} for c in seen["case_writes"]] == [
+        {"method": "POST", "path": "/demo/api/demand/draft"}]
+    assert seen["candidate_triggers"][0]["path"] == "/demo/api/demand/draft"
+    assert seen["candidate_triggers"][0]["shared_segments"] == 3
+    # 录制里从未出现:只报缺证据,不编本草稿
+    missing = evidence["FINISHED"]
+    assert missing["recipe"] is False and missing["observed"] is False
+    assert missing["observed_at"] == [] and missing["candidate_triggers"] == []
+    assert missing["needs_review"]
+    assert [c["state"] for c in drafts[gap["gap_id"]]] == ["TO_ACCEPT"]
+
+
 # ---- 3. db 判定草稿 ----
 
 def _db_workspace(tmp_path: Path) -> Path:

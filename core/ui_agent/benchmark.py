@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_test_intake import AgentTestRequest, build_agent_plan
+from core.browser_session import open_browser
 from core.maturity_acceptance import evaluate_maturity
 from core.ui_agent.hardening import harden_run
 from core.ui_agent.runtime import AgentRuntime
@@ -49,9 +50,7 @@ def run_benchmark(output: str | Path, *, repetitions: int = 20) -> dict[str, Any
     output_path = Path(output).resolve()
     output_path.mkdir(parents=True, exist_ok=True)
     samples: list[dict[str, Any]] = []
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+    with open_browser(headless=True) as browser:
         for index in range(repetitions):
             scenario = SCENARIOS[index % len(SCENARIOS)]
             scenario_dir = output_path / f"{index + 1:03d}-{scenario['id']}"
@@ -65,7 +64,6 @@ def run_benchmark(output: str | Path, *, repetitions: int = 20) -> dict[str, Any
             hardening = harden_run(workspace=output_path / "workspace", plan=plan.to_dict(), result=execution)
             samples.append({"scenario": scenario["id"], "status": execution["status"],
                             "plan": plan.to_dict(), "execution": execution, "hardening": hardening})
-        browser.close()
     maturity = evaluate_maturity(samples)
     report = {"benchmark": "autonomous-ui-real-browser", "samples": samples, "maturity": maturity}
     (output_path / "benchmark.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

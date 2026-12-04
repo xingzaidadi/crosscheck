@@ -23,6 +23,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from core.browser_session import SessionOptions, open_session
 from typing import Any, Iterator
 
 
@@ -119,25 +120,20 @@ def ui_capture(session_file: str | None, run_dir: str | Path, *, name: str = "ca
                headless: bool = True, record_video: bool = True, trace: bool = True,
                url_filter: str = "/api/", viewport: dict | None = None) -> Iterator[Capture]:
     """打开一个带全程录制的浏览器会话,交回采集句柄;退出时落盘并写清单。"""
-    from playwright.sync_api import sync_playwright  # 延迟导入
-
     rd = Path(run_dir); rd.mkdir(parents=True, exist_ok=True)
     vp = viewport or {"width": 1680, "height": 1000}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx_kwargs: dict[str, Any] = {"viewport": vp}
-        if session_file and Path(session_file).exists():
-            ctx_kwargs["storage_state"] = session_file
-        if record_video:
-            ctx_kwargs["record_video_dir"] = str(rd)
-            ctx_kwargs["record_video_size"] = vp
-        context = browser.new_context(**ctx_kwargs)
+    storage = session_file if session_file and Path(session_file).exists() else None
+    options = SessionOptions(headless=headless, viewport=vp, storage_state=storage,
+                             record_video_dir=str(rd) if record_video else None,
+                             record_video_size=vp if record_video else None)
+    with open_session(options) as session:
+        context = session.context
         if trace:
             try:
                 context.tracing.start(screenshots=True, snapshots=True, sources=False)
             except Exception:  # noqa: BLE001
                 trace = False
-        page = context.new_page()
+        page = session.new_page()
         cap = Capture(page, rd, url_filter=url_filter)
         context.on("response", cap._on_response)
         err: Exception | None = None
@@ -161,7 +157,7 @@ def ui_capture(session_file: str | None, run_dir: str | Path, *, name: str = "ca
             except Exception:  # noqa: BLE001
                 pass
             try:
-                browser.close()
+                session.browser.close()
             except Exception:  # noqa: BLE001
                 pass
             _write_manifest(cap, rd, name)

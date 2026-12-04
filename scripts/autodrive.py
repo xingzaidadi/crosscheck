@@ -78,15 +78,10 @@ def main() -> int:
         plan = build_agent_plan(request)
         evidence_dir = args.evidence_dir or str(ROOT / "_autodrive_evidence")
         storage_state = args.session or None
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            context = browser.new_context(**({"storage_state": storage_state} if storage_state else {}))
-            page = context.new_page()
-            try:
-                result = AgentRuntime(policy=request.risk_policy, max_steps=args.max_steps).run(
-                    page, plan, evidence_dir)
-            finally:
-                browser.close()
+        from core.browser_session import SessionOptions, open_session
+        with open_session(SessionOptions(headless=True, storage_state=storage_state)) as session:
+            result = AgentRuntime(policy=request.risk_policy, max_steps=args.max_steps).run(
+                session.page, plan, evidence_dir)
         payload["execution"] = {"status": result.status, "error": result.error,
                                 "actions": len(result.actions),
                                 "planner_decisions": len(result.planner_decisions)}

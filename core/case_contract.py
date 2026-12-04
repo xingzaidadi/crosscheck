@@ -17,7 +17,8 @@ ORACLE_OPERATORS = ("exists", "equals", "contains", "matches")
 ORACLE_PROOFS = ("ui", "api", "db", "manual")
 ORACLE_STRENGTHS = ("L1", "L2", "L3")
 ISSUE_CODES = ("NEEDS_VALUE", "COMPOUND_STEP", "NAVIGATION_UNRESOLVED", "NOT_OBSERVABLE",
-               "ROUTED_API", "ROUTED_DB", "NEEDS_CAPABILITY", "WEAK_SCOPE", "WRITE_CASE")
+               "ROUTED_API", "ROUTED_DB", "NEEDS_CAPABILITY", "WEAK_SCOPE", "WRITE_CASE",
+               "NEEDS_CONFIG")
 REQUIRED = ("schema_version", "case_id", "title", "intent", "steps", "oracles",
             "issues", "risk", "source")
 

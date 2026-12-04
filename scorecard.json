@@ -1,14 +1,14 @@
 {
-  "overall": 7.4,
+  "overall": 8.1,
   "dimensions": [
     {
       "name": "runnability",
       "score": 10.0,
       "weight": 0.2,
-      "basis": "自测通过率 522/522 = 100.0%",
+      "basis": "自测通过率 262/262 = 100.0%",
       "facts": {
-        "tests_total": 522,
-        "tests_passed": 522,
+        "tests_total": 262,
+        "tests_passed": 262,
         "pass_rate": 1.0
       }
     },
@@ -24,28 +24,28 @@
     },
     {
       "name": "autobuild",
-      "score": 6.7,
+      "score": 7.0,
       "weight": 0.35,
-      "basis": "自动建模覆盖 ready 40/63=63.5%, 零人工路由 26/63=41.3%(满分锚点 85%)",
+      "basis": "自动建模覆盖 ready 40/63=63.5%, 零人工路由 32/63=50.8%(满分锚点 85%)",
       "facts": {
         "cases_total": 63,
         "ready_true": 40,
         "ready_rate": 0.6349,
-        "zero_route": 26,
-        "zero_route_rate": 0.4127
+        "zero_route": 32,
+        "zero_route_rate": 0.5079
       }
     },
     {
       "name": "oracle",
-      "score": 3.2,
+      "score": 5.6,
       "weight": 0.15,
-      "basis": "oracle 覆盖 ready 30+partial 20 /142=28.2%(+20 partial 半权)(锚点 80%)",
+      "basis": "oracle 覆盖 ready 62+partial 18 /142=50.0%(+18 partial 半权)(锚点 80%)",
       "facts": {
-        "cases_with_oracle": 30,
-        "cases_partial": 20,
+        "cases_with_oracle": 62,
+        "cases_partial": 18,
         "cases_total": 142,
-        "effective_cases": 40.0,
-        "oracle_rate": 0.2817,
+        "effective_cases": 71.0,
+        "oracle_rate": 0.5,
         "diff_mode": false
       }
     },
@@ -60,24 +60,25 @@
     },
     {
       "name": "generalization",
-      "score": 6.7,
+      "score": 10.0,
       "weight": 0.1,
-      "basis": "自驱跑通 2 个 + 半通 0 个 = 有效 2/3 个真实异构系统(满分锚点 3 个)；全通: system-path-procurement,system-hash-spa",
+      "basis": "自驱跑通 3 个 + 半通 0 个 = 有效 3/3 个真实异构系统(满分锚点 3 个)；全通: system-path-procurement,system-hash-spa,system-bpm-approval",
       "facts": {
-        "systems_full": 2,
+        "systems_full": 3,
         "systems_partial": 0,
-        "effective_systems": 2.0,
+        "effective_systems": 3.0,
         "anchor": 3,
         "ids_full": [
           "system-path-procurement",
-          "system-hash-spa"
+          "system-hash-spa",
+          "system-bpm-approval"
         ],
         "ids_partial": []
       }
     }
   ],
   "weight_sum": 1.1,
-  "badge": "![scorecard](https://img.shields.io/badge/crosscheck-7.4%2F10-yellow)",
+  "badge": "![scorecard](https://img.shields.io/badge/crosscheck-8.1%2F10-green)",
   "sources": {
     "tests": "cli-provided",
     "coverage": "coverage.json",
@@ -130,7 +131,7 @@
       "direct_count": 26
     },
     "oracle": "workspace/suites/ebuy-demand-full-142-20261115",
-    "demo": "run",
+    "demo": "_scorecard_demo",
     "generalization_evidence": {
       "system-path-procurement": {
         "catalog_families": [
@@ -159,6 +160,17 @@
         "capture_evidence": {
           "供应商检索_1792670205.json": "3c2e5ae25aa0",
           "需求管理_1795418077.json": "ff6bb9c489ba"
+        }
+      },
+      "system-bpm-approval": {
+        "route_families": [
+          "/runtime/api"
+        ],
+        "readiness": "a9b9971881b6",
+        "capture_evidence": {
+          "approval_apis.json": "e95bb09ab53c",
+          "approval_reject.json": "db48f879aaa4",
+          "bpm_reachable_probe.json": "70bc3b62f0aa"
         }
       }
     }

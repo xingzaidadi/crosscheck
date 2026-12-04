@@ -20,6 +20,21 @@ NAV_HINT = re.compile(r"(进入|访问|打开)\s*([^\s，。；/]+)")
 _STEP_NUMBER = re.compile(r"^\s*(?:\d+[.、)]|[-*])\s*")
 COMPOUND = re.compile(r"并|然后|以及|并且")
 
+# ── 跨层 typed 提取(P0-1) ────────────────────────────────────────────
+STATUS_CODE = re.compile(r"(?:状态码|响应码|返回码|status)\s*(?:为|是|等于|=)?\s*(\d{3})", re.I)
+STATE_CHANGE = re.compile(r"状态(?:变为|更新为|切换为|改为)\s*[‘’“\"]?([A-Za-z0-9_-]+)")
+BOOL_RETURN = re.compile(r"返回\s*(true|false)", re.I)
+NO_CALL = re.compile(r"(?:不发起|无|没有).{0,8}(?:接口|API).{0,4}(?:请求|调用)"
+                     r"|(?:接口|API).{0,6}(?:不应|不需要|不得).{0,4}(?:调用|请求)", re.I)
+PARAM_CORRECT = re.compile(r"请求参数(?:正确|一致|符合|校验)|参数正确", re.I)
+SUCCESS_HINT = re.compile(r"调用成功|请求成功|接口成功|成功返回|返回成功")
+TABLE_NAMED = re.compile(r"([a-z][a-z0-9_]*)\s*表|表\s*([a-z][a-z0-9_]*)")
+DB_SCALAR = re.compile(
+    r"(?:数据库|数据表|表)\s*([a-z][a-z0-9_]*)\s*(?:的|中)?\s*(?:字段|列)?\s*"
+    r"([a-z][a-z0-9_]*)\s*(?:为|是|等于|=)\s*[‘’“\"]?([^，。；;‘’”\"\s]+)")
+ASSIGN = re.compile(r"\b([a-z][a-z0-9_]*)\s*=\s*([A-Za-z0-9_.\-]+)")
+SNAKE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
+
 _KIND_MAP = {
     "visibility": ("exists", "ui", "L1"),
     "field_value_equals": ("equals", "ui", "L2"),
@@ -94,6 +109,130 @@ def _oracle_from(item, source: str) -> dict | None:
             "kind": item.kind, "exec": item.to_dict(), "source": source}
 
 
+def _layer_oracle(*, kind: str, exec_shape: dict, source: str, subject: str,
+                  expected=True, operator: str = "exists", strength: str = "L3") -> dict:
+    """一条 typed 跨层 oracle。``exec`` 是执行侧唯一事实来源。"""
+    return {"subject": str(subject), "operator": operator, "expected": expected,
+            "proof": "api" if kind.startswith("api_") else "db",
+            "strength": strength, "kind": kind, "exec": dict(exec_shape), "source": source}
+
+
+def _api_oracles_for_line(line: str, http_match) -> list[dict]:
+    """把一行接口预期拆成可判定的 typed oracle。
+
+    一行里可能同时有「调用这个接口」「状态变为 X」「返回 true」,拆开各自判定;
+    一个具体预期都提不出来时保留 ``api_observed`` 并显式标 NEEDS_CONFIG。
+    """
+    method = str(http_match.group(1)).upper() if http_match else ""
+    path = str(http_match.group(2)) if http_match else ""
+    oracles: list[dict] = []
+    if method and path:
+        shape: dict = {"kind": "api_request", "method": method, "path": path}
+        if SUCCESS_HINT.search(line):
+            shape["expect_success"] = True
+        if PARAM_CORRECT.search(line):
+            # 路径/方法可判;"参数正确"没有给出预期值,不能假装校验过。
+            shape["unverified"] = ["request_params"]
+        oracles.append(_layer_oracle(kind="api_request", exec_shape=shape,
+                                     source=line, subject=path))
+    status = STATUS_CODE.search(line)
+    if status:
+        oracles.append(_layer_oracle(kind="api_status",
+                                     exec_shape={"kind": "api_status", "value": status.group(1)},
+                                     source=line, subject="状态码", expected=status.group(1)))
+    state = STATE_CHANGE.search(line)
+    if state:
+        value = state.group(1).strip("，。；,;")
+        oracles.append(_layer_oracle(kind="api_state",
+                                     exec_shape={"kind": "api_state", "value": value},
+                                     source=line, subject="状态", expected=value))
+    bool_match = BOOL_RETURN.search(line)
+    if bool_match:
+        value = bool_match.group(1).lower() == "true"
+        oracles.append(_layer_oracle(kind="api_value",
+                                     exec_shape={"kind": "api_value", "value": value},
+                                     source=line, subject="返回值", expected=value))
+    if not oracles:
+        if NO_CALL.search(line):
+            oracles.append(_layer_oracle(kind="api_absent",
+                                         exec_shape={"kind": "api_absent", "path": ""},
+                                         source=line, subject="接口请求", expected="absent"))
+        else:
+            oracles.append(_layer_oracle(kind="api_observed",
+                                         exec_shape={"kind": "api_observed", "value": "response"},
+                                         source=line, subject="接口响应", expected=True))
+    for oracle in oracles:
+        oracle["exec"].setdefault("method", method)
+        oracle["exec"].setdefault("path", path)
+    return oracles
+
+
+def _db_oracles_for_line(line: str) -> list[dict]:
+    """提取「表 + 等值条件」;没提取到表名时保留 db_observed 并标 NEEDS_CONFIG。"""
+    scalar = DB_SCALAR.search(line)
+    if scalar:
+        table, column, value = (item.strip() for item in scalar.groups())
+        return [_layer_oracle(kind="db_scalar",
+                              exec_shape={"kind": "db_scalar", "table": table,
+                                          "column": column, "value": value},
+                              source=line, subject=table, expected=value)]
+    conditions: dict[str, str] = {}
+    for column, value in ASSIGN.findall(line):
+        conditions[column] = value.strip().strip("'\"“”")
+    named = [first or second for first, second in TABLE_NAMED.findall(line)]
+    tables = list(dict.fromkeys([item for item in named if item]))
+    if not tables:
+        tables = [name for name in dict.fromkeys(SNAKE.findall(line))
+                  if name not in conditions]
+    if not tables:
+        return [_layer_oracle(kind="db_observed", exec_shape={"kind": "db_observed"},
+                              source=line, subject="数据库", expected=True)]
+    rows: list[dict] = []
+    for index, table in enumerate(tables[:3]):
+        # 一行写多张表时,等值条件只归属最先出现的表。
+        where = dict(conditions) if index == 0 else {}
+        rows.append(_layer_oracle(kind="db_row_exists",
+                                  exec_shape={"kind": "db_row_exists", "table": table,
+                                              "where": where},
+                                  source=line, subject=table, expected="row exists"))
+    return rows
+
+
+def _needs_config_issues(oracles: list[dict]) -> list[dict]:
+    """把「能执行但预期不完整」的部分显式报出来,而不是静默按通过处理。"""
+    issues: list[dict] = []
+    for oracle in oracles:
+        shape = oracle.get("exec") or {}
+        kind = shape.get("kind")
+        if kind == "api_observed":
+            issues.append(_issue("NEEDS_CONFIG",
+                                 "接口预期没有给出状态码/字段/接口路径,暂按观测记录", oracle["source"]))
+        elif kind == "api_absent" and not shape.get("path") and not shape.get("method"):
+            issues.append(_issue("NEEDS_CONFIG",
+                                 "声明了不应发起接口请求,但未给出接口范围", oracle["source"]))
+        elif kind == "api_request" and shape.get("unverified"):
+            issues.append(_issue("NEEDS_CONFIG",
+                                 "接口路径/方法可判定,但请求参数缺少预期值", oracle["source"]))
+        elif kind == "db_observed":
+            issues.append(_issue("NEEDS_CONFIG",
+                                 "数据库预期没有提取到表名,暂按观测记录", oracle["source"]))
+    return issues
+
+
+def typed_layer_oracles(source: str, proof: str) -> list[dict]:
+    """按来源原文重新提取 typed oracle(供旧编译产物回填)。
+
+    已存在的编译 YAML 没有 ``exec``;执行前用同一套提取器补齐,避免重编译,
+    也避免再次静默丢弃。
+    """
+    text = str(source or "")
+    if proof == "api":
+        return _api_oracles_for_line(text, HTTP.search(text))
+    if proof == "db":
+        return _db_oracles_for_line(text)
+    return []
+
+
 def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
     steps_text = normalize_quotes(getattr(raw, "steps_text", "") or "")
     expected_text = normalize_quotes(getattr(raw, "expected_text", "") or "")
@@ -125,21 +264,24 @@ def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
         http_match = HTTP.search(line)
         if http_match:
             routed.add(line)
-            oracles.append({"subject": http_match.group(2), "operator": "exists",
-                            "expected": True, "proof": "api", "strength": "L3", "source": line})
+            typed = _api_oracles_for_line(line, http_match)
+            oracles.extend(typed)
             issues.append(_issue("ROUTED_API", "该预期属于接口层，已路由到 API", line))
+            issues.extend(_needs_config_issues(typed))
             continue
         if DB_HINT.search(line):
             routed.add(line)
-            oracles.append({"subject": line, "operator": "exists", "expected": True,
-                            "proof": "db", "strength": "L3", "source": line})
+            typed = _db_oracles_for_line(line)
+            oracles.extend(typed)
             issues.append(_issue("ROUTED_DB", "该预期属于数据库层，已路由到 DB", line))
+            issues.extend(_needs_config_issues(typed))
             continue
         if API_HINT.search(line):
             routed.add(line)
-            oracles.append({"subject": line, "operator": "exists", "expected": True,
-                            "proof": "api", "strength": "L3", "source": line})
+            typed = _api_oracles_for_line(line, None)
+            oracles.extend(typed)
             issues.append(_issue("ROUTED_API", "该预期属于接口/状态层，已路由到 API", line))
+            issues.extend(_needs_config_issues(typed))
             continue
         if MANUAL_HINT.search(line):
             routed.add(line)

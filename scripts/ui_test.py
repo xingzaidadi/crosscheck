@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.case_source import read_cases  # noqa: E402
+from core.api_events import ApiEventCollector  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
 from core.ui_actions import replay  # noqa: E402
 from core.business_skill import match_skill  # noqa: E402
@@ -199,15 +200,12 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
         context_args["storage_state"] = str(Path(args.session).resolve())
     context = browser.new_context(**context_args)
     page = context.new_page()
+    # 统一证据模型:与 agent_test 共用采集器(step_id + 请求体 + 响应体)。
+    collector = ApiEventCollector().attach(context)
     requests: list[dict[str, Any]] = []
-
-    def capture(response):
-        if response.request.resource_type in {"xhr", "fetch"}:
-            requests.append({"method": response.request.method, "url": response.url, "status": response.status})
-
-    page.on("response", capture)
     started = time.time()
     try:
+        collector.begin_step("page-load", {"action": "page", "target": intent.page_url})
         response = page.goto(intent.page_url, wait_until="domcontentloaded", timeout=args.timeout_ms)
         page.wait_for_timeout(args.wait_ms)
         before = case_dir / "before.png"
@@ -244,7 +242,8 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                 executable_clicks.append({**action, "text": resolved, "requested_text": text})
         executable_actions = structured_actions + executable_clicks
         action_results = []
-        for action in executable_actions:
+        for index, action in enumerate(executable_actions, start=1):
+            collector.begin_step(f"step-{index}", action)
             if action.get("action") in {"open_first_record", "select_first_row", "go_to_page",
                                          "prepare_filter", "switch_tabs"}:
                 structured_result = _execute_structured_action(page, action, page_model)
@@ -268,6 +267,12 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
         page.screenshot(path=str(after), full_page=True)
         (case_dir / "page.html").write_text(page.content(), encoding="utf-8")
         oracle_results = [_evaluate_oracle(page, item.to_dict()) for item in intent.oracles]
+        # 原始 body 落盘到 case 目录;列表只保留 step/方法/URL/状态摘要。
+        flushed = collector.flush(case_dir)
+        requests = [
+            {key: row.get(key) for key in ("id", "step_id", "method", "url", "status")}
+            for row in flushed["events"]
+        ]
         action_failed = any(item.get("ok") is False for item in action_results)
         action_unresolved = any(item.get("ok") is None for item in action_results)
         technical = "PASS" if response and response.status < 400 and not action_failed else "FAIL"
@@ -295,7 +300,10 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                                "verdict": verdict},
                 "evidence": {"screenshots": [str(before.relative_to(run_dir)), str(after.relative_to(run_dir))],
                              "video": video, "html": str((case_dir / "page.html").relative_to(run_dir)),
-                             "network_diagnostics": {"count": len(requests), "requests": requests}}}
+                             "network_diagnostics": {
+                                 "count": len(requests), "requests": requests,
+                                 "events_path": str((case_dir / "api-events.json").relative_to(run_dir)),
+                             }}}
     except Exception as exc:  # noqa: BLE001
         return {**intent.to_dict(), "verdict": "ENV_ERROR",
                 "layers": {"ui": {"verdict": "ENV_ERROR", "executed": False},

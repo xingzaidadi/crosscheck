@@ -184,3 +184,46 @@ def observed_only_candidate(state: str, sources: list[str]) -> dict:
     return {"key": f"state_observed_draft:{state}", "state": state, "strategy": "state_transition",
             "requires_trigger": True, "observed_from": sorted(sources), "steps": [],
             "unknown_intermediate": True, "unbound_vars": []}
+
+
+def _path_segments(path: str) -> list[str]:
+    return [s for s in str(path).split("/") if s]
+
+
+def _shared_prefix(path_a: str, path_b: str) -> int:
+    n = 0
+    for a, b in zip(_path_segments(path_a), _path_segments(path_b)):
+        if a != b:
+            break
+        n += 1
+    return n
+
+
+def state_trigger_evidence(state: str, source_key: str, recipes: dict, observed: dict,
+                           calls: dict[str, dict]) -> dict:
+    """前置状态的可复核证据分级:有配方 / 仅观测 / 录制里从未出现。
+    附上观测到它的调用、该用例录制里的写调用,以及全站点录制里路径前缀相近的写调用
+    (纯结构匹配,只是候选触发面,不保证能造出该状态)。"""
+    sources = sorted(observed.get(state) or [])
+    observed_at = [{"source": s, **calls[s]} for s in sources if s in calls]
+    marker = f"/cases/{source_key}/"
+    case_writes = [{"source": s, **calls[s]} for s in sorted(calls)
+                   if marker in f"/{s}/" and calls[s]["method"] in _WRITE]
+    observed_paths = [item["path"] for item in observed_at]
+    shared: dict[tuple[str, str], int] = {}
+    for source in sorted(calls):
+        call = calls[source]
+        if call["method"] not in _WRITE:
+            continue
+        hit = max((_shared_prefix(call["path"], p) for p in observed_paths), default=0)
+        if hit >= 3:
+            shared[(call["method"], call["path"])] = hit
+    triggers = [{"method": method, "path": path, "shared_segments": hit}
+                for (method, path), hit in sorted(shared.items(), key=lambda kv: (-kv[1], kv[0][1], kv[0][0]))][:5]
+    needs = []
+    if not recipes.get(state) and not sources:
+        needs.append("录制里从未出现该状态,需要补录制或人工造数")
+    elif sources and not recipes.get(state):
+        needs.append("只在查询里见过,缺对应写调用;候选触发接口需人工确认")
+    return {"recipe": state in recipes, "observed": bool(sources), "observed_at": observed_at,
+            "case_writes": case_writes, "candidate_triggers": triggers, "needs_review": needs}

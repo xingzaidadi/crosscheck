@@ -68,6 +68,39 @@ def test_ui_report_rejects_evidence_outside_run_directory(tmp_path: Path):
     assert "截图 1 不存在或不在运行目录内" in report
 
 
+def test_ui_report_renders_real_cross_layer_verdicts(tmp_path: Path):
+    """P0-1:API/DB 有真实判定时必须渲染结果,不能继续显示"未执行"。"""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "run_id": "cross-layer-test",
+        "cases": [{
+            "case_id": "TC36", "title": "审批写入价格库", "verdict": "FAIL",
+            "execution": {"technical_verdict": "PASS", "actions_replayed": []},
+            "acceptance": {"verdict": "PASS", "coverage": 1.0, "results": [], "unresolved": []},
+            "layers": {
+                "api": {"status": "PASSED", "message": "1 条 API 断言：通过 1",
+                        "results": [{"id": "A-001", "kind": "api_request",
+                                     "source": "调用审批接口", "expected": 200,
+                                     "actual": [200], "status": "PASSED"}]},
+                "db": {"status": "FAILED", "message": "1 条 DB 断言：失败 1",
+                       "results": [{"id": "A-002", "kind": "db_row_exists",
+                                    "source": "approved_value 写入", "expected": "row exists",
+                                    "actual": {"count": 0}, "status": "FAILED"}]},
+            },
+            "evidence": {},
+        }],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+
+    assert "API 验收" in report and "DB 验收" in report
+    assert "A-001" in report and "A-002" in report
+    assert "调用审批接口" in report and "approved_value 写入" in report
+    assert "一致 ✓" in report and "不一致 ✗" in report
+    assert "API（未执行）" not in report and "DB（未执行）" not in report
+
+
 def test_inconclusive_is_not_rendered_as_inconsistent(tmp_path: Path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()

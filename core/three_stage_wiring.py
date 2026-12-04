@@ -60,9 +60,8 @@ def make_ui_runner(
     Playwright 惰性 import:仅执行时需要浏览器。
     """
     def runner(exec_spec: dict[str, Any], context: StageContext):
-        from playwright.sync_api import sync_playwright
-
         from core.agent_test_intake import AgentTestRequest, build_agent_plan
+        from core.browser_session import SessionOptions, open_session
         from core.ui_agent.runtime import AgentRuntime
 
         ui = exec_spec.get("ui") or {}
@@ -80,19 +79,13 @@ def make_ui_runner(
         evidence_dir = Path(evidence_root) / context.case_id / "evidence"
         evidence_dir.mkdir(parents=True, exist_ok=True)
 
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=not headed)
-            context_args = {"storage_state": session} if session else {}
-            browser_context = browser.new_context(**context_args)
-            page = browser_context.new_page()
-            try:
-                runtime = AgentRuntime(policy=risk_policy, allow_write=allow_write,
-                                       write_scope=exec_spec.get("write_scope", ""),
-                                       max_steps=max_steps)
-                return runtime.run(page, plan, evidence_dir)
-            finally:
-                browser_context.close()
-                browser.close()
+        options = SessionOptions(headless=not headed, storage_state=session if session else None)
+        with open_session(options) as browser_session:
+            page = browser_session.page
+            runtime = AgentRuntime(policy=risk_policy, allow_write=allow_write,
+                                   write_scope=exec_spec.get("write_scope", ""),
+                                   max_steps=max_steps)
+            return runtime.run(page, plan, evidence_dir)
 
     return runner
 

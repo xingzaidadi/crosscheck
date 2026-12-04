@@ -13,10 +13,11 @@ from core.ui_agent.planner_facade import PlannerFacade
 from core.ui_agent.recovery import recover_and_click
 from core.ui_agent.risk_policy import assess_action
 from core.ui_agent.verifier import verify
-from scripts.ui_test import _execute_structured_action
+from core.ui_exec import execute_structured_action as _execute_structured_action
 from core.ui_actions import replay
 from core.ui_agent.provider import planner_provider
 from core.ui_agent.capabilities import accessibility_audit, browser_quality, semantic_map, write_json
+from core.wait_policy import WAIT, pause
 
 
 # ── 缺陷2a:导航后置条件 ─────────────────────────────────────────────
@@ -113,7 +114,7 @@ def _page_signature(page) -> dict:
 def _settle_and_reacquire(page):
     """点击后等待稳定,并在开新标签页时切到最新页。"""
     try:
-        page.wait_for_timeout(250)
+        pause(page, WAIT.tick)
         pages = page.context.pages
         if pages and pages[-1] != page:
             page = pages[-1]
@@ -188,15 +189,21 @@ class AgentRuntimeResult:
 
 class AgentRuntime:
     def __init__(self, *, policy: str = "read_only", allow_write: bool = False,
-                 write_scope: str = "", max_steps: int = 20):
+                 write_scope: str = "", max_steps: int = 20, collector=None):
         self.policy = policy
         self.allow_write = allow_write
         self.write_scope = write_scope
         self.max_steps = max_steps
+        # 可选:统一网络证据采集器(ui_test/agent_test 共用),按动作打 step_id。
+        self.collector = collector
 
     @staticmethod
     def _assertions_complete(result: AgentRuntimeResult) -> bool:
-        return bool(result.assertions) and all(item.get("passed") is True for item in result.assertions)
+        # 只有门禁断言(严格操作符,如 equals/matches)能决定 PASS。
+        # 弱断言(contains/exists)只作辅助证据:全部通过也不算完成,
+        # 全部失败也不阻塞——绝不靠"页面某处出现这串字"判绿。
+        gating = [item for item in result.assertions if item.get("gating", True)]
+        return bool(gating) and all(item.get("passed") is True for item in gating)
 
     def run(self, page, plan, evidence_dir: str | Path) -> AgentRuntimeResult:
         output = Path(evidence_dir)
@@ -214,8 +221,10 @@ class AgentRuntime:
                 "method": request.method, "url": request.url, "failure": str(request.failure)
             }))
             if page.url != plan.url:
+                if self.collector is not None:
+                    self.collector.begin_step("page-load", {"action": "page", "target": plan.url})
                 page.goto(plan.url, wait_until="domcontentloaded", timeout=20000)
-            page.wait_for_timeout(500)
+            pause(page, WAIT.settle)
             # 等微前端/SPA 子应用挂载稳定后再观察,否则只能快照到"加载中"外壳(确定性、
             # 零业务;超时不阻断,照常观察)。
             wait_for_settle(page)
@@ -242,6 +251,8 @@ class AgentRuntime:
                     result.error = decision.reason
                     break
                 action = decision.action
+                if self.collector is not None:
+                    self.collector.begin_step(f"step-{index}", action)
                 # 缺陷2a:导航意图动作必须有"到达目标"的后置条件。点击只能证明"点了",
                 # 不能证明"到了"。先快照导航前的 URL+页面签名,点击后比对是否真的跳转。
                 nav_intent = _navigation_intent(decision)
@@ -325,7 +336,7 @@ class AgentRuntime:
                 ))
                 if action.get("action") == "observe" and not planner.state.pending_actions:
                     break
-                page.wait_for_timeout(250)
+                pause(page, WAIT.tick)
                 pages = page.context.pages
                 if pages and pages[-1] != page:
                     page = pages[-1]
@@ -342,7 +353,7 @@ class AgentRuntime:
             # stopped action must not suppress the evidence needed to explain
             # the failure or diagnose the application itself.
             try:
-                page.wait_for_timeout(150)
+                pause(page, WAIT.micro)
                 current_observation = observe(page)
                 result.observations.append(current_observation)
                 result.page_maps.append(semantic_map(current_observation))
@@ -379,6 +390,11 @@ class AgentRuntime:
             elif not result.assertions:
                 result.status = "INCONCLUSIVE"
                 result.error = result.error or "no objective UI assertions were executed"
+            elif not any(item.get("gating", True) for item in result.assertions):
+                result.status = "INCONCLUSIVE"
+                result.error = result.error or (
+                    "no strict (gating) UI assertion was executed; "
+                    "weak checks are auxiliary evidence only")
             elif goals_complete and assertions_passed:
                 result.status = "PASSED"
             else:
