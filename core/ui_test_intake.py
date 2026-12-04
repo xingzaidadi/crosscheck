@@ -25,11 +25,38 @@ _WRITE_TERMS = tuple(_SEMANTICS.get("write_terms") or (
     "提交", "保存", "删除", "新增", "新建", "上传", "导入", "审批", "驳回", "关闭", "编辑", "创建", "发布", "作废", "撤回"
 ))
 WRITE_ACTION = re.compile(r"(?:点击|选择|执行|调用|进行|填写|修改|确认|操作|批量)?\s*(?:" + "|".join(map(re.escape, _WRITE_TERMS)) + r")")
-VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "show", "visible", "display")
+_EDIT_PAGE_PHRASES = re.compile(r"编辑页|可编辑|编辑状态|编辑中|编辑栏|编辑模式")
+
+
+def _normalize_quotes(text: str) -> str:
+    """直角引号归一到解析器认识的弯引号。"""
+    return (str(text or "").replace("「", "“").replace("」", "”")
+            .replace("『", "“").replace("』", "”"))
+
+
+def _write_scan_text(text: str) -> str:
+    """“编辑页/可编辑”是页面或状态名,不是写动作;先剔除再判写风险。"""
+    return _EDIT_PAGE_PHRASES.sub(" ", str(text or ""))
+VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "恢复为", "回到", "处于", "激活",
+                    "show", "visible", "display")
 ABSENCE_WORDS = ("不显示", "不可见", "不存在", "隐藏", "not visible", "hidden", "absent")
 QUOTED = re.compile(r"[“‘\"《【]([^”’\"》】]{1,80})[”’\"》】]")
-URL_PATH = re.compile(r"(?:https?://[^\s，。；]+|/[A-Za-z0-9_./?=&%-]+)")
-CLICK_LABEL = re.compile(r"(?:点击|选择|打开|切换|查看|click|select|open|switch|view)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", re.I)
+URL_PATH = re.compile(r"(?:https?://[^\s，。；]+|/[^\s，。；]+)")
+# 步骤里的路由必须是 ASCII 起头的路径段;「成本/基线测算」这类中文文案中的斜杠不算路由。
+# 查询串仍允许中文(如 estimationName=测试),所以首字符之后放开截止符。
+ROUTE_PATH = re.compile(r"(?:https?://[^\s，。；]+|/[A-Za-z0-9][^\s，。；]*)")
+# 步骤要求输入/填写但没给出具体取值:执行层无从操作,应记 NEEDS_INPUT 而不是猜值跑。
+# "点击搜索/输入框"不是取值指令,先排除;绑定写法("…为…")或引号内直接给值都算有值。
+INPUT_VERB = re.compile(r"(?<!点击)(?:输入(?!框)|填写(?!页)|填入|检索)")
+BOUND_VALUE = re.compile(r"(?<![因认行作])为\s*[^\s，。；]|：\s*[^\s，。；]|:\s*[^\s，。；]")
+QUOTED_VALUE_AFTER_VERB = re.compile(
+    r"(?:输入|填写|填入|检索)\s*[“‘\"'《【][^”’\"'》】]{1,80}[”’\"'》】]")
+# 「正常ID但因接口错误失败时…」这类条件性预期,当前用例并没有构造该条件,
+# 不能当作无条件断言执行;留在 unresolved 里让结论保持 INCONCLUSIVE。
+CONDITIONAL_EXPECTATION = re.compile(r"^(?:正常|若|如果|当|假如|仅当)[^。；\n]{0,40}(?:时|情况下)")
+CLICK_LABEL = re.compile(
+    r"(?:点击|单击|选择|打开|切换|查看|click|select|open|switch|view)(?:到|至)?\s*"
+    r"[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", re.I)
 
 
 @dataclass
@@ -57,6 +84,7 @@ class UiIntent:
     oracles: list[UiOracle] = field(default_factory=list)
     write_risk: bool = False
     unresolved_expectations: list[str] = field(default_factory=list)
+    missing_inputs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -96,8 +124,16 @@ def _action_labels(value: str) -> list[str]:
     normalized = []
     for label in labels:
         item = label.strip().strip("“”‘’\"'《》【】")
+        # 「依次切换到“已完成」这类残句/整句碎片不能当控件;页签名也不当点击目标。
+        item = re.sub(r"^(?:到|至)+", "", item)
         item = re.sub(r"(?:页签|模式页签)$", "", item)
-        if item and len(item) <= 30 and item not in {"页面", "列表"}:
+        # 「状态(多选)」「部门（必填）」的括号是说明文字,不是控件名。
+        item = re.sub(r"[（(][^（）()]{0,12}[）)]$", "", item).strip()
+        if not item or any(char in item for char in "“”‘’「」\"《》【】"):
+            continue
+        if item.endswith("页面"):
+            continue
+        if len(item) <= 30 and item not in {"页面", "列表"}:
             normalized.append(item)
     return list(dict.fromkeys(normalized))
 
@@ -127,18 +163,27 @@ def _structured_actions(value: str) -> list[dict]:
         if "整单/明细" in text:
             known_tabs.extend(["整单查询", "明细查询"])
         actions.append({"action": "switch_tabs", "labels": list(dict.fromkeys(known_tabs))})
-    elif "切换" in text and "页签" in text:
-        # 从"切换到X页签/标签页/选项卡"里抽出具体页签名 X,交给 switch_tabs 精确点击
-        # (get_by_role('tab'/'button', name=X) / get_by_text(X, exact)),避免再把裸
-        # "X" 交给模糊匹配——短标签(如"全部")会误命中巨型导航块/全部筛选而点错或失败。
-        tab_labels = []
-        for tab_match in re.finditer(
-            r"切换到\s*[‘’“”\"《》【】]?([^，。；;\s‘’“”\"《》【】]{1,20}?)(?:页签|标签页|选项卡|tab)",
-            text, re.I,
-        ):
-            label = tab_match.group(1).strip()
-            if label and label not in tab_labels:
-                tab_labels.append(label)
+    elif ("切换" in text or "选择" in text) and any(
+            word in text for word in ("页签", "标签页", "选项卡")):
+        # 只从真正表达"切换"的子句收页签:整段文本里引号标签还包括页面名
+        # (「进入“成本/基线测算”页面」)和默认态(「默认展示“待测算”页签」),
+        # 过去一并当作切换目标,真机上必然"页面未发现控件"。
+        tab_labels: list[str] = []
+        for line in _lines(text):
+            if not any(word in line for word in ("页签", "标签页", "选项卡")):
+                continue
+            if not re.search(r"切换|选择", line):
+                continue
+            line_labels = re.findall(r"[“‘\"《【]([^”’\"》】]{1,20})[”’\"》】]", line)
+            if not line_labels:
+                for tab_match in re.finditer(
+                    r"切换到\s*([^，。；;\s]{1,20}?)[‘’“”\"《》【】]?(?:页签|标签页|选项卡|tab)",
+                    line, re.I,
+                ):
+                    line_labels.append(tab_match.group(1).strip())
+            tab_labels.extend(label.strip() for label in line_labels)
+        tab_labels = [label for label in dict.fromkeys(tab_labels)
+                      if label and not label.endswith("页面")]
         actions.append({"action": "switch_tabs", "labels": tab_labels})
     for match in re.finditer(
         r"(?:填写|输入|填入|设置)\s*[“‘\"《【]?([^”’\"》】：:，,\s]{1,40})[”’\"》】]?\s*(?:为|成|:|：)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,80})",
@@ -171,21 +216,50 @@ def _structured_actions(value: str) -> list[dict]:
     return actions
 
 
+def _missing_inputs(text: str) -> list[str]:
+    """挑出"要求输入/填写却未给值"的步骤行,交给上层判 NEEDS_INPUT。"""
+    missing = []
+    for line in _lines(text):
+        if not INPUT_VERB.search(line):
+            continue
+        if BOUND_VALUE.search(line) or QUOTED_VALUE_AFTER_VERB.search(line):
+            continue
+        missing.append(line)
+    return missing
+
+
+def _deployment_prefix(base_url: str, route: str) -> str:
+    """入口 URL 的部署前缀:站点常挂在 /purchase 这类前缀下,站内路由却只写 /cost/...。
+
+    以路由第一段在入口路径中的位置为界:入口 /purchase/cost/baseline + 路由 /cost/...
+    → 前缀 /purchase。路由本身已带前缀时返回空串;不猜则原样放到域名根。
+    """
+    base_path = urlparse(base_url or "").path or ""
+    segments = [seg for seg in route.split("?", 1)[0].split("#", 1)[0].split("/") if seg]
+    if not base_path or not segments:
+        return ""
+    index = base_path.find("/" + segments[0])
+    return base_path[:index] if index > 0 else ""
+
+
 def _page_url(base_url: str, text: str) -> str:
-    match = URL_PATH.search(text or "")
+    match = ROUTE_PATH.search(text or "")
     if not match:
         return base_url
     value = match.group(0)
-    if value.startswith("http"):
+    if value.startswith(("http://", "https://")):
         return value
-    if "/api/" in value or value.startswith("/api"):
+    if not value.startswith("/") or value.startswith("/api") or "/api/" in value:
         return base_url
-    return urljoin(base_url.rstrip("/") + "/", value.lstrip("/"))
+    parsed = urlparse(base_url)
+    if not parsed.scheme or not parsed.netloc:
+        return urljoin(base_url.rstrip("/") + "/", value)
+    return f"{parsed.scheme}://{parsed.netloc}{_deployment_prefix(base_url, value)}{value}"
 
 
 def build_ui_intent(raw_case, base_url: str) -> UiIntent:
-    steps = str(raw_case.steps_text or "")
-    expected = str(raw_case.expected_text or "")
+    steps = _normalize_quotes(raw_case.steps_text)
+    expected = _normalize_quotes(raw_case.expected_text)
     combined = f"{raw_case.name}\n{raw_case.preconditions}\n{steps}\n{expected}"
     intent = UiIntent(
         case_id=str(raw_case.case_id),
@@ -195,7 +269,8 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         source_expected=expected,
         source_preconditions=str(raw_case.preconditions or ""),
         source_module=str(raw_case.module or ""),
-        write_risk=bool(WRITE_ACTION.search(steps)),
+        write_risk=bool(WRITE_ACTION.search(_write_scan_text(steps))),
+        missing_inputs=_missing_inputs(steps),
     )
     intent.actions.extend(_structured_actions(steps))
     for label in _action_labels(steps):
@@ -207,6 +282,9 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         if not any(item == candidate for item in intent.actions):
             intent.actions.append(candidate)
     for line in _lines(expected):
+        if CONDITIONAL_EXPECTATION.search(line):
+            intent.unresolved_expectations.append(line)
+            continue
         labels = _labels(line)
         url_match = URL_PATH.search(line) if any(word in line for word in ("跳转", "地址", "URL", "url")) else None
         if url_match:
@@ -219,6 +297,11 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         equals_match = re.search(r"[“‘\"《【]([^”’\"》】]{1,80})[”’\"》】]\s*(?:等于|为|是)\s*[“‘\"《【]([^”’\"》】]{1,120})[”’\"》】]", line)
         if equals_match:
             intent.oracles.append(UiOracle("field_value_equals", equals_match.group(1), equals_match.group(2), line))
+            continue
+        named_match = re.search(r"([^，。；:：]{1,16}?名称)\s*为\s*[“‘\"《【]([^”’\"》】]{1,40})[”’\"》】]", line)
+        if named_match:
+            field = re.sub(r"^.*?恢复", "", named_match.group(1)).strip() or named_match.group(1).strip()
+            intent.oracles.append(UiOracle("field_value_equals", field, named_match.group(2), line))
             continue
         status_words = tuple(_SEMANTICS.get("status_terms") or ())
         if any(word in line for word in status_words) and any(word in cue for word in VISIBILITY_WORDS):
@@ -235,22 +318,36 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         if re.search(r"只读|不可编辑|无编辑", line):
             intent.oracles.append(UiOracle("readonly", "page", True, line))
             continue
-        if re.search(r"第\s*1\s*页|第一页|分页重置", line):
-            intent.oracles.append(UiOracle("pagination_page", "1", True, line))
+        # 分页预期可能把"第 N 页"和"每页 M 条"写在同一行。旧逻辑第二条规则
+        # 命中后直接 continue,同行的页码断言被整条丢弃;这里一次拆成两个 Oracle。
+        page_no = re.search(r"第\s*(\d+)\s*页", line)
+        size_hit = re.search(r"(?:每页|分页默认)\s*(\d+)|(\d+)\s*条\s*/\s*页", line)
+        if page_no or size_hit or "分页重置" in line:
+            page_value = page_no.group(1) if page_no else ("1" if "分页重置" in line else "")
+            size_value = (size_hit.group(1) or size_hit.group(2)) if size_hit else ""
+            if page_value:
+                intent.oracles.append(UiOracle("pagination_page", page_value, True, line))
+            if size_value:
+                intent.oracles.append(UiOracle("page_size", size_value, True, line))
             continue
         if re.search(r"清空.*勾选|勾选.*清空|没有勾选", line):
             intent.oracles.append(UiOracle("selected_row_count", "0", True, line))
-            continue
-        if re.search(r"(?:每页|分页默认)\s*10|10\s*条/页", line):
-            intent.oracles.append(UiOracle("page_size", "10", True, line))
             continue
         attr_match = re.search(r"[“‘\"《【]([^”’\"》】]{1,80})[”’\"》】].*(?:禁用|不可用|disabled)", line, re.I)
         if attr_match:
             intent.oracles.append(UiOracle("enabled", attr_match.group(1), False, line))
             continue
-        regex_match = re.search(r"(?:匹配|符合正则|regex)\s*[：:]?\s*[“‘\"《【]?([^”’\"》】]{1,120})", line, re.I)
+        # 只认显式正则措辞;「表格展示匹配结果」「模糊匹配」是业务用语,
+        # 过去会被当成正则断言,产生必然误判的 Oracle。
+        regex_match = re.search(
+            r"(?:正则表达式|正则|regex)\s*[：:]?\s*[“‘\"《【]?([^”’\"》】]{1,120})",
+            line, re.I)
         if regex_match:
             intent.oracles.append(UiOracle("text_matches", regex_match.group(1), True, line))
+            continue
+        total_match = re.search(r"total\s*=\s*(\d+)", line, re.I)
+        if total_match:
+            intent.oracles.append(UiOracle("count", total_match.group(1), True, line))
             continue
         count_match = re.search(r"(?:共|数量为|条数为)\s*(\d+)\s*(?:条|个)?", line)
         if count_match:
