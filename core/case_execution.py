@@ -15,12 +15,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.acceptance_gate import evaluate_acceptance
 from core.agent_test_intake import AgentTestPlan
 from core.case_v2 import STRICT_OPERATORS
 from core.expectation_ledger import (
     aggregate_expectation_ledgers,
     build_expectation_ledger,
 )
+from core.manual_confirmations import resolve_manual
 
 # Compiled step action -> executor action. ``page`` is navigation, handled by
 # the plan URL, so it is not replayed as an action.
@@ -73,6 +75,8 @@ def steps_to_actions(steps: list[dict] | None) -> list[dict]:
 
 
 def _fallback_kind(oracle: dict) -> str:
+    if str(oracle.get("kind")) == "formula_equals":
+        return "formula_equals"
     if str(oracle.get("operator")) == "exists":
         return "visibility"
     return "field_value_equals"
@@ -235,7 +239,8 @@ _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
             "AUTH_REQUIRED": "BLOCKED"}
 
 
-def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
+def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
+                   confirmations: dict | None = None) -> dict:
     """One compiled run -> the summary shape consumed by render_ui_report."""
     status = str(result.get("status") or "INCONCLUSIVE")
     execution = dict(result.get("execution") or {})
@@ -248,16 +253,26 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
             # 避免"某条弱检查 FAIL"被误读成业务判定失败。
             row["source"] = "弱·辅助｜" + str(row.get("source") or row.get("value") or "")
         annotated.append(row)
-    acceptance_verdict = _VERDICT.get(status, "INCONCLUSIVE")
     evidence = {}
     if trace_rel:
         evidence["trace"] = trace_rel
     source = case.get("source") or {}
-    # 预期台账:每条原文预期对账到断言。这里只做统计与展示,不改变 UI 门禁
-    # (门禁仍只认严格算子);但未覆盖项必须在报告里出现,不能再被静默清零。
+    # 预期台账:每条原文预期对账到断言;未覆盖项必须在报告里出现,不能再被静默清零。
     ledger = build_expectation_ledger(case)
+    # 业务验收:UI 严格断言与已执行的 API/DB typed 断言同台对账。技术结论仍留在
+    # status/execution 里,这里只回答"业务上能不能判过"。
+    gate = evaluate_acceptance(case, result)
+    # 人工确认回填:manual 预期有确认记录时计入证据;确认 FAIL 直接推翻业务结论。
+    manual = resolve_manual(ledger, str(case.get("case_id") or ""), confirmations)
+    confirmed_lines = {row["line"] for row in manual["rows"]
+                       if row["status"] != "UNCONFIRMED"}
+    if manual["failed"]:
+        failed_lines = [row["line"] for row in manual["rows"] if row["status"] == "FAILED"]
+        gate = {**gate, "verdict": "FAIL",
+                "reason": "人工确认失败: " + "；".join(failed_lines)}
     unresolved = [row["line"] for row in ledger["rows"]
-                  if row["status"] in {"manual", "unmatched"}]
+                  if row["status"] in {"manual", "unmatched"}
+                  and row["line"] not in confirmed_lines]
     capability_demand = [
         {"line": row["line"], "status": row["status"], "class": row.get("class"),
          "label": row.get("label"), "suggestion": row.get("suggestion")}
@@ -266,7 +281,7 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
     return {
         "case_id": str(case.get("case_id") or ""),
         "title": str(case.get("title") or ""),
-        "verdict": _VERDICT.get(status, "INCONCLUSIVE"),
+        "verdict": gate["verdict"],
         "status": status,
         "reason": str(result.get("error") or execution.get("error") or ""),
         "risk": str(case.get("risk") or ""),
@@ -283,7 +298,8 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
             "error": execution.get("error") or "",
         },
         "acceptance": {
-            "verdict": acceptance_verdict,
+            "verdict": gate["verdict"],
+            "gate": gate,
             "results": annotated,
             "unresolved": unresolved,
             # 门禁覆盖率:至少一条严格断言(旧口径,保留给既有报表)。
@@ -293,7 +309,9 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
             "strict_coverage": ledger["strict_coverage"],
             "expectations": ledger,
             "capability_demand": capability_demand,
+            "manual_confirmations": manual,
         },
+        "manual_confirmations": manual,
         "evidence": evidence,
         "layers": dict(result.get("layers") or {}),
         "agent_run_id": str(result.get("run_id") or ""),

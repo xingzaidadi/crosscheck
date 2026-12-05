@@ -25,6 +25,7 @@ from core.case_execution import (  # noqa: E402
 )
 from core.case_orchestration import build_case_plans, coverage_report  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
+from core.manual_confirmations import load_confirmations  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
 
@@ -67,6 +68,7 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
                 "plans": plan_payload}
     results: list[dict] = []
     report_cases: list[dict] = []
+    confirmations = load_confirmations(getattr(args, "confirmations", None))
     for index, (case, plan) in enumerate(zip(cases, plans), start=1):
         case_id = str(case.get("case_id") or f"case-{index}")
         run_id = f"{report_dir.name}-{index:03d}-{case_id.replace('/', '-')}"
@@ -86,7 +88,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
                 trace_rel = f"cases/{case_id}/trace.json"
         result["trace"] = trace_rel
         results.append(result)
-        report_cases.append(to_report_case(case, result, trace_rel=trace_rel))
+        report_cases.append(to_report_case(case, result, trace_rel=trace_rel,
+                                           confirmations=confirmations))
     coverage = compiled_coverage(cases, results)
     verdicts = [row["verdict"] for row in report_cases]
     statuses = {str(item.get("status") or "") for item in results}
@@ -191,6 +194,8 @@ def main() -> int:
     parser.add_argument("--no-persist", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--confirmations",
+                        help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
     args = parser.parse_args()
     result = execute(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))

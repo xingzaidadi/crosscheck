@@ -105,6 +105,10 @@ def render_summary(run_dir: str | Path) -> Path:
             coverage_text += (f" / 预期覆盖 {acceptance['expectations'].get('covered', 0)}"
                               f"/{acceptance['expectations'].get('total', 0)}"
                               f"（可判定 {acceptance['expectations'].get('judgeable', 0)}）")
+        manual = acceptance.get("manual_confirmations") or {}
+        if manual.get("expected"):
+            coverage_text += (f" / 人工确认 {manual.get('confirmed', 0)}"
+                              f"/{manual.get('expected')}")
         action_rows = execution.get("actions_replayed") or []
         assertions = acceptance.get("results") or []
         unresolved = acceptance.get("unresolved") or []

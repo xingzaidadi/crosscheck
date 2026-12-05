@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from core.exploration_actions import extract_safe_labels
+from core.formula_oracle import parse_formula_line
 
 
 _SEMANTICS_PATH = Path(__file__).resolve().parent.parent / "crosscheck_templates" / "ui_semantics.yaml"
@@ -63,6 +64,9 @@ CONDITIONAL_EXPECTATION = re.compile(r"^(?:正常|若|如果|当|假如|仅当)[
 CLICK_LABEL = re.compile(
     r"(?:点击|单击|选择|打开|切换|查看|click|select|open|switch|view)(?:到|至)?\s*"
     r"[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", re.I)
+# 引号里的控件名紧跟「按钮/开关」才算控件,避免把提示文案也当成按钮。
+BUTTON_LABEL = re.compile(r"[“‘\"《【]([^”’\"》】]{1,40})[”’\"》】]\s*(?:按钮|开关|图标|页签)")
+BUTTON_PRESENCE = re.compile(r"提供|存在|有|显示|可见|出现")
 
 
 @dataclass
@@ -72,9 +76,17 @@ class UiOracle:
     expected: object = True
     source: str = ""
     fields: list[str] = field(default_factory=list)
+    formula: str = ""
+    precision: int | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        # 新增字段只在真用到时出现,旧 oracle 的 exec 形状保持不变。
+        if not data.get("formula"):
+            data.pop("formula", None)
+        if data.get("precision") is None:
+            data.pop("precision", None)
+        return data
 
 
 @dataclass
@@ -94,7 +106,9 @@ class UiIntent:
     filled_inputs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        data["oracles"] = [item.to_dict() for item in self.oracles]
+        return data
 
 
 def _lines(value: str) -> list[str]:
@@ -370,6 +384,18 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
             field = re.sub(r"^.*?恢复", "", named_match.group(1)).strip() or named_match.group(1).strip()
             intent.oracles.append(UiOracle("field_value_equals", field, named_match.group(2), line))
             continue
+        formula = parse_formula_line(line)
+        if formula:
+            # 等号 + 算术表达式 + 字段操作数:可算出期望值,作为严格数值断言执行。
+            intent.oracles.append(UiOracle("formula_equals", formula["target"], True, line,
+                                           formula=formula["formula"],
+                                           precision=formula["precision"]))
+            continue
+        button_labels = BUTTON_LABEL.findall(line)
+        if button_labels and BUTTON_PRESENCE.search(cue):
+            intent.oracles.extend(UiOracle("visibility", label, True, line)
+                                  for label in dict.fromkeys(button_labels))
+            continue
         status_words = tuple(_SEMANTICS.get("status_terms") or ())
         if any(word in line for word in status_words) and any(word in cue for word in VISIBILITY_WORDS):
             intent.oracles.append(UiOracle("status_groups", "status", True, line,
@@ -391,8 +417,12 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
             intent.oracles.append(UiOracle("filter_controls", "query", True, line,
                                            fields=list(_SEMANTICS.get("filter_fields") or [])))
             continue
-        if re.search(r"只读|不可编辑|无编辑", line):
+        if re.search(r"只读|不可编辑|无编辑|readonly", line, re.I) or (
+                "编辑" in line and "不可用" in cue):
             intent.oracles.append(UiOracle("readonly", "page", True, line))
+            continue
+        if re.search(r"恢复可编辑|可重新编辑|可编辑状态|可编辑模式|解锁后", line):
+            intent.oracles.append(UiOracle("readonly", "page", False, line))
             continue
         # 分页预期可能把"第 N 页"和"每页 M 条"写在同一行。旧逻辑第二条规则
         # 命中后直接 continue,同行的页码断言被整条丢弃;这里一次拆成两个 Oracle。

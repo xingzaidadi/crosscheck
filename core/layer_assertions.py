@@ -161,6 +161,10 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         if not found:
             return {**row, "status": "INCONCLUSIVE",
                     "message": f"field {field_path} not present in captured JSON"}
+        if shape.get("present_only") or value in ("*", "", None):
+            # 契约类预期只要求字段出现,不给预期值;出现即通过。
+            return {**row, "status": "PASSED",
+                    "message": f"field {field_path} present ({len(found)} response(s))"}
         if any(_matches(actual, value) for _, actual in found):
             return {**row, "status": "PASSED", "message": "expected field value observed"}
         return {**row, "status": "FAILED", "message": "field value mismatch"}

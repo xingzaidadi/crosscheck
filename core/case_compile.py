@@ -10,7 +10,9 @@ import re
 from core.ui_test_intake import _normalize_quotes, build_ui_intent
 
 HTTP = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s，。；]+)", re.I)
-API_HINT = re.compile(r"接口(?:调用|请求|返回)|请求参数|返回数据|响应(?:结构|数据)|状态变为|状态更新为|status\s*=|返回\s*(?:true|false)", re.I)
+API_HINT = re.compile(
+    r"接口(?:调用|请求|返回)|请求参数|返回数据|响应(?:结构|数据)|状态变为|状态更新为|status\s*="
+    r"|返回\s*(?:true|false|\{|[A-Za-z][A-Za-z0-9_]*\s*结构|字段)|必含字段", re.I)
 DB_HINT = re.compile(r"数据库|落库|price_library|price_complete_data|approved_value|row_count|表中")
 MANUAL_HINT = re.compile(r"localStorage|浏览器存储|下载|文件名|列宽|滚动|顺序|maxLength|属性|SDK")
 LIST_HINT = re.compile(r"^(.{0,30}?)(?:展示|显示)[：:]\s*(.+)$")
@@ -34,10 +36,15 @@ DB_SCALAR = re.compile(
     r"([a-z][a-z0-9_]*)\s*(?:为|是|等于|=)\s*[‘’“\"]?([^，。；;‘’”\"\s]+)")
 ASSIGN = re.compile(r"\b([a-z][a-z0-9_]*)\s*=\s*([A-Za-z0-9_.\-]+)")
 SNAKE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
+# 「必含字段：a/b/c」「返回 {a, b}」这类契约只声明字段存在,不含预期值。
+FIELD_LIST = re.compile(r"(?:必含字段|返回字段|响应字段)\s*[：:]\s*(.+)")
+BRACE_FIELDS = re.compile(r"返回\s*[（(]?\s*\{([^{}]+)\}")
+FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 _KIND_MAP = {
     "visibility": ("exists", "ui", "L1"),
     "field_value_equals": ("equals", "ui", "L2"),
+    "formula_equals": ("equals", "ui", "L2"),
     "count": ("equals", "ui", "L1"),
     "page_size": ("equals", "ui", "L1"),
     "pagination_page": ("equals", "ui", "L1"),
@@ -118,6 +125,19 @@ def _layer_oracle(*, kind: str, exec_shape: dict, source: str, subject: str,
             "strength": strength, "kind": kind, "exec": dict(exec_shape), "source": source}
 
 
+def _contract_fields(line: str) -> list[str]:
+    """「必含字段：a/b/c」「返回 {a, b}」→ 字段名列表(去重、保持顺序)。"""
+    chunks = [match.group(1) for match in FIELD_LIST.finditer(line)]
+    chunks.extend(match.group(1) for match in BRACE_FIELDS.finditer(line))
+    fields: list[str] = []
+    for chunk in chunks:
+        for part in re.split(r"[/、,，\s]+", chunk):
+            part = part.strip().strip("{}（）()[]")
+            if FIELD_NAME.match(part):
+                fields.append(part)
+    return list(dict.fromkeys(fields))
+
+
 def _api_oracles_for_line(line: str, http_match) -> list[dict]:
     """把一行接口预期拆成可判定的 typed oracle。
 
@@ -153,6 +173,12 @@ def _api_oracles_for_line(line: str, http_match) -> list[dict]:
         oracles.append(_layer_oracle(kind="api_value",
                                      exec_shape={"kind": "api_value", "value": value},
                                      source=line, subject="返回值", expected=value))
+    for name in _contract_fields(line)[:12]:
+        # 契约只声明字段存在;present_only 判定"出现即可",不猜值。
+        oracles.append(_layer_oracle(
+            kind="api_field",
+            exec_shape={"kind": "api_field", "field_path": name, "present_only": True},
+            source=line, subject=name, expected="*", strength="L2"))
     if not oracles:
         if NO_CALL.search(line):
             oracles.append(_layer_oracle(kind="api_absent",

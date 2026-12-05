@@ -225,14 +225,22 @@ def _run_compiled_with_fake(cases, status="PASSED"):
 
     def fake(req):
         seen.append(req)
+        # 与真实 runtime 一致:v2_id/source 必须出现在断言结果里,
+        # 验收门禁才能把结果对回预期台账。
+        passed = status == "PASSED"
+        assertions = [{"v2_id": item.get("v2_id"), "source": item.get("source"),
+                       "gating": item.get("gating", False), "passed": True}
+                      for item in req.plan.oracles if item.get("proof", "ui") == "ui"]
+        if not assertions:
+            assertions = [{"passed": True, "gating": False}]
         return {
             "status": status,
             "run_id": req.run_id,
             "execution": {
                 "status": status,
                 "actions": [{"action": row, "ok": True} for row in req.plan.actions],
-                "assertions": [{"passed": True, "gating": True}]
-                if status == "PASSED" else [{"passed": True, "gating": False}],
+                "assertions": assertions if passed else
+                [{**row, "gating": False} for row in assertions],
             },
             "report_dir": "",
         }

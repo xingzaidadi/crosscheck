@@ -159,6 +159,42 @@ def _read_oracle(suite: str | None) -> tuple[int, int, bool, int]:
     return result["ready"], result["total"], diff_mode, result.get("partial", 0)
 
 
+def _read_judgeable(compiled: str | None) -> dict | None:
+    """读 v2 编译产物的预期台账 → 可判定用例数,供 oracle 维与真实用例同源。
+
+    缺目录/无有效用例 → None(退回旧 DSL 口径,不伪造 0/0)。
+    """
+    if not compiled:
+        return None
+    path = Path(compiled)
+    files = [path] if path.is_file() else sorted(path.glob("*.yaml")) if path.is_dir() else []
+    if not files:
+        return None
+    import yaml
+    from core.expectation_ledger import build_expectation_ledger
+    per_case: dict[str, dict] = {}
+    for file in files:
+        try:
+            case = yaml.safe_load(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(case, dict) or not case.get("oracles"):
+            continue
+        ledger = build_expectation_ledger(case)
+        per_case[str(case.get("case_id") or file.stem)] = {
+            "total": ledger["total"], "judgeable": ledger["judgeable"],
+            "coverage": ledger["coverage"]}
+    if not per_case:
+        return None
+    return {
+        "cases": len(per_case),
+        "cases_with_judgeable": sum(1 for item in per_case.values() if item["judgeable"]),
+        "judgeable": sum(item["judgeable"] for item in per_case.values()),
+        "total": sum(item["total"] for item in per_case.values()),
+        "per_case": per_case,
+    }
+
+
 def _read_demo(demo_ws: str | None, run_demo: bool) -> bool:
     if run_demo:
         proc = subprocess.run([sys.executable, "scripts/local_demo.py", "--workspace",
@@ -310,6 +346,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="机器实测产出工具成熟度计分卡")
     parser.add_argument("--workspace")
     parser.add_argument("--suite")
+    parser.add_argument("--judgeable-cases", dest="judgeable_cases",
+                        help="v2 编译产物目录/文件;给了就用预期台账的可判定用例计 oracle 维")
     parser.add_argument("--coverage-json", dest="coverage_json")
     parser.add_argument("--demo-workspace", dest="demo_workspace")
     parser.add_argument("--run-tests", action="store_true")
@@ -328,6 +366,7 @@ def main() -> int:
     coverage_pct = _read_coverage(args.coverage_json)
     cases_total, ready_true, zero_route = _read_readiness(args.workspace)
     cases_with_oracle, oracle_total, diff_mode, oracle_partial = _read_oracle(args.suite)
+    judgeable = _read_judgeable(args.judgeable_cases)
     # 两维分母各用各的语料,不再 max 混用:
     #   autobuild 分母 = readiness 语料总数(工具实际自动建模过的那套)
     #   oracle    分母 = 套件总数(被评估套件);缺省退回 readiness 分母
@@ -342,11 +381,14 @@ def main() -> int:
         cases_total=cases_total, ready_true=ready_true, zero_route=zero_route,
         cases_with_oracle=cases_with_oracle, diff_mode=diff_mode,
         cases_partial=oracle_partial,
+        judgeable_cases=(judgeable or {}).get("cases_with_judgeable"),
         three_source_ok=three_source_ok,
-        oracle_total=(oracle_total or None),
+        oracle_total=(oracle_total or (judgeable or {}).get("cases") or None),
         systems=systems,
     )
     card["badge"] = _badge(card["overall"])
+    if judgeable:
+        card["judgeable"] = judgeable
     # readiness 快照指纹:readiness.yaml 不入版本控制、每次重跑可能漂移,
     # 这里把当次输入的内容 hash + 分桶计数记进来,让"这张分数卡对应哪份 readiness"
     # 可追溯、可复算——不改 gitignore 策略,只锁住分数的输入指纹。

@@ -104,6 +104,30 @@ def _normalize_label_text(value: str) -> str:
     return re.sub(r"[^0-9a-z一-鿿]+", "", str(value or "").lower())
 
 
+def _read_field_text(page, label: str) -> str | None:
+    """读取字段控件的展示值;定位不到返回 None(不退回全页搜索)。"""
+    label = str(label or "")
+    if not label:
+        return None
+    label_locator = _label_locator(page, label)
+    if not label_locator.count():
+        return None
+    scope = label_locator.locator(
+        "xpath=ancestor-or-self::*[self::label or self::td or self::th or self::div][1]")
+    if scope.count():
+        control = scope.locator("input, textarea, select").first
+        if control.count():
+            return control.input_value()
+        text = scope.inner_text().replace(label, "", 1).strip(" ：:\n\t")
+        if text:
+            return text
+    sibling = label_locator.locator("xpath=following::*[1]")
+    if label_locator.count() and sibling.count():
+        text = sibling.inner_text().strip()
+        return text or None
+    return None
+
+
 # 用例措辞与站点实际按钮常不一致(用例写"搜索",按钮叫"查询")。
 # 只放只读、无副作用的同义词;写操作类(提交/保存)不做同义猜测。
 CLICK_SYNONYMS: dict[str, tuple[str, ...]] = {
@@ -300,6 +324,29 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         else:
             # 归一化只放宽空白/全半角(「I D」≈「ID」),等值语义保持不变。
             ok = _norm_text(actual) == _norm_text(expected)
+    elif oracle["kind"] == "formula_equals":
+        from core.formula_oracle import (
+            compare_numeric, evaluate_formula, formula_identifiers, numeric_value)
+        target = str(oracle.get("value") or "")
+        formula = str(oracle.get("formula") or "")
+        precision = int(oracle.get("precision") or 2)
+        raw_actual = _read_field_text(page, target)
+        actual_value = numeric_value(raw_actual)
+        values: dict[str, float] = {}
+        for name in formula_identifiers(formula):
+            number = numeric_value(_read_field_text(page, name))
+            if number is not None:
+                values[name] = number
+        computed = evaluate_formula(formula, values) if formula else {
+            "ok": None, "expected": None, "missing": [], "reason": "缺少公式"}
+        if actual_value is None or computed["expected"] is None:
+            # 目标或操作数读不到/不可计算:如实记 INCONCLUSIVE,不冒充通过或失败。
+            actual = {"target": raw_actual, "formula_expected": computed["expected"],
+                      "reason": computed.get("reason") or "目标字段不是数值"}
+            ok = None
+        else:
+            actual = {"target": actual_value, "formula_expected": computed["expected"]}
+            ok = compare_numeric(actual_value, computed["expected"], precision)
     elif oracle["kind"] == "enabled":
         locator = page.get_by_text(str(oracle.get("value") or ""), exact=True).first
         control = locator.locator("xpath=ancestor-or-self::*[self::button or self::input or self::select or self::textarea][1]")
