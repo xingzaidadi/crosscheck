@@ -49,6 +49,7 @@ _KIND_MAP = {
     "enabled": ("equals", "ui", "L2"),
     "status_groups": ("exists", "ui", "L1"),
     "filter_controls": ("exists", "ui", "L1"),
+    "validation_message": ("contains", "ui", "L1"),
 }
 
 

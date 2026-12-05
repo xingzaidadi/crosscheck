@@ -25,7 +25,10 @@ def test_run_writes_only_valid_cases_and_reports_llm_audit(tmp_path):
         ensure_ascii=False)
     report = run(source, "https://test.example/list", out, cases_out, llm=fake)
     assert report["invalid_cases"] == []
-    assert report["llm"]["applied"] == 1
+    # 确定性编译器已经覆盖提示行,模型提案不再重复添加,审计要如实分开记账。
+    assert report["llm"]["applied"] == 0
+    assert report["llm"]["already_resolved"] == 1
+    assert report["llm"]["rejected"] == 0
     assert (cases_out / "TC9.yaml").is_file()
     assert json.loads((out / "compile-report.json").read_text(encoding="utf-8"))["cases_total"] == 1
 
@@ -36,4 +39,6 @@ def test_run_records_preexisting_proposals(tmp_path):
                  proposals={"TC9": [{"line": "页面提示“保存成功”", "kind": "telepathy", "value": "x"}]})
     # 非法提案被拒收,但合同仍然有效,不应产生 invalid case
     assert report["invalid_cases"] == []
-    assert report["cases"][0]["oracles"] == 0
+    assert report["cases"][0]["oracles"] == 1
+    assert report["llm"]["applied"] == 0
+    assert report["llm"]["already_resolved"] == 1

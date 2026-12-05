@@ -20,6 +20,10 @@ from core.case_compile import compile_case  # noqa: E402
 from core.case_contract import load_schema, validate_contract  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.case_v2 import STRICT_OPERATORS  # noqa: E402
+from core.expectation_ledger import (  # noqa: E402
+    aggregate_expectation_ledgers,
+    build_expectation_ledger,
+)
 from core.llm_compile import (  # noqa: E402
     apply_proposals, compile_case_with_llm, openai_compatible_llm)
 
@@ -31,16 +35,21 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
     cases_out.mkdir(parents=True, exist_ok=True)
     issue_counts: collections.Counter = collections.Counter()
     rows = []
+    ledgers: list[dict] = []
     invalid: list[dict] = []
-    llm_applied = llm_rejected = 0
+    llm_applied = llm_rejected = llm_already = 0
     for raw in raws:
         case, issues, audit = compile_case_with_llm(raw, url, llm)
         llm_applied += audit["applied"]
         llm_rejected += len(audit["rejected"])
+        llm_already += len(audit.get("already_resolved") or [])
         if proposals and raw.case_id in proposals:
             applied = apply_proposals(case, case["issues"], proposals[raw.case_id])
             case = applied["case"]
             issues = case["issues"]
+            llm_applied += len(applied["applied"])
+            llm_rejected += len(applied["rejected"])
+            llm_already += len(applied["already_resolved"])
         errors = validate_contract(case)
         if errors:
             invalid.append({"case_id": raw.case_id, "errors": errors})
@@ -51,6 +60,8 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
             issue_counts[issue["code"]] += 1
         strict = [o for o in case["oracles"]
                   if o["proof"] == "ui" and o["operator"] in STRICT_OPERATORS]
+        ledger = build_expectation_ledger(case)
+        ledgers.append(ledger)
         rows.append({
             "case_id": raw.case_id,
             "title": raw.name,
@@ -62,6 +73,12 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
             "issues": [issue["code"] for issue in issues],
             "unresolved": [issue["line"] for issue in issues
                            if issue["code"] in {"NOT_OBSERVABLE", "NEEDS_VALUE"}],
+            "expectation_total": ledger["total"],
+            "expectation_covered": ledger["covered"],
+            "expectation_judgeable": ledger["judgeable"],
+            "expectation_unresolved": ledger["unresolved"],
+            "expectation_coverage": ledger["coverage"],
+            "capability_classes": [item["class"] for item in ledger["capability_demand"]],
         })
     report = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -74,9 +91,11 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
         "oracles_total": sum(row["oracles"] for row in rows),
         "strict_oracles_total": sum(row["strict_oracles"] for row in rows),
         "llm": {"enabled": llm is not None or bool(proposals),
-                "applied": llm_applied, "rejected": llm_rejected},
+                "applied": llm_applied, "rejected": llm_rejected,
+                "already_resolved": llm_already},
         "invalid_cases": invalid,
         "issue_counts": dict(issue_counts.most_common()),
+        "expectations": aggregate_expectation_ledgers(ledgers),
         "cases": rows,
     }
     (out / "compile-report.json").write_text(
@@ -129,7 +148,8 @@ def main() -> int:
     print(json.dumps({key: report[key] for key in
                       ("cases_total", "cases_with_oracles", "cases_with_strict_oracles",
                        "write_cases", "oracles_total", "strict_oracles_total",
-                       "invalid_cases", "issue_counts")}, ensure_ascii=False, indent=2))
+                       "invalid_cases", "issue_counts", "llm", "expectations")},
+                     ensure_ascii=False, indent=2))
     return 0
 
 

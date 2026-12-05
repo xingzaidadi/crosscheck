@@ -42,6 +42,11 @@ VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "恢复为
                     "show", "visible", "display")
 ABSENCE_WORDS = ("不显示", "不可见", "不存在", "隐藏", "not visible", "hidden", "absent")
 QUOTED = re.compile(r"[“‘\"《【]([^”’\"》】]{1,80})[”’\"》】]")
+# 提示语里出现的按钮/页签名不是"提示文案"本身,提取消息时剔掉。
+_MESSAGE_LABEL_WORDS = {
+    "重试", "查询", "搜索", "确定", "取消", "返回", "编辑", "删除", "提交", "保存",
+    "导出", "导入", "新增", "查看", "关闭", "刷新", "详情", "确认",
+}
 URL_PATH = re.compile(r"(?:https?://[^\s，。；]+|/[^\s，。；]+)")
 # 步骤里的路由必须是 ASCII 起头的路径段;「成本/基线测算」这类中文文案中的斜杠不算路由。
 # 查询串仍允许中文(如 estimationName=测试),所以首字符之后放开截止符。
@@ -370,6 +375,15 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
             intent.oracles.append(UiOracle("status_groups", "status", True, line,
                                            fields=list(_SEMANTICS.get("status_groups") or [])))
             continue
+        if any(word in line for word in ("提示", "报错", "错误信息", "错误提示", "警告")):
+            messages = [text.strip() for text in
+                        re.findall(r"[“‘\"《【]([^”’\"》】]{2,60})[”’\"》】]", line)]
+            messages = [text for text in messages if text and text not in _MESSAGE_LABEL_WORDS]
+            if messages:
+                intent.oracles.extend(
+                    UiOracle("validation_message", text, True, line)
+                    for text in dict.fromkeys(messages[:3]))
+                continue
         if labels and any(word in cue for word in VISIBILITY_WORDS):
             intent.oracles.extend(UiOracle("visibility", label, True, line) for label in labels)
             continue

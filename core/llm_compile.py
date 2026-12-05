@@ -109,17 +109,28 @@ def _proposal_oracle(proposal: dict) -> dict | None:
 
 
 def apply_proposals(case: dict, issues: list[dict], proposals: list[dict]) -> dict:
-    """校验并应用提案;返回新合同 + applied/rejected 审计,不改入参。"""
+    """校验并应用提案;返回新合同 + applied/rejected/already_resolved 审计,不改入参。
+
+    ``already_resolved`` 是确定性编译器已经覆盖的行:提案没有用上,但也不算
+    非法提案——它说明确定性能力已经补上了这一块,不应混进 rejected。
+    """
     result_case = copy.deepcopy(case)
     eligible = {str(issue.get("line") or "") for issue in result_case.get("issues") or []
                 if issue.get("code") == "NOT_OBSERVABLE" and issue.get("line")}
+    covered = {str(oracle.get("source") or "")
+               for oracle in result_case.get("oracles") or []}
     applied: list[dict] = []
     rejected: list[dict] = []
+    already_resolved: list[dict] = []
     consumed: set[str] = set()
     for proposal in proposals or []:
         line = str(proposal.get("line") or "") if isinstance(proposal, dict) else ""
         if not line or line not in eligible:
-            rejected.append({"proposal": proposal, "reason": "line 不在未解析预期中"})
+            if line and line in covered:
+                already_resolved.append({"proposal": proposal,
+                                         "reason": "确定性规则已覆盖该行,提案未使用"})
+            else:
+                rejected.append({"proposal": proposal, "reason": "line 不在未解析预期中"})
             continue
         if line in consumed:
             rejected.append({"proposal": proposal, "reason": "同一行重复提案"})
@@ -140,17 +151,20 @@ def apply_proposals(case: dict, issues: list[dict], proposals: list[dict]) -> di
         messages = {issue["message"] for issue in result_case["issues"]}
         result_case["open_questions"] = [question for question in result_case.get("open_questions") or []
                                          if question in messages]
-    return {"case": result_case, "applied": applied, "rejected": rejected}
+    return {"case": result_case, "applied": applied, "rejected": rejected,
+            "already_resolved": already_resolved}
 
 
 def compile_case_with_llm(raw, base_url: str, llm=None) -> tuple[dict, list[dict], dict]:
     """确定性编译 + 可选 LLM 提案。llm(messages) -> 模型输出文本。"""
     case, issues = compile_case(raw, base_url)
     if llm is None:
-        return case, issues, {"applied": 0, "rejected": [], "enabled": False}
+        return case, issues, {"applied": 0, "rejected": [], "already_resolved": [],
+                              "enabled": False}
     proposals = parse_proposals(llm(build_prompt(case)))
     result = apply_proposals(case, issues, proposals)
     audit = {"applied": len(result["applied"]), "rejected": result["rejected"],
+             "already_resolved": result["already_resolved"],
              "enabled": True, "proposals": len(proposals)}
     return result["case"], result["case"]["issues"], audit
 

@@ -17,6 +17,10 @@ from typing import Any
 
 from core.agent_test_intake import AgentTestPlan
 from core.case_v2 import STRICT_OPERATORS
+from core.expectation_ledger import (
+    aggregate_expectation_ledgers,
+    build_expectation_ledger,
+)
 
 # Compiled step action -> executor action. ``page`` is navigation, handled by
 # the plan URL, so it is not replayed as an action.
@@ -249,6 +253,16 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
     if trace_rel:
         evidence["trace"] = trace_rel
     source = case.get("source") or {}
+    # 预期台账:每条原文预期对账到断言。这里只做统计与展示,不改变 UI 门禁
+    # (门禁仍只认严格算子);但未覆盖项必须在报告里出现,不能再被静默清零。
+    ledger = build_expectation_ledger(case)
+    unresolved = [row["line"] for row in ledger["rows"]
+                  if row["status"] in {"manual", "unmatched"}]
+    capability_demand = [
+        {"line": row["line"], "status": row["status"], "class": row.get("class"),
+         "label": row.get("label"), "suggestion": row.get("suggestion")}
+        for row in ledger["rows"] if row.get("class")
+    ]
     return {
         "case_id": str(case.get("case_id") or ""),
         "title": str(case.get("title") or ""),
@@ -271,8 +285,14 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
         "acceptance": {
             "verdict": acceptance_verdict,
             "results": annotated,
-            "unresolved": [],
+            "unresolved": unresolved,
+            # 门禁覆盖率:至少一条严格断言(旧口径,保留给既有报表)。
             "coverage": 1.0 if any(a.get("gating", True) for a in assertions) else 0.0,
+            # 预期覆盖率:原文预期里有多少条至少有一条断言在管。
+            "expectation_coverage": ledger["coverage"],
+            "strict_coverage": ledger["strict_coverage"],
+            "expectations": ledger,
+            "capability_demand": capability_demand,
         },
         "evidence": evidence,
         "layers": dict(result.get("layers") or {}),
@@ -283,7 +303,10 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "") -> dict:
 
 def compiled_coverage(cases: list[dict], results: list[dict]) -> dict:
     rows = []
+    ledgers = []
     for case, result in zip(cases, results):
+        ledger = build_expectation_ledger(case)
+        ledgers.append(ledger)
         rows.append({
             "case_id": str(case.get("case_id") or ""),
             "title": str(case.get("title") or ""),
@@ -292,6 +315,11 @@ def compiled_coverage(cases: list[dict], results: list[dict]) -> dict:
             "oracles": len(case.get("oracles") or []),
             "strict_oracles": len(strict_oracles(case)),
             "weak_oracles": len(weak_oracles(case)),
+            "expectation_total": ledger["total"],
+            "expectation_covered": ledger["covered"],
+            "expectation_judgeable": ledger["judgeable"],
+            "expectation_unresolved": ledger["unresolved"],
+            "expectation_coverage": ledger["coverage"],
             "issues": [item.get("code") for item in case.get("issues") or []],
             "status": str(result.get("status") or ""),
         })
@@ -305,5 +333,7 @@ def compiled_coverage(cases: list[dict], results: list[dict]) -> dict:
         "weak_oracles": weak_total,
         "strict_ratio": round(strict_total / (strict_total + weak_total), 3)
         if (strict_total + weak_total) else 0.0,
+        # 用例预期 → 断言覆盖,以及未覆盖项折算出的通用能力需求。
+        "expectations": aggregate_expectation_ledgers(ledgers),
         "cases": rows,
     }

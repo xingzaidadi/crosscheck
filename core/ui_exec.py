@@ -307,6 +307,37 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
             control = locator
         actual = control.is_enabled() if control.count() else None
         ok = actual is bool(oracle.get("expected", True))
+    elif oracle["kind"] == "validation_message":
+        # 校验提示是弱证据:先查消息/告警容器,再退回可见文本元素。
+        # 找不到期望文案时判 False(文案确实没出现),不是 INCONCLUSIVE;
+        # 但因为它不是严格算子,永远不能单独让用例变绿。
+        expected = str(oracle.get("value") or "").strip()
+        if not expected:
+            actual = None
+            ok = None
+        else:
+            container_hits = []
+            try:
+                containers = page.locator(
+                    "[role=alert], [role=status], [class*='message' i], "
+                    "[class*='toast' i], [class*='notification' i], "
+                    "[class*='error' i], .hi-v5-message, .hi-v5-notification")
+                for text in containers.all_inner_texts()[:20]:
+                    if expected in text:
+                        container_hits.append(text.strip()[:200])
+            except Exception:  # noqa: BLE001  容器探测失败不影响下面的可见文本兜底
+                container_hits = []
+            visible_matches = 0
+            try:
+                locator = page.get_by_text(expected, exact=False)
+                for index in range(min(locator.count(), 5)):
+                    if locator.nth(index).is_visible():
+                        visible_matches += 1
+            except Exception:  # noqa: BLE001
+                visible_matches = 0
+            actual = {"container_hits": container_hits[:3],
+                      "visible_matches": visible_matches}
+            ok = bool(container_hits or visible_matches)
     elif oracle["kind"] == "text_matches":
         actual = page.locator("body").inner_text()
         ok = bool(re.search(str(oracle.get("value") or ""), actual))

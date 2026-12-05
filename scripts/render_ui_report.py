@@ -60,6 +60,32 @@ def _cross_layer_rows(item: dict) -> list[dict]:
     return rows
 
 
+_STATUS_LABEL = {"strict": "严格断言", "cross_layer": "跨层 typed", "weak": "仅弱断言",
+                 "observed": "仅观测", "manual": "人工观察", "unmatched": "无断言"}
+
+
+def _expectation_layer(acceptance: dict) -> list[dict]:
+    """预期台账:每条业务预期是否被断言覆盖,未覆盖项属于哪类通用能力。"""
+    ledger = acceptance.get("expectations") or {}
+    total = int(ledger.get("total") or 0)
+    if not total:
+        return []
+    demand = acceptance.get("capability_demand") or []
+    return [{
+        "name": "预期台账（能力需求）",
+        "ok": None,
+        "expected": "每条业务预期都有可判定断言",
+        "actual": (f"原文预期 {total} 条 · 有断言 {ledger.get('covered', 0)} 条 · "
+                   f"可判定 {ledger.get('judgeable', 0)} 条 · "
+                   f"未覆盖 {ledger.get('unresolved', 0)} 条"),
+        "cols": ["业务预期", "当前状态", "通用能力缺口", "建议框架能力"],
+        "rows": [[str(row.get("line") or "")[:160],
+                  _STATUS_LABEL.get(str(row.get("status") or ""), str(row.get("status") or "")),
+                  str(row.get("label") or ""),
+                  str(row.get("suggestion") or "")] for row in demand],
+    }]
+
+
 def render_summary(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -73,6 +99,12 @@ def render_summary(run_dir: str | Path) -> Path:
         acceptance_verdict = acceptance.get("verdict")
         technical_ok, technical_status = _layer_outcome(tech)
         acceptance_ok, acceptance_status = _layer_outcome(acceptance_verdict)
+        expectation_layer = _expectation_layer(acceptance)
+        coverage_text = f"{acceptance_verdict or 'NOT_RUN'} / coverage={acceptance.get('coverage', 0)}"
+        if acceptance.get("expectations"):
+            coverage_text += (f" / 预期覆盖 {acceptance['expectations'].get('covered', 0)}"
+                              f"/{acceptance['expectations'].get('total', 0)}"
+                              f"（可判定 {acceptance['expectations'].get('judgeable', 0)}）")
         action_rows = execution.get("actions_replayed") or []
         assertions = acceptance.get("results") or []
         unresolved = acceptance.get("unresolved") or []
@@ -122,11 +154,12 @@ def render_summary(run_dir: str | Path) -> Path:
                      "expected": "页面打开且动作回放成功", "actual": tech or "NOT_RUN"},
                     {"name": "UI 业务验收", "ok": acceptance_ok, "status": acceptance_status,
                      "expected": "必需 UI 断言覆盖率 100% 且全部通过",
-                     "actual": f"{acceptance_verdict or 'NOT_RUN'} / coverage={acceptance.get('coverage', 0)}",
+                     "actual": coverage_text,
                      "cols": ["断言", "预期", "实际", "结果"],
                      "rows": [[row.get("id"), row.get("expected"), row.get("actual"),
                                "PASS" if row.get("ok") is True else "FAIL" if row.get("ok") is False
                                else "NOT_EXECUTED"] for row in assertion_rows]},
+                    *expectation_layer,
                     *_cross_layer_rows(item),
                 ],
                 "evidence": evidence,

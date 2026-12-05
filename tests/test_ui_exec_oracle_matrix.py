@@ -199,6 +199,19 @@ def test_text_kinds_and_count():
         assert _passes(page, {"kind": "count", "value": 3}) is False
 
 
+def test_validation_message_uses_message_containers_and_visible_text():
+    with _page("<div class='hi-v5-message'>请先选择数据</div>") as page:
+        assert _passes(page, {"kind": "validation_message", "value": "请先选择数据"}) is True
+    # 没有标准消息容器时,可见文本元素仍可作为弱证据。
+    with _page("<p>请先选择数据</p>") as page:
+        assert _passes(page, {"kind": "validation_message", "value": "请先选择数据"}) is True
+    with _page("<p>其他内容</p>") as page:
+        assert _passes(page, {"kind": "validation_message", "value": "请先选择数据"}) is False
+    # 没有期望文案就没有可判定对象。
+    with _page("<p>x</p>") as page:
+        assert _passes(page, {"kind": "validation_message", "value": ""}) is None
+
+
 def test_filter_controls_anchor_on_query_region():
     with _page("<form><label>名称</label><input><button>查询</button></form>") as page:
         assert _passes(page, {"kind": "filter_controls", "fields": ["名称"]}) is True
