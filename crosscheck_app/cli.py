@@ -295,11 +295,18 @@ def build_parser() -> argparse.ArgumentParser:
     quality_gate.add_argument("--max-inconclusive", type=float, default=0.10)
     quality_gate.add_argument("--max-degraded-assets", type=int, default=0)
     quality_gate.add_argument("--max-unhealthy-assets", type=int, default=0)
+    quality_gate.add_argument("--max-open-handoffs", type=int, default=0,
+                              help="允许保留的未处理 BLOCKED_NEEDS_HUMAN 交接单数(默认 0)")
     quality_gate.add_argument("--min-capability-coverage", type=float, default=1.0)
     quality_gate.add_argument("--allow-missing-capability-pack", action="store_true")
     quality_gate.add_argument("--allow-no-run", action="store_true")
     quality_gate.add_argument("--mode", choices=("off", "observe", "enforce"), default="enforce",
                               help="off=不判 / observe=只记录本会拦的不阻断 / enforce=拦（默认）")
+    handoff_resolve = sub.add_parser("handoff-resolve", help="手工解除一条 BLOCKED_NEEDS_HUMAN 交接单")
+    handoff_resolve.add_argument("--run-dir", required=True)
+    handoff_resolve.add_argument("--hash", required=True)
+    handoff_resolve.add_argument("--resolved-by", required=True)
+    handoff_resolve.add_argument("--reason", default="")
     review_gate = sub.add_parser("review-gate", help="按基线分支 REVIEW.md 对当前改动做 diff 触发审查清单")
     review_gate.add_argument("--base-ref", default="main")
     review_gate.add_argument("--repo", default=".")
@@ -584,9 +591,12 @@ def dispatch(args: argparse.Namespace) -> int:
                                                                "asset_report", "output", "markdown", "min_score",
                                                                "min_maturity", "min_preparation", "min_oracle",
                                                                "max_inconclusive", "max_degraded_assets",
-                                                               "max_unhealthy_assets", "min_capability_coverage",
+                                                               "max_unhealthy_assets", "max_open_handoffs",
+                                                               "min_capability_coverage",
                                                                "allow_missing_capability_pack", "allow_no_run",
                                                                "mode"]))
+    if args.command == "handoff-resolve":
+        return _run("scripts/handoff_resolve.py", _forward(args, ["run_dir", "hash", "resolved_by", "reason"]))
     if args.command == "review-gate":
         return _run("scripts/review_gate.py", _forward(args, ["base_ref", "repo", "output"]))
     if args.command == "rule-mine":

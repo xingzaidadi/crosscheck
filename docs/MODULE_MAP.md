@@ -38,7 +38,7 @@
 | `core/case_orchestration.py` | Use-case-first planning and coverage accounting for UI Agent runs. | 函数 3 · 类 1 |
 | `core/case_source.py` | 用例接入层:把各种格式的用例文件读成 RawCase(散文原样,不做语义解析)。 | 函数 1 · 类 1 |
 | `core/case_v2.py` | Case v2 contract, migration and deterministic validation. | 函数 6 |
-| `core/circuit_breaker.py` | Global circuit breaker: deterministic stop condition for AI self-heal loops. | 函数 5 · 类 3 |
+| `core/circuit_breaker.py` | Global circuit breaker: deterministic stop condition for AI self-heal loops. | 函数 8 · 类 3 |
 | `core/cleaner.py` | 清理 + 登记册:数据隔离三件套之一,外加"清理失败兜底"。 | 类 1 |
 | `core/config.py` | 读取 <workspace>/config/db.yaml、credentials.yaml。真实值不入库(见 .gitignore)。 | 函数 5 |
 | `core/connectors.py` | 适配器(操作·感知层)工厂收口:把 adapter 的构造从各处写死的 `ApiAdapter(...)` | 函数 1 |
@@ -127,7 +127,7 @@
 | `core/prober.py` | 摸底探针(摸底建模器的抓取组件)。 | 函数 1 · 类 2 |
 | `core/product_readiness.py` | Unified business complexity and automation readiness assessment. | 函数 3 |
 | `core/profile.py` | Site Profile:把"某个站点"的身份(登录方式 / 基础 URL / 库绑定 / 知识库目录 / 抓取默认值) | 函数 2 · 类 2 |
-| `core/quality_gate.py` | Unified CI quality gate for business-suite readiness and asset health. | 函数 3 |
+| `core/quality_gate.py` | Unified CI quality gate for business-suite readiness and asset health. | 函数 4 |
 | `core/query_mapper.py` | 核心:把检索接口的请求参数,按 query_mapping 知识,确定性地翻译成 SQL WHERE 条件。 | 函数 1 · 类 2 |
 | `core/reachability.py` | 通用接口可达性探测(框架级,零业务)。 | 函数 5 |
 | `core/readiness.py` | 就绪门禁(通用、零业务):机器判定每条用例"能不能自动执行、卡在哪", | 函数 18 · 类 2 |

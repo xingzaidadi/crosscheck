@@ -69,6 +69,8 @@ python -m pytest tests/test_tech_debt_budget.py -q
 
 **验收**:`python -m pytest tests/test_tech_debt_budget.py tests/test_observability.py -q`(实际值 0 ≤ 预算 0)。
 
+**熔断交接单门禁(后续补齐)**:`core/quality_gate.py` 扫描 `reports/runs/**/blocked_needs_human.jsonl`,未解除的交接单计入 `open_handoffs` 阻塞项(默认上限 0);人工解除用 `crosscheck handoff-resolve --run-dir <run> --hash sha256:... --resolved-by <name>`,写入 append-only 的 `handoff_resolutions.jsonl`,解除后才放行。回归:`tests/test_handoff_resolution_gate.py`。
+
 **遗留**:无。
 
 ## 4. P2 — 测试入口统一与覆盖

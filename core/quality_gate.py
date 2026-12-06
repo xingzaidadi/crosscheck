@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .asset_health import aggregate_asset_health
+from .circuit_breaker import open_handoffs as _open_handoffs
 from .soak_report import aggregate_soak, build_soak_summary
 from .domain_capability_readiness import assess_domain_capabilities
 from .product_readiness import assess_product_readiness
@@ -15,6 +16,19 @@ from .suite_dsl import load_suite
 
 
 MATURITY_ORDER = ("M0", "M1", "M2", "M3", "M4")
+
+
+def collect_open_handoffs(runs_dir: str | Path) -> list[dict[str, Any]]:
+    """Gather unresolved BLOCKED_NEEDS_HUMAN handoffs from every run dir under runs_dir."""
+    root = Path(runs_dir)
+    if not root.exists():
+        return []
+    collected: list[dict[str, Any]] = []
+    for path in sorted(root.rglob("blocked_needs_human.jsonl")):
+        for packet in _open_handoffs(path.parent):
+            collected.append({**packet, "run_dir": str(path.parent)})
+    return collected
+
 
 
 def _at_least(actual: str, required: str) -> bool:
@@ -46,6 +60,8 @@ def evaluate_quality_gate(
     max_degraded_assets: int = 0,
     max_unhealthy_assets: int = 0,
     require_run_evidence: bool = True,
+    open_handoffs: list[dict[str, Any]] | None = None,
+    max_open_handoffs: int = 0,
     mode: str = "enforce",
     verified_via: list[str] | None = None,
     reviewed_by: str = "",
@@ -53,6 +69,7 @@ def evaluate_quality_gate(
     """Evaluate a strict, explainable gate without changing any assets."""
     if mode not in ("off", "observe", "enforce"):
         raise ValueError("mode must be off, observe or enforce")
+    pending_handoffs = list(open_handoffs or [])
     maturity = product_report.get("maturity") or {}
     dimensions = maturity.get("dimensions") or {}
     blockers: list[dict[str, Any]] = []
@@ -60,13 +77,16 @@ def evaluate_quality_gate(
     maturity_level = str(maturity.get("level") or "M0")
     if mode == "off":
         # Skip judgment entirely; nothing is computed or blocked.
-        return _finalize_gate(
+        gate = _finalize_gate(
             maturity_level, score, dimensions, {}, {}, blockers, mode,
             skipped=True, verified_via=verified_via, reviewed_by=reviewed_by,
             policy=_policy_dict(min_score, min_maturity, min_preparation, min_oracle,
                                 max_inconclusive, max_degraded_assets, max_unhealthy_assets,
-                                require_run_evidence, min_capability_coverage, require_capability_pack),
+                                require_run_evidence, min_capability_coverage, require_capability_pack,
+                                max_open_handoffs),
         )
+        gate["open_handoffs"] = pending_handoffs
+        return gate
     if score < min_score:
         blockers.append({"type": "maturity_score", "actual": score, "required": min_score,
                          "action": "提升 READY、审批、绑定、前置状态、Oracle 和稳定性覆盖"})
@@ -112,7 +132,12 @@ def evaluate_quality_gate(
                              "required": min_capability_coverage,
                              "action": "补齐前置动作对应的创建/状态推进/查询/清理能力"})
 
-    return _finalize_gate(
+    if len(pending_handoffs) > max_open_handoffs:
+        blockers.append({"type": "open_handoffs", "actual": len(pending_handoffs),
+                         "required": max_open_handoffs,
+                         "action": "处理 BLOCKED_NEEDS_HUMAN 后执行 crosscheck handoff-resolve，或修复后重跑"})
+
+    gate = _finalize_gate(
         maturity_level, score,
         {"preparation": preparation, "oracle": oracle, "inconclusive_rate": inconclusive,
          "has_run_evidence": bool(dimensions.get("has_run_evidence"))},
@@ -122,19 +147,24 @@ def evaluate_quality_gate(
         blockers, mode, skipped=False, verified_via=verified_via, reviewed_by=reviewed_by,
         policy=_policy_dict(min_score, min_maturity, min_preparation, min_oracle,
                             max_inconclusive, max_degraded_assets, max_unhealthy_assets,
-                            require_run_evidence, min_capability_coverage, require_capability_pack),
+                            require_run_evidence, min_capability_coverage, require_capability_pack,
+                            max_open_handoffs),
     )
+    gate["open_handoffs"] = pending_handoffs
+    return gate
 
 
 def _policy_dict(min_score, min_maturity, min_preparation, min_oracle, max_inconclusive,
                  max_degraded_assets, max_unhealthy_assets, require_run_evidence,
-                 min_capability_coverage, require_capability_pack) -> dict[str, Any]:
+                 min_capability_coverage, require_capability_pack,
+                 max_open_handoffs=0) -> dict[str, Any]:
     return {
         "min_score": min_score, "min_maturity": min_maturity,
         "min_preparation": min_preparation, "min_oracle": min_oracle,
         "max_inconclusive": max_inconclusive, "max_degraded_assets": max_degraded_assets,
         "max_unhealthy_assets": max_unhealthy_assets, "require_run_evidence": require_run_evidence,
         "min_capability_coverage": min_capability_coverage, "require_capability_pack": require_capability_pack,
+        "max_open_handoffs": max_open_handoffs,
     }
 
 
@@ -203,7 +233,9 @@ def build_quality_gate(
     registry = Path(workspace) / "config" / "capabilities.yaml"
     domain = assess_domain_capabilities(cases, registry_path=registry,
                                         environment=str(suite.get("environment") or "test"))
-    gate = evaluate_quality_gate(product, assets, domain_report=domain, **policy)
+    gate = evaluate_quality_gate(product, assets, domain_report=domain,
+                                 open_handoffs=collect_open_handoffs(suite_path / "reports" / "runs"),
+                                 **policy)
     gate["suite_id"] = suite.get("suite_id", "")
     gate["product_readiness"] = product
     gate["asset_health_report"] = assets
