@@ -9,17 +9,21 @@
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import json
 import time
 from pathlib import Path
 
 from core import run_report
+from core.observability import observe_swallowed
 from core.interfaces import CaseResult, Verdict
 from core.prober import Prober
 from core.reconciler import Reconciler
 from core.ui_verifier import verify_display
 from core.workspace import artifacts_dir, kb_dir
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 
 def _describe_actions(actions) -> list[str]:
@@ -178,8 +182,8 @@ def run_ui_spec(spec, db: DbClient | None = None, run_dir: Path | None = None,
             (rundir / "api_request.json").write_text(
                 json.dumps({"url": picked.url, "method": picked.method,
                             "body": picked.request_body}, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_check.run_ui_spec", exc)
 
     details = [f"[{ly['name']}] {'一致' if ly.get('ok') else '不一致'}" for ly in layers]
     details += (ui_res.diffs if ui.get("extract") else []) + rec_diffs

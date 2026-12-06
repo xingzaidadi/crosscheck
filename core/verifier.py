@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from core.sqlsafe import ident
 from core.interfaces import ActionResult, TestCase, Verdict
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 _MARKER_PH = "{{AUTOTEST_标记值}}"
 
@@ -107,7 +109,7 @@ class Verifier:
             for k, v in (vars or {}).items():
                 where = where.replace("{{" + k + "}}", str(v))
             try:
-                rows = self.db.query(f"SELECT * FROM {a.table} WHERE {where}")
+                rows = self.db.query(f"SELECT * FROM {ident(a.table, label='table')} WHERE {where}")
             except Exception as e:  # noqa: BLE001
                 ok = False
                 details.append(f"[{a.table}] 查询失败: {e}")

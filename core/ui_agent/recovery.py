@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+from core.observability import observe_swallowed
+from core.wait_policy import WAIT, pause
 from typing import Callable
 
 
@@ -23,7 +25,8 @@ def locator_candidates(page, label: str):
                 (f"frame_{index}_link", frame.get_by_role("link", name=escaped)),
                 (f"frame_{index}_text", frame.get_by_text(label, exact=False)),
             ])
-        except Exception:
+        except Exception as exc:
+            observe_swallowed("recovery.locator_candidates", exc)
             continue
     return candidates
 
@@ -52,10 +55,10 @@ def recover_and_click(page, label: str, *, attempts: int = 3,
             if "intercepts pointer" in str(exc).lower() or "not visible" in str(exc).lower():
                 try:
                     page.keyboard.press("Escape")
-                    page.wait_for_timeout(150)
+                    pause(page, WAIT.micro)
                     event["recovery"] = "dismiss_overlay_with_escape"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    observe_swallowed("recovery.recover_and_click", exc)
         events.append(event)
         if record:
             record(event)

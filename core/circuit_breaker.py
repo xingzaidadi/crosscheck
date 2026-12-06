@@ -174,3 +174,44 @@ def read_handoffs(reports_dir: str | Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def read_resolutions(reports_dir: str | Path) -> list[dict[str, Any]]:
+    """Human resolution ledger for handoffs. Append-only; keyed by content_hash."""
+    path = Path(reports_dir) / "handoff_resolutions.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def resolve_handoff(reports_dir: str | Path, content_hash: str, *, resolved_by: str,
+                    reason: str = "") -> Path:
+    """Record a named human resolution for one handoff. Idempotent per content_hash."""
+    root = Path(reports_dir)
+    hash_text = str(content_hash or "").strip()
+    if not hash_text.startswith("sha256:"):
+        raise ValueError(f"content_hash 必须是 sha256: 前缀: {hash_text!r}")
+    if not str(resolved_by or "").strip():
+        raise ValueError("resolved_by 不能为空;手工解除必须留名")
+    known = {packet.get("content_hash") for packet in read_handoffs(root)}
+    if hash_text not in known:
+        raise ValueError(f"未找到该交接单: {hash_text}")
+    if any(item.get("content_hash") == hash_text for item in read_resolutions(root)):
+        return root / "handoff_resolutions.jsonl"
+    entry = {
+        "content_hash": hash_text,
+        "resolved_by": str(resolved_by).strip(),
+        "reason": str(reason or "").strip(),
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path = root / "handoff_resolutions.jsonl"
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    return path
+
+
+def open_handoffs(reports_dir: str | Path) -> list[dict[str, Any]]:
+    """Handoffs without a human resolution. These are what gates must block on."""
+    resolved = {item.get("content_hash") for item in read_resolutions(reports_dir)}
+    return [packet for packet in read_handoffs(reports_dir)
+            if packet.get("content_hash") not in resolved]

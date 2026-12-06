@@ -8,6 +8,8 @@ method+path 目录,作为建模时"调哪个接口"的知识库——减少临�
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from pathlib import Path
 from urllib.parse import urlparse
@@ -30,22 +32,22 @@ def aggregate(captures_dir: Path, runs_dir: Path, sitemap_dir: Path) -> dict:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             _add(cat, d.get("method"), d.get("url"), "capture")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("apimap.aggregate", exc)
     for f in Path(runs_dir).glob("*/cases/*/api_request.json"):
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             _add(cat, d.get("method"), d.get("url"), "run")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("apimap.aggregate", exc)
     for f in Path(sitemap_dir).glob("*.json"):
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             for pg in d.get("pages", []):
                 for a in pg.get("apis", []):
                     _add(cat, a.get("method"), a.get("url") or a.get("path"), "sitemap")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("apimap.aggregate", exc)
     for e in cat.values():
         e["sources"] = sorted(e["sources"])
     return cat

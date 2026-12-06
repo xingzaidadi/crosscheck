@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -16,20 +17,125 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.case_evidence import ingest_sources  # noqa: E402
+from core.case_execution import (  # noqa: E402
+    build_plan_from_case,
+    compiled_coverage,
+    load_compiled_cases,
+    to_report_case,
+)
 from core.case_orchestration import build_case_plans, coverage_report  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
+from core.manual_confirmations import load_confirmations  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
+
+
+def _compiled_request(plan, args, workspace, run_id) -> SimpleNamespace:
+    return SimpleNamespace(
+        url=plan.url or args.url, instruction=plan.source_instruction,
+        workspace=str(workspace), role=plan.role or args.role,
+        session=args.session, risk_policy=args.risk_policy, allow_write=args.allow_write,
+        write_scope=args.write_scope or "", run_id=run_id,
+        max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
+        no_session_refresh=args.no_session_refresh,
+        interactive_login=getattr(args, "interactive_login", False),
+        plan=plan,
+    )
+
+
+def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
+    """Run compiled v2 cases straight from their steps/oracles (no prose pass)."""
+    cases = load_compiled_cases(args.cases)
+    if args.only:
+        wanted = {item.strip() for item in args.only.split(",") if item.strip()}
+        cases = [case for case in cases
+                 if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    plan_payload = {"schema_version": 2, "cases": []}
+    plans = []
+    for case in cases:
+        plan = build_plan_from_case(
+            case, url=args.url or "", role=args.role,
+            risk_policy=args.risk_policy, allow_write=args.allow_write,
+            write_scope=args.write_scope or "")
+        plans.append(plan)
+        plan_payload["cases"].append(plan.to_dict())
+    (report_dir / "compiled_plan.json").write_text(
+        json.dumps(plan_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if getattr(args, "plan_only", False):
+        coverage = compiled_coverage(cases, [{"status": "PLANNED"}] * len(cases))
+        (report_dir / "coverage.json").write_text(
+            json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"status": "PLANNED", "report_dir": str(report_dir), "coverage": coverage,
+                "plans": plan_payload}
+    results: list[dict] = []
+    report_cases: list[dict] = []
+    confirmations = load_confirmations(getattr(args, "confirmations", None))
+    for index, (case, plan) in enumerate(zip(cases, plans), start=1):
+        case_id = str(case.get("case_id") or f"case-{index}")
+        run_id = f"{report_dir.name}-{index:03d}-{case_id.replace('/', '-')}"
+        result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
+        result["case_id"] = case_id
+        result["title"] = plan.title
+        trace_rel = ""
+        agent_dir = Path(str(result.get("report_dir") or ""))
+        if agent_dir.is_dir():
+            dest = report_dir / "cases" / case_id
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in ("trace.json", "before.png", "after.png"):
+                src = agent_dir / "evidence" / name
+                if src.is_file():
+                    shutil.copy2(src, dest / name)
+            if (dest / "trace.json").is_file():
+                trace_rel = f"cases/{case_id}/trace.json"
+        result["trace"] = trace_rel
+        results.append(result)
+        report_cases.append(to_report_case(case, result, trace_rel=trace_rel,
+                                           confirmations=confirmations))
+    coverage = compiled_coverage(cases, results)
+    verdicts = [row["verdict"] for row in report_cases]
+    statuses = {str(item.get("status") or "") for item in results}
+    output_status = "PASSED" if results and all(v == "PASS" for v in verdicts) else \
+        "FAILED" if statuses & {"FAILED", "ENV_ERROR", "BLOCKED"} else "COMPLETED"
+    summary = {
+        "schema_version": 2,
+        "run_id": report_dir.name,
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": "compiled",
+        "status": output_status,
+        "total": len(report_cases),
+        "pass": verdicts.count("PASS"),
+        "fail": verdicts.count("FAIL"),
+        "skip": len(verdicts) - verdicts.count("PASS") - verdicts.count("FAIL"),
+        "cases": report_cases,
+        "results": results,
+        "coverage": coverage,
+    }
+    (report_dir / "coverage.json").write_text(
+        json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
+    (report_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path = ""
+    try:
+        from scripts.render_ui_report import render_summary
+        report_path = str(render_summary(report_dir))
+    except Exception as exc:  # noqa: BLE001  报告渲染失败不推翻执行结果
+        summary["report_error"] = str(exc)
+        (report_dir / "summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"status": output_status, "report_dir": str(report_dir),
+            "results": results, "coverage": coverage, "report": report_path}
 
 
 def execute(args) -> dict:
     workspace = Path(args.workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
-    cases = read_cases(args.cases)
-    if args.only:
-        wanted = {item.strip() for item in args.only.split(",") if item.strip()}
-        cases = [case for case in cases if case.case_id in wanted or case.name in wanted]
     report_dir = workspace / "reports" / "case-runs" / (args.run_id or f"case_run_{time.strftime('%Y%m%d_%H%M%S')}")
     report_dir.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "compiled", False):
+        return _execute_compiled(args, workspace, report_dir)
+    if not args.url:
+        return {"status": "NEEDS_INPUT", "report_dir": str(report_dir),
+                "missing": [{"field": "url", "message": "未编译用例需要 --url"}]}
+    cases = read_cases(args.cases)
     sources = [item for item in (args.source or []) if item]
     source_manifest = ingest_sources(sources, report_dir / "source_manifest.json")
     plans = build_case_plans(cases, args.url, source_manifest)
@@ -69,9 +175,11 @@ def execute(args) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="用例驱动的自主 UI 测试")
-    parser.add_argument("--cases", required=True, help="xlsx/csv/json 用例文件")
-    parser.add_argument("--url", required=True)
+    parser.add_argument("--cases", required=True, help="xlsx/csv/json 用例文件，或 --compiled 时的 v2 目录/文件")
+    parser.add_argument("--url", default="", help="被测系统地址；--compiled 时可省略，用用例 page 步骤")
     parser.add_argument("--workspace", default="workspace")
+    parser.add_argument("--compiled", action="store_true",
+                        help="按编译后的 v2 steps/oracles 直接执行，不再用散文正则二次解析")
     parser.add_argument("--source", action="append", help="代码、技术方案、数据库 schema 或目录，可重复")
     parser.add_argument("--only")
     parser.add_argument("--role", default="default")
@@ -86,6 +194,8 @@ def main() -> int:
     parser.add_argument("--no-persist", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--confirmations",
+                        help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
     args = parser.parse_args()
     result = execute(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))

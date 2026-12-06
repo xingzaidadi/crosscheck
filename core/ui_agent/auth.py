@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from core.wait_policy import WAIT, pause
 
 
 LOGIN_TERMS = ("登录", "登陆", "sign in", "log in", "验证码", "verification code", "password")
@@ -24,5 +25,5 @@ def wait_for_human_login(page, *, timeout_seconds: int = 240) -> bool:
     while time.time() < deadline:
         if not looks_like_login(page):
             return True
-        page.wait_for_timeout(2000)
+        pause(page, WAIT.page_boot)
     return False

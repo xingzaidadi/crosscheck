@@ -10,7 +10,7 @@ description: 接入一个新站点/新业务时,先扫一遍能查到的,再按�
 ## 铁律(别违背初衷)
 1. **扫描优先,主动追问**。先 `run_onboard.py scan` 把能查的查出来(登录方式候选、页面目录、库表、源码契约),只对**查不到的缺口**问用户。绝不一上来甩一张空表让用户填。
 2. **用户做选择题,不做填空题**。每个缺口把扫到的候选亮出来让他确认/选择(如"扫到账密框→登录方式像是账密,对吗?"),别用框架黑话。
-3. **框架零业务,配置全落 workspace**。生成的 profile/credentials/db/路由只写进 `workspace/`(已 gitignore)。凭据明文只进 `workspace/config/credentials.yaml`。
+3. **框架零业务,配置全落 workspace**。生成的 profile/db/路由只写进 `workspace/`(已 gitignore)。**口令零落盘**:只经环境变量 `VTA_CRED_<SITE>__<KEY>`(如 `VTA_CRED_EBUY_DEMAND__PASSWORD`)注入,不写进任何文件,也不在对话里索要。
 4. **缺一项不拦全局**。某缺口用户暂时给不了(如外部系统口径),记下"待补"继续,别卡死;只在真要用到时再提醒。
 
 ## 流程
@@ -28,8 +28,8 @@ python run_onboard.py scan --url "<站点URL>" [--code-path <后端代码库>] [
 | 槽位 | 怎么问(带上 scan_hint) | 落到哪 |
 |---|---|---|
 | **登录方式** | "扫到登录页有{候选},登录是走账号口令、还是人工登一次(SSO/双因子)、还是第三方跳转?" | profile `login.mode` |
-| **登录凭据** | (方式=账密时)"给我能登测试环境的账号和口令" | `credentials.yaml`(明文仅此) |
-| **角色账号** | "这些单子要分别用哪些角色操作?各角色用哪个账号?比如处理人/审批人分别是谁(可给候选人名)" | `accounts/<site>.yaml` + credentials 的 act_as |
+| **登录凭据** | (方式=账密时)"请在运行环境里设置 `VTA_CRED_<SITE>__USERNAME` / `__PASSWORD`,不要把口令发给我" | 环境变量(零落盘) |
+| **角色账号** | "这些单子要分别用哪些角色操作?各角色用哪个账号?比如处理人/审批人分别是谁(可给候选人名)" | `accounts/<site>.yaml` + act_as 登录名 |
 | **库连接** | "对账和造数清理要连库:给我只读库(核对用)和可写库(造数/清理用)的连接" | `db.yaml` databases |
 | **源码契约** | "有后端代码库吗?给路径我能按真实字段/必填精确建模,不靠猜(强烈建议给)" | `--code-path` → contracts |
 | **页面目录** | (扫到页面时确认)"要覆盖这些页面吗?"(列扫到的) | sitemap |
@@ -42,13 +42,13 @@ python run_onboard.py scan --url "<站点URL>" [--code-path <后端代码库>] [
 ### 3. 生成配置
 按用户答复生成 workspace 文件(复用现成脚手架,别手搓):
 - profile + accounts:`python run_bootstrap.py --url <URL> --roles <角色...>`(逐角色登一次,写 `profiles/<site>.yaml` + `accounts/<site>.yaml`)。
-- db.yaml / credentials.yaml:照 `templates/*.example.yaml` 填用户给的连接与账号。
+- db.yaml:照 `templates/*.example.yaml` 填用户给的连接;口令一律走环境变量 `VTA_CRED_DB_<库名>__PASSWORD`(逐键覆盖 db.yaml),不写入文件。
 - 契约/schema/sitemap:已在扫描阶段由 `srcmap`/`dbmap`/`sitemap` 产到 `knowledge_base/`,无需手写。
 
 ### 4. 验证接入,再交棒
 - 自检:`python run_preflight.py`(库/接口/站点连通性 + readiness)。连通性过了再往下。
 - 复扫确认缺口清零:重跑 `run_onboard.py scan`,`gaps` 应只剩用户明确"待补"的。
-- 交棒:"环境接好了,现在可以跑用例了"——转 `crosscheck`(建模执行)或 `crosscheck-autopilot`(自主推一批)。
+- 交棒:"环境接好了,现在可以跑用例了"——转 `crosscheck`(建模执行)或 `crosscheck-autopilot`(自主推一批);onboard 后还有缺口要闭合的,转 `crosscheck-gap-closure`。
 
 ## 产出给用户
 一句话:接入了哪个站点、登录方式是什么、连了哪些库、覆盖多少页面/契约、还有哪几项"待补"。给出 `gap_report` 路径。不复述全过程。

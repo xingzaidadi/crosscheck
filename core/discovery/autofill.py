@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.discovery.fields import DEFAULT_UI
+from core.wait_policy import WAIT, pause
 
 
 def fill_field(page: Any, field: dict, value: Any, ui: dict | None = None) -> bool:
@@ -33,7 +34,7 @@ def fill_field(page: Any, field: dict, value: Any, ui: dict | None = None) -> bo
                 return True
             # 自定义下拉:点开 → 选项
             item.click(timeout=3000)
-            page.wait_for_timeout(400)
+            pause(page, WAIT.dropdown)
             page.get_by_text(str(value), exact=True).first.click(timeout=3000)
             return True
         if ctrl in ("checkbox", "radio"):

@@ -1,6 +1,8 @@
 """Aggregate UI, API, database, role, state, and rule knowledge into one map."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,8 @@ def _json_files(directory: Path) -> dict[str, Any]:
     for path in sorted(directory.glob("*.json")):
         try:
             values[path.stem] = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
+        except ValueError as exc:
+            observe_swallowed("system_map._json_files", exc)
             continue
     return values
 

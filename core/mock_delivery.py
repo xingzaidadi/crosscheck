@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .business_capabilities import CapabilityPack
+from .sqlsafe import ident
 
 
 class MockDeliveryStore:
@@ -94,17 +95,20 @@ class MockDeliveryStore:
     def cancel_all(self, marker: str) -> dict[str, int]:
         counts = {}
         for table in ("orders", "contracts", "sourcing"):
-            cursor = self.connection.execute(f"DELETE FROM {table} WHERE marker=?", (marker,))
+            cursor = self.connection.execute(
+                f"DELETE FROM {ident(table, label='table')} WHERE marker=?", (marker,))
             counts[table] = int(cursor.rowcount)
         self.connection.commit()
         return counts
 
     def residue(self, marker: str) -> int:
-        return sum(int(self.connection.execute(f"SELECT COUNT(*) FROM {table} WHERE marker=?", (marker,)).fetchone()[0])
+        return sum(int(self.connection.execute(
+            f"SELECT COUNT(*) FROM {ident(table, label='table')} WHERE marker=?", (marker,)).fetchone()[0])
                    for table in ("orders", "contracts", "sourcing"))
 
     def counts(self, marker: str) -> dict[str, int]:
-        return {table: int(self.connection.execute(f"SELECT COUNT(*) FROM {table} WHERE marker=?", (marker,)).fetchone()[0])
+        return {table: int(self.connection.execute(
+            f"SELECT COUNT(*) FROM {ident(table, label='table')} WHERE marker=?", (marker,)).fetchone()[0])
                 for table in ("sourcing", "contracts", "orders")}
 
 

@@ -10,10 +10,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from core.sqlsafe import ident
 from core.query_mapper import QueryMapper
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 
 @dataclass
@@ -70,8 +72,10 @@ class Reconciler:
             api_groups = self._extract_groups(api_response, gcfg)
             col = gcfg["sql_group_column"]
             sql = (
-                f"SELECT {col} AS gkey, COUNT(DISTINCT {pk_ref}) AS c "
-                f"FROM {from_clause} WHERE {where.sql} GROUP BY {col}"
+                f"SELECT {ident(col, label='group column')} AS gkey, "
+                f"COUNT(DISTINCT {ident(pk_ref, label='primary key')}) AS c "
+                f"FROM {from_clause} WHERE {where.sql} "
+                f"GROUP BY {ident(col, label='group column')}"
             )
             db_rows = self.db.query(sql, where.params)
             db_groups = {str(r["gkey"]): int(r["c"]) for r in db_rows}
@@ -89,7 +93,8 @@ class Reconciler:
         tcfg = self.mapping.get("total_check")
         if tcfg:
             api_total = self._dig(api_response, tcfg["response_path"])
-            sql = f"SELECT COUNT(DISTINCT {pk_ref}) AS c FROM {from_clause} WHERE {where.sql}"
+            sql = (f"SELECT COUNT(DISTINCT {ident(pk_ref, label='primary key')}) AS c "
+                   f"FROM {from_clause} WHERE {where.sql}")
             db_total = int(self.db.query(sql, where.params)[0]["c"])
             result.count_sql = sql
             result.api_total = api_total
@@ -120,7 +125,8 @@ class Reconciler:
                         f"接口行缺主键字段({pk_api_field}),无法比对: {row}")
                     result.consistent = False
                     continue
-                db_sql = f"SELECT * FROM {self.table} WHERE {self.pk} = :pk"
+                db_sql = (f"SELECT * FROM {ident(self.table, label='table')} "
+                          f"WHERE {ident(self.pk, label='primary key')} = :pk")
                 db_row = self.db.query(db_sql, {"pk": pk_val})
                 if not db_row:
                     result.consistent = False

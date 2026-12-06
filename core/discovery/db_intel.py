@@ -4,10 +4,13 @@
 """
 from __future__ import annotations
 
-import re
-from typing import Any
+from core.sqlsafe import ident
 
-from db.client import DbClient
+import re
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 _ENUM_RE = re.compile(r"(?:enum|set)\((.*)\)", re.I)
 
@@ -70,8 +73,9 @@ def sample_values(db: DbClient, table: str, cols: list[str], where: str = "1=1",
     for c in cols:
         try:
             rows = db.query(
-                f"SELECT {c} AS v, COUNT(*) AS n FROM {table} WHERE {where} AND {c} IS NOT NULL "
-                f"GROUP BY {c} ORDER BY n DESC LIMIT {int(n)}")
+                f"SELECT {ident(c, label='column')} AS v, COUNT(*) AS n FROM {ident(table, label='table')} "
+                f"WHERE {where} AND {ident(c, label='column')} IS NOT NULL "
+                f"GROUP BY {ident(c, label='column')} ORDER BY n DESC LIMIT {int(n)}")
             out[c] = [r["v"] for r in rows]
         except Exception:  # noqa: BLE001
             out[c] = []

@@ -11,12 +11,16 @@
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import json
 from pathlib import Path
 
+from core.sqlsafe import ident
 from core.interfaces import TestCase
 from core.security import validate_cleanup_targets
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 
 class Cleaner:
@@ -69,13 +73,17 @@ class Cleaner:
             try:
                 parent = t.get("parent")
                 if parent:
-                    sql = (f"DELETE FROM {table} WHERE {t['key']} IN "
-                           f"(SELECT {parent['key_col']} FROM {parent['table']} "
-                           f"WHERE {parent['marker_col']} LIKE :m ESCAPE '!')")
+                    sql = (f"DELETE FROM {ident(table, label='cleanup table')} "
+                           f"WHERE {ident(t['key'], label='cleanup key')} IN "
+                           f"(SELECT {ident(parent['key_col'], label='parent key column')} "
+                           f"FROM {ident(parent['table'], label='parent table')} "
+                           f"WHERE {ident(parent['marker_col'], label='parent marker column')} "
+                           f"LIKE :m ESCAPE '!')")
                     self.db.execute_write(sql, {"m": f"%{escaped_marker}%"})
                 elif t.get("column"):
                     self.db.execute_write(
-                        f"DELETE FROM {table} WHERE {t['column']} LIKE :m ESCAPE '!'",
+                        f"DELETE FROM {ident(table, label='cleanup table')} "
+                        f"WHERE {ident(t['column'], label='cleanup column')} LIKE :m ESCAPE '!'",
                         {"m": f"%{escaped_marker}%"})
             except Exception as e:  # noqa: BLE001  清理失败不抛,标 pending
                 ok = False

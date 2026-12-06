@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from core.observability import observe_swallowed
 from core.readiness import norm_endpoint
 
 
@@ -117,8 +118,8 @@ def endpoints_from_stubs(site: str) -> set[str]:
             url = (stub.get("endpoint") or {}).get("url")
             if url:
                 eps.add(norm_endpoint(url))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("actionmap.endpoints_from_stubs", exc)
     return eps
 
 

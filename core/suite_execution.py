@@ -1,6 +1,8 @@
 """Unify canonical cases and reviewed execution bindings into one suite plan."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 import re
 from datetime import datetime
@@ -146,7 +148,8 @@ def _latest_replay_status(suite_dir: Path, case_key: str) -> tuple[str, str]:
     for summary in runs.glob("*/summary.json"):
         try:
             data = json.loads(summary.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            observe_swallowed("suite_execution._latest_replay_status", exc)
             continue
         for item in data.get("cases") or []:
             if str(item.get("case_id") or "") not in {case_key, case_key.split("/")[-1]}:

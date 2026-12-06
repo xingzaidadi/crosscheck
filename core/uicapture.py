@@ -23,6 +23,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+from core.observability import observe_swallowed
+from core.browser_session import SessionOptions, open_session
 from typing import Any, Iterator
 
 
@@ -80,12 +82,12 @@ class Capture:
         png_ok = html_ok = False
         try:
             self.page.screenshot(path=str(png), full_page=True); png_ok = True
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("uicapture.shot", exc)
         try:
             html.write_text(self.page.content(), encoding="utf-8"); html_ok = True
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("uicapture.shot", exc)
         self.steps.append(Step(self._n, label,
                                png.name if png_ok else "",
                                html.name if html_ok else "", time.time()))
@@ -110,8 +112,8 @@ class Capture:
             self.calls.append(Call(url=response.url, method=req.method,
                                    status=response.status, request_body=body,
                                    response_json=rj))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("uicapture._on_response", exc)
 
 
 @contextmanager
@@ -119,25 +121,20 @@ def ui_capture(session_file: str | None, run_dir: str | Path, *, name: str = "ca
                headless: bool = True, record_video: bool = True, trace: bool = True,
                url_filter: str = "/api/", viewport: dict | None = None) -> Iterator[Capture]:
     """打开一个带全程录制的浏览器会话,交回采集句柄;退出时落盘并写清单。"""
-    from playwright.sync_api import sync_playwright  # 延迟导入
-
     rd = Path(run_dir); rd.mkdir(parents=True, exist_ok=True)
     vp = viewport or {"width": 1680, "height": 1000}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx_kwargs: dict[str, Any] = {"viewport": vp}
-        if session_file and Path(session_file).exists():
-            ctx_kwargs["storage_state"] = session_file
-        if record_video:
-            ctx_kwargs["record_video_dir"] = str(rd)
-            ctx_kwargs["record_video_size"] = vp
-        context = browser.new_context(**ctx_kwargs)
+    storage = session_file if session_file and Path(session_file).exists() else None
+    options = SessionOptions(headless=headless, viewport=vp, storage_state=storage,
+                             record_video_dir=str(rd) if record_video else None,
+                             record_video_size=vp if record_video else None)
+    with open_session(options) as session:
+        context = session.context
         if trace:
             try:
                 context.tracing.start(screenshots=True, snapshots=True, sources=False)
             except Exception:  # noqa: BLE001
                 trace = False
-        page = context.new_page()
+        page = session.new_page()
         cap = Capture(page, rd, url_filter=url_filter)
         context.on("response", cap._on_response)
         err: Exception | None = None
@@ -158,12 +155,12 @@ def ui_capture(session_file: str | None, run_dir: str | Path, *, name: str = "ca
                     cap.video_path = None
             try:
                 context.close()   # 视频在此落盘
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("uicapture.ui_capture", exc)
             try:
-                browser.close()
-            except Exception:  # noqa: BLE001
-                pass
+                session.browser.close()
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("uicapture.ui_capture", exc)
             _write_manifest(cap, rd, name)
         if err is not None:
             raise err

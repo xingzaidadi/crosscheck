@@ -11,14 +11,23 @@ SAFE_LABELS = (
 )
 
 
+def _noun_mention(value: str, start: int, label: str) -> bool:
+    """Label sits inside a noun phrase ("查询区/搜索框/筛选条件"), not a control."""
+    after = value[start + len(label):start + len(label) + 1]
+    before = value[max(0, start - 1):start]
+    return after in {"区", "框", "栏", "条", "域"} or before in {"在", "于", "的"}
+
+
 def extract_safe_labels(text: str) -> list[str]:
     """Return short, visible labels that are safe to probe without mutation."""
     value = str(text or "")
     found: dict[int, str] = {}
     for label in SAFE_LABELS:
-        start = value.find(label)
-        if start >= 0:
-            found[start] = label
+        for match in re.finditer(re.escape(label), value):
+            start = match.start()
+            if not _noun_mention(value, start, label):
+                found[start] = label
+                break
     for match in re.finditer(
         r"(?:点击|选择|打开|切换|查看)\s*[“『「]?([^”』」\s，。,；;]+)", value
     ):

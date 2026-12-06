@@ -33,9 +33,16 @@ def _profile_for_url(workspace: Path, url: str):
             continue
         if profile.base_url and urlparse(profile.base_url).netloc.lower() == host:
             score = 1
+            path = urlparse(url).path or "/"
             probe_url = str((profile.defaults or {}).get("probe_url") or "")
-            if probe_url and urlparse(probe_url).path and urlparse(url).path.startswith(urlparse(probe_url).path):
+            if probe_url and urlparse(probe_url).path and path.startswith(urlparse(probe_url).path):
                 score += 10 + len(urlparse(probe_url).path)
+            # 同一 host 下多系统(ebuy/migou/...)靠路径前缀区分;最长前缀得分最高,
+            # 不再用 list_profiles 顺序打破平局。
+            for prefix in (profile.defaults or {}).get("url_paths") or []:
+                prefix = str(prefix or "")
+                if prefix and path.startswith(prefix):
+                    score += 10 + len(prefix)
             candidates.append((score, profile))
     return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
@@ -151,6 +158,8 @@ def main() -> int:
     run_id = args.run_id or f"ui_run_{time.strftime('%Y%m%d_%H%M%S')}"
     binding_candidates = _prepare_auto_binding_candidates(cases_path, args.url, workspace)
     run_dir = workspace / "reports" / "ui-tests" / run_id
+    from core.observability import configure as _configure_log
+    _configure_log(run_dir=run_dir)
     context_path = write_context(run_dir / "context.json", context)
     forwarded = argparse.Namespace(
         cases=args.cases, url=args.url, workspace=args.workspace, session=session or None,

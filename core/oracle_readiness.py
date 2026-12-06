@@ -90,6 +90,14 @@ def assess_case_oracles(case: dict[str, Any], *, suite_dir: str | None = None) -
         assertions.extend(_items(approved.get("assertions")))
     required_evidence = _required_evidence(case)
     required_layers = {EVIDENCE_ALIASES.get(value.lower(), value.lower()) for value in required_evidence}
+    # required-evidence 受用例声明的 layers.required 约束:一条用例只能为它**声明自己要跑的层**
+    # 负责证明。layers.required 是 suite schema 的必填键(core.suite_dsl.REQUIRED_CASE_KEYS,
+    # score_case 以它判该用例跑哪些层),evidence.required 是次级自由文本提示——二者冲突时以前者为准。
+    # 否则一条明确声明 layers=[api,db] 的用例,会因 evidence 里误带 screenshot 而被判缺 ui → partial,
+    # 即被要求证明一个它从不执行的 UI 断言(结构性低估)。未声明 layers 时保持旧行为,不回归。
+    declared_layers = {str(v).lower() for v in ((case.get("layers") or {}).get("required") or [])}
+    if declared_layers:
+        required_layers &= declared_layers
     proof_layers = {layer for item in assertions if (layer := _proof_layer(item))}
     unbound = [str(item.get("id") or item.get("name") or "<unnamed>")
                for item in assertions if not _proof_layer(item)]

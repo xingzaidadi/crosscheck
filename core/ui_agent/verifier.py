@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from core.ui_test_intake import UiOracle
-from scripts.ui_test import _evaluate_oracle
+from core.ui_exec import evaluate_oracle as _evaluate_oracle
 
 
 def enrich_oracles(oracles: list[dict], instruction: str) -> list[dict]:
@@ -22,5 +22,13 @@ def enrich_oracles(oracles: list[dict], instruction: str) -> list[dict]:
     return enriched
 
 
+def _is_ui_oracle(item: dict) -> bool:
+    """API/DB 断言由 layer_assertions 判定,不能交给页面求值器。"""
+    proof = str(item.get("proof") or "ui")
+    kind = str(item.get("kind") or "")
+    return proof == "ui" and not kind.startswith(("api_", "db_"))
+
+
 def verify(page, oracles: list[dict], instruction: str) -> list[dict[str, Any]]:
-    return [_evaluate_oracle(page, item) for item in enrich_oracles(oracles, instruction)]
+    ui_oracles = [item for item in oracles if _is_ui_oracle(item)]
+    return [_evaluate_oracle(page, item) for item in enrich_oracles(ui_oracles, instruction)]

@@ -61,7 +61,7 @@ class DemoHandler(BaseHTTPRequestHandler):
 
 
 def run_demo(workspace: Path) -> dict:
-    from playwright.sync_api import sync_playwright
+    from core.browser_session import open_browser
 
     workspace.mkdir(parents=True, exist_ok=True)
     database = workspace / "demo.sqlite3"
@@ -80,20 +80,16 @@ def run_demo(workspace: Path) -> dict:
     response_data = {}
     screenshot = workspace / "demo.png"
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            try:
-                page = browser.new_page()
-                page.goto(f"http://127.0.0.1:{server.server_port}/")
-                page.locator("#itemName").fill(marker)
-                with page.expect_response(lambda response: response.url.endswith("/api/items")) as response_info:
-                    page.locator("#create").click()
-                response = response_info.value
-                response_data.update({"status": response.status, "body": response.json()})
-                page.locator("#result").filter(has_text=f"Created {marker}").wait_for()
-                page.screenshot(path=str(screenshot))
-            finally:
-                browser.close()
+        with open_browser(headless=True) as browser:
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.locator("#itemName").fill(marker)
+            with page.expect_response(lambda response: response.url.endswith("/api/items")) as response_info:
+                page.locator("#create").click()
+            response = response_info.value
+            response_data.update({"status": response.status, "body": response.json()})
+            page.locator("#result").filter(has_text=f"Created {marker}").wait_for()
+            page.screenshot(path=str(screenshot))
         connection = sqlite3.connect(database)
         try:
             row = connection.execute("SELECT id,name FROM items WHERE name=?", (marker,)).fetchone()

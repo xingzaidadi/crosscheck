@@ -98,10 +98,28 @@ def test_cleanup_failure_does_not_trip_breaker_even_with_target_fail_class(tmp_p
     assert read_handoffs(tmp_path) == []
 
 
-def test_breaker_defaults_off_preserves_legacy_behavior(tmp_path):
+def test_breaker_on_by_default_trips_after_repeated_failure(tmp_path):
+    """Default run_pipeline (no breaker_policy argument) must enable the breaker."""
     specs = [_spec("TC1")]
-    # No breaker_policy passed -> global breaker disabled, legacy run unaffected.
-    out = run_pipeline(specs, lambda s: CaseResult(s.case_id, Verdict.FAIL),
-                       tmp_path, pilot_size=0)
-    assert out.stopped is False
+
+    def always_fail(spec):
+        return CaseResult(spec.case_id, Verdict.FAIL, details=["字段未找到: order_no"])
+
+    out1 = run_pipeline(specs, always_fail, tmp_path, pilot_size=0, resume=False)
+    out2 = run_pipeline(specs, always_fail, tmp_path, pilot_size=0, resume=False)
+    out3 = run_pipeline(specs, always_fail, tmp_path, pilot_size=0, resume=False)
+    assert out1.stopped is False
+    assert out2.stopped is False
+    assert out3.stopped is True
+    assert "BLOCKED_NEEDS_HUMAN" in out3.reason
+    assert len(read_handoffs(tmp_path)) == 1
+
+
+def test_breaker_can_be_disabled_explicitly(tmp_path):
+    specs = [_spec("TC1")]
+    # breaker_policy=None is the documented opt-out; legacy eager behavior returns.
+    for _ in range(4):
+        out = run_pipeline(specs, lambda s: CaseResult(s.case_id, Verdict.FAIL),
+                           tmp_path, pilot_size=0, resume=False, breaker_policy=None)
+        assert out.stopped is False
     assert read_handoffs(tmp_path) == []

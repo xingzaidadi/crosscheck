@@ -17,6 +17,16 @@ from core.gap_resolutions import (apply_resolutions, load_resolutions, validate_
                                  write_template)  # noqa: E402
 
 
+def _core_fingerprint() -> str:
+    """core/ 下全部 .py 的内容指纹:证明两次 onboard 用的是同一份 core。"""
+    import hashlib
+    digest = hashlib.sha256()
+    for path in sorted((ROOT / "core").rglob("*.py")):
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
@@ -31,9 +41,23 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         raise SystemExit("profile must be a mapping")
     requirements = load_document(args.requirements) if args.requirements else None
     suite_assets = load_suite_assets(args.suite_assets)
+    evidence = load_document(args.evidence) if args.evidence else None
+    if evidence is not None and not isinstance(evidence, dict):
+        raise SystemExit("evidence must be a mapping with a 'reachable' list")
+    from core.onboard_plugins import draft_gaps, drafter_inputs, read_evidence
+    from core.registry import workspace_plugin_files
+    plugin_ctx = {"workspace": workspace, "contracts": args.contracts or None,
+                  "spec_dirs": [Path(d) for d in (args.specs or "").split(",") if d]}
+    evidence, evidence_report = read_evidence(plugin_ctx, evidence)
+    draft_inputs, input_errors = drafter_inputs(plugin_ctx)
     resolution_data = load_resolutions(args.resolutions) if args.resolutions else None
     input_value = {"cases": load_document(cases_path), "requirements": requirements, "profile": profile,
                    "resolutions": resolution_data, "suite_asset_fingerprint": suite_assets.get("fingerprint", "")}
+    if evidence:
+        input_value["evidence"] = evidence
+    for key, material in draft_inputs.items():
+        if material:
+            input_value.setdefault("drafter_inputs", {})[key] = fingerprint(material)
     input_fingerprint = fingerprint(input_value)
     onboarding_id = f"onboarding-{input_fingerprint[:16]}"
     output = workspace / "onboarding" / onboarding_id
@@ -47,7 +71,9 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         _write_json(canonical_dir / filename, case.to_dict())
 
     graph = build_capability_graph(profile, workspace)
-    plan = plan_onboarding(cases, graph, profile, suite_assets)
+    from core.gap_rules import RuleBook
+    rule_book = RuleBook(evidence)
+    plan = plan_onboarding(cases, graph, profile, suite_assets, evidence, rule_book)
     resolution_audit = {"schema_version": 1, "status": "NOT_PROVIDED", "submitted": 0, "approved": 0}
     if args.resolutions:
         plan, resolution_audit = apply_resolutions(plan, resolution_data)
@@ -66,7 +92,14 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     _write_json(output / "binding_candidates" / "all.json", plan["binding_candidates"])
     _write_json(output / "resolution_audit.json", resolution_audit)
     _write_json(output / "resolved_configuration.json", resolution_audit.get("resolved_assets", {}))
-    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data)
+    gap_drafts, draft_artifacts, draft_report = draft_gaps(plugin_ctx, draft_inputs, plan["gap_report"]["gaps"], cases)
+    write_template(plan["gap_report"], output / "gap_resolutions.template.yaml", resolution_data, gap_drafts)
+    for key, artifact in draft_artifacts.items():
+        _write_json(output / f"{key}_drafts.json", artifact)
+    _write_json(output / "onboard_plugins.json", {"schema_version": 1, "evidence_reader": evidence_report,
+                                                  "gap_drafter": input_errors + draft_report,
+                                                  "gap_rule": rule_book.report(),
+                                                  "plugin_file": workspace_plugin_files()})
     ready_ids = [item["case_id"] for item in plan["readiness"] if item["status"] == "READY"]
     _write_json(output / "execution_plan.json", {"schema_version": 1, "mode": "ready_only",
                                                   "case_ids": ready_ids})
@@ -76,7 +109,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         schema_errors.extend(validate_document(case, schemas()["canonical_case"]))
     output_fingerprint = fingerprint({"graph": graph.to_dict(), "plan": plan,
                                       "canonical_cases": serialized_cases})
-    repeated_plan = plan_onboarding(cases, graph, profile, suite_assets)
+    repeated_plan = plan_onboarding(cases, graph, profile, suite_assets, evidence)
     repeated_fingerprint = fingerprint({"graph": graph.to_dict(), "plan": repeated_plan,
                                         "canonical_cases": serialized_cases})
     resolution_deterministic = True
@@ -95,7 +128,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
              "gap_count": plan["gap_report"]["total"], "deterministic": deterministic,
              "schema_valid": not schema_errors, "schema_errors": schema_errors,
              "output_fingerprint": output_fingerprint, "repeated_fingerprint": repeated_fingerprint,
-             "resolution_fingerprint": fingerprint(resolution_data) if resolution_data else ""}
+             "resolution_fingerprint": fingerprint(resolution_data) if resolution_data else "",
+             "core_fingerprint": _core_fingerprint()}
     _write_json(output / "audit.json", audit)
     _write_json(output / "framework_audit.json", audit)
     resolution_errors = validate_resolutions(resolution_data) if resolution_data else []
@@ -112,9 +146,9 @@ def cmd_onboard(args: argparse.Namespace) -> int:
     leakage = json.loads(boundary_path.read_text(encoding="utf-8")) if boundary_path.exists() else {
         "schema_version": 1, "passed": False, "status": "BOUNDARY_AUDIT_NOT_RUN"}
     _write_json(output / "business_leakage_report.json", leakage)
-    _write_json(output / "cross_system_report.json", {"schema_version": 1, "status": "NOT_RUN",
+    _write_json(output / "cross_system_report.json", {"schema_version": 1, "status": "PENDING_COMPARE",
                                                         "passed": False,
-                                                        "reason": "second-system migration validation is a separate acceptance gate"})
+                                                        "reason": "run scripts/cross_system_onboarding.py with two onboarding dirs to measure migration"})
     _write_json(output / "test_results.json", {"schema_version": 1, "status": "ONBOARD_SELF_CHECKS",
                                                 "passed": not schema_errors and deterministic,
                                                 "schema_validation": not schema_errors,
@@ -136,7 +170,36 @@ def cmd_onboard(args: argparse.Namespace) -> int:
 def cmd_scan(args: argparse.Namespace) -> int:
     report = scan_all(args.url, site=args.site, code_path=args.code_path, db_name=args.db,
                       context=args.context or "", session_file=args.session, write=not args.no_write)
+    probe = (report.get("known") or {}).get("probe") or {}
+    site = (report.get("known") or {}).get("site") or args.site or "site"
+    if probe.get("reachable"):
+        ev_out = Path(args.evidence_out) if args.evidence_out else Path(args.workspace or "workspace") / f"evidence-{site}.json"
+        _write_json(ev_out, {"schema_version": 1, "reachable": sorted(probe["reachable"]),
+                             "probe_host": probe.get("host", "")})
+        report["evidence_path"] = str(ev_out)
+    if args.cases and probe.get("rows"):
+        from core.reachability import case_endpoints_from_cases, write_probe_readiness
+        cases = canonicalize(Path(args.cases).resolve(), site)
+        out = Path(args.readiness_out) if args.readiness_out else Path(args.workspace or "workspace") / f"readiness-{site}.yaml"
+        merged = write_probe_readiness(out, case_endpoints_from_cases(cases), probe["rows"], host=probe.get("host", ""))
+        report["readiness_path"] = str(out)
+        report["readiness_ready"] = sum(1 for v in merged.values() if v.get("ready"))
     print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def cmd_draft_fixtures(args) -> int:
+    """从已录制的接口流量起草造数配方(只出草稿,不写入 state_recipes)。"""
+    from core.fixture_draft import draft_state_recipes, load_observations
+    workspace = Path(args.workspace)
+    drafts = draft_state_recipes(load_observations(workspace / "runs"))
+    if args.state:
+        drafts = {k: v for k, v in drafts.items() if k in set(args.state.split(","))}
+    payload = {"schema_version": 1, "status": "DRAFT_REQUIRES_REVIEW", "recipes": drafts}
+    if args.output:
+        _write_json(Path(args.output), payload)
+    print(json.dumps({"states": sorted(drafts), "output": args.output or ""}, ensure_ascii=False)
+          if args.output else json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -150,6 +213,9 @@ def main() -> int:
     onboard.add_argument("--profile", default=None, help="system profile")
     onboard.add_argument("--suite-assets", default=None, help="existing suite assets for candidate reuse")
     onboard.add_argument("--resolutions", default=None, help="reviewed gap resolution YAML or JSON")
+    onboard.add_argument("--evidence", default=None, help="probe evidence file ({reachable: [endpoint,...]}) used to close binding gaps")
+    onboard.add_argument("--contracts", default=None, help="contract json/dir; declared endpoints close binding gaps as CONTRACT evidence")
+    onboard.add_argument("--specs", default=None, help="comma-separated runnable-spec dirs; per-case endpoints close binding gaps, verified assertions close oracle gaps, verified data_prep/prepare_state close fixture gaps")
     onboard.add_argument("--execute-ready", action="store_true", help="execute the intersection of onboarding READY and approved suite cases")
     onboard.add_argument("--ensure-login", action="store_true", help="ensure required sessions before execution")
     onboard.add_argument("--pilot-size", type=int, default=3, help="safe pilot size before batch expansion")
@@ -165,7 +231,16 @@ def main() -> int:
     scan.add_argument("--session", default=None)
     scan.add_argument("--workspace", default=None)
     scan.add_argument("--no-write", action="store_true")
+    scan.add_argument("--cases", default=None, help="case file; with probe evidence, writes readiness rows")
+    scan.add_argument("--readiness-out", default=None, help="readiness yaml path (default workspace/readiness-<site>.yaml)")
+    scan.add_argument("--evidence-out", default=None, help="probe evidence json path (default workspace/evidence-<site>.json), feeds onboard --evidence")
     scan.set_defaults(func=cmd_scan)
+
+    draft = sub.add_parser("draft-fixtures", help="draft state recipes from recorded api traffic (review-only)")
+    draft.add_argument("--workspace", default="workspace", help="workspace root (reads <workspace>/runs)")
+    draft.add_argument("--state", default=None, help="comma-separated states to keep")
+    draft.add_argument("--output", default=None, help="write drafts json here instead of stdout")
+    draft.set_defaults(func=cmd_draft_fixtures)
 
     args = parser.parse_args()
     if args.workspace:
@@ -173,5 +248,9 @@ def main() -> int:
     return args.func(args)
 
 
+DEPRECATED_ENTRY = "crosscheck <command>"  # 兼容入口;文档见 docs/DEPRECATIONS.md
+
 if __name__ == "__main__":
+    import warnings
+    warnings.warn(f"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md", DeprecationWarning, stacklevel=1)
     raise SystemExit(main())

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import time
+from core.observability import observe_swallowed
+from core.wait_policy import WAIT, pause
 from pathlib import Path
 from typing import Any, Callable
 
@@ -74,6 +76,15 @@ def _has_any_json(d: Path) -> bool:
     return d.is_dir() and any(d.glob("*.json"))
 
 
+def _sitemap_usable(path: Path) -> bool:
+    """页面目录里至少有一个与根同主机的页面才算已配;只爬到外站登录页的目录等于没有。"""
+    from core.sitemap import same_site_pages
+    try:
+        return bool(same_site_pages(json.loads(path.read_text(encoding="utf-8"))))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def inspect_workspace(site: str, db_name: str | None = None) -> dict:
     """读 workspace,判断各通用槽位是否已配。返回 {slot: bool}。纯读、零业务。"""
     from core.workspace import (workspace_root, profiles_dir, kb_dir, cases_dir)
@@ -86,8 +97,8 @@ def inspect_workspace(site: str, db_name: str | None = None) -> dict:
             import yaml
             login_mode = ((yaml.safe_load(prof_path.read_text(encoding="utf-8")) or {})
                           .get("login") or {}).get("mode", "")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("onboard.inspect_workspace", exc)
     kb = kb_dir()
     return {
         "profile": prof_path.exists(),
@@ -97,7 +108,7 @@ def inspect_workspace(site: str, db_name: str | None = None) -> dict:
         "db_conn": db_params(db_name) is not None if db_name else False,
         "schema_map": _has_any_json(kb / "schema_map"),
         "contracts": _has_any_json(kb / "contracts"),
-        "sitemap": (kb / "sitemap" / f"{site}.json").exists(),
+        "sitemap": _sitemap_usable(kb / "sitemap" / f"{site}.json"),
         "query_mapping": _has_any_json(kb / "query_mapping"),
         "business_rules": (kb / "business_rules.json").exists(),
         "cases": cases_dir().is_dir() and any(cases_dir().iterdir()),
@@ -179,6 +190,8 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
              sitemap_fn: Callable[..., dict] | None = None,
              db_factory: Callable[[str], Any] | None = None,
              contracts_fn: Callable[..., list] | None = None,
+             probe_fn: Callable[..., list] | None = None,
+             relogin_fn: Callable[[str, str | None], str | None] | None = None,
              write: bool = True) -> dict:
     """URL(+可选 代码库/库名)→ 串各路自发现 → gap_report。活部件默认走真实实现,全部可注入。"""
     from core.bootstrap import derive_site_and_base, detect_ui_kit, _default_detect
@@ -212,14 +225,45 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
                                            redirected_offsite=redirected or lp.get("redirected_offsite", False),
                                            page_tokens=lp.get("page_tokens") or [])
 
-    # 页面+接口目录
+    # 页面+接口目录:落地被跳到外站(登录页)时仍从被测站点爬,否则会把登录页当根
+    crawl_root = base_url if redirected else (final_url or base_url)
     pages: list[dict] = []
     sm_fn = sitemap_fn or _sitemap.discover
-    sm, err = _safe(sm_fn, final_url or base_url, session_file)
+    sm, err = _safe(sm_fn, crawl_root, session_file)
+    if not err and sm and sm.get("status") == "AUTH_REQUIRED":
+        # 登录态无效:能声明式登录就自动续登一次再爬;续不了如实记缺口,不重试
+        renewed, rerr = _safe(relogin_fn or _default_relogin, site, session_file)
+        if rerr:
+            scan_errors["relogin"] = rerr
+        elif renewed:
+            session_file = renewed
+            sm, err = _safe(sm_fn, crawl_root, session_file)
     if err:
         scan_errors["sitemap"] = err
     elif sm:
-        pages = sm.get("pages") or []
+        pages = _sitemap.same_site_pages({"root": sm.get("root") or crawl_root, **sm})
+        if sm.get("status") == "AUTH_REQUIRED":
+            scan_errors["sitemap"] = f"登录态无效:根页跳到 {sm.get('landed', '')},未采集页面"
+
+    # 接口实测可达性:对 sitemap 扫到的接口做只读探测(写方法跳过,401 自动续签),证据可审计
+    probe_rows: list[dict] = []
+    if pages and (probe_fn or session_file):
+        eps: list[dict] = []
+        seen_ep: set = set()
+        for pg_ in pages:
+            for a in pg_.get("apis") or []:
+                key = (str(a.get("method") or "GET").upper(), a.get("path") or a.get("url") or "")
+                if key[1] and key not in seen_ep:
+                    seen_ep.add(key)
+                    eps.append({"method": key[0], "url": key[1]})
+        if eps:
+            from core import reachability as _reach
+            pf = probe_fn or _reach.probe_endpoints
+            rows, err = _safe(pf, eps, base_url=base_url, session_file=session_file)
+            if err:
+                scan_errors["probe"] = err
+            else:
+                probe_rows = rows or []
 
     # 库 schema(给了库名且能连)
     tables: dict = {}
@@ -250,6 +294,9 @@ def scan_all(url: str, *, site: str | None = None, code_path: str | None = None,
         "api_count": sum(len(p.get("apis") or []) for p in pages),
         "tables": {t: tables[t] for t in list(tables)[:50]},
         "contracts": contracts, "scan_errors": scan_errors,
+        "probe": {"rows": probe_rows,
+                  "reachable": sorted({r["endpoint"] for r in probe_rows if r.get("reachable")}),
+                  "host": base_url},
     }
     have = inspect_workspace(site, db_name)
     report = build_gap_report(known, have)
@@ -268,15 +315,14 @@ def _write_report(site: str, report: dict) -> Path:
 
 def _default_login_probe(login_url: str) -> dict:
     """活探登录页:开无痕浏览器,取输入框特征 + 可见按钮文本 + 是否跳外站。"""
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
-        pg = b.new_context().new_page()
+    from core.browser_session import open_session
+    with open_session() as session:
+        pg = session.page
         try:
             pg.goto(login_url, wait_until="networkidle", timeout=45000)
         except Exception:  # noqa: BLE001
             pg.goto(login_url, wait_until="domcontentloaded")
-        pg.wait_for_timeout(2500)
+        pause(pg, WAIT.nav)
         final = pg.url
         fields = pg.evaluate(
             "() => Array.from(document.querySelectorAll('input,select')).slice(0,40)"
@@ -285,10 +331,29 @@ def _default_login_probe(login_url: str) -> dict:
         toks = pg.evaluate(
             "() => Array.from(document.querySelectorAll('button,a,[class*=login],[class*=sso]'))"
             ".slice(0,60).map(e => (e.innerText||'').trim()).filter(Boolean)")
-        b.close()
     from core.bootstrap import derive_site_and_base
     redirected = derive_site_and_base(final)[0] != derive_site_and_base(login_url)[0]
     return {"input_fields": fields, "page_tokens": toks, "redirected_offsite": redirected}
+
+
+def _default_relogin(site: str, session_file: str | None) -> str | None:
+    """按站点 profile 的声明式登录(mode=credential)重建登录态,返回会话文件;条件不满足返回 None。
+    账密走 site_credentials(环境变量 VTA_CRED_<SITE>__<KEY> 优先),只落会话 cookie,不落账密。"""
+    from core.config import _env_site_key, site_credentials
+    from core.login import LoginError, ensure_session, missing_credential_keys
+    from core.profile import load_profile
+    try:
+        profile = load_profile(site)
+    except Exception:  # noqa: BLE001
+        return None
+    if profile.login.mode != "credential" or not profile.login.steps:
+        return None
+    creds = site_credentials(site)
+    missing = missing_credential_keys(profile.login.steps, creds, site=profile.credential_site)
+    if missing:
+        raise LoginError("无法自动续登:缺凭据 " + ", ".join(
+            f"VTA_CRED_{_env_site_key(site)}__{key.upper()}" for key in missing))
+    return ensure_session(profile, creds, force=True, session_file=session_file or profile.session_file)
 
 
 def _default_db_factory(db_name: str):

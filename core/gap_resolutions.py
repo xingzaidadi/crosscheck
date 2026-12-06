@@ -60,7 +60,10 @@ def validate_resolutions(data: dict[str, Any]) -> list[str]:
     return errors
 
 
-def resolution_index(data: dict[str, Any], gap_report: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+def resolution_index(data: dict[str, Any], gap_report: dict[str, Any],
+                     stale: list[str] | None = None) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """stale 传入列表时:未批准(pending/rejected)且缺口已不存在的行只记进 stale,不算错——
+    框架补上证据后自动闭合了缺口,旧模板里对应行自然过时。已批准的行对不上仍报错,须人确认。"""
     gaps = {item["gap_id"]: item for item in gap_report.get("gaps", [])}
     index, errors = {}, []
     expected = {
@@ -72,7 +75,10 @@ def resolution_index(data: dict[str, Any], gap_report: dict[str, Any]) -> tuple[
     for item in data.get("resolutions", []):
         gap = gaps.get(item.get("gap_id"))
         if not gap:
-            errors.append(f"unknown gap_id: {item.get('gap_id')}")
+            if stale is not None and item.get("status") != "approved":
+                stale.append(str(item.get("gap_id")))
+            else:
+                errors.append(f"unknown gap_id: {item.get('gap_id')}")
             continue
         if expected.get(gap.get("type")) != item.get("resolution_type"):
             errors.append(f"resolution type mismatch: {item.get('gap_id')}")
@@ -82,7 +88,8 @@ def resolution_index(data: dict[str, Any], gap_report: dict[str, Any]) -> tuple[
 
 
 def apply_resolutions(plan: dict[str, Any], data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    index, errors = resolution_index(data, plan["gap_report"])
+    stale: list[str] = []
+    index, errors = resolution_index(data, plan["gap_report"], stale)
     if errors:
         raise ValueError(f"gap resolution mismatch: {errors}")
     approved = {gap_id: item for gap_id, item in index.items() if item.get("status") == "approved"}
@@ -121,11 +128,15 @@ def apply_resolutions(plan: dict[str, Any], data: dict[str, Any]) -> tuple[dict[
              "rejected": sum(item.get("status") == "rejected" for item in index.values()),
              "remaining_gaps": len(unresolved), "errors": [],
              "resolved_assets": {gap_id: item for gap_id, item in sorted(effective_approved.items())}}
+    if stale:
+        audit["stale"] = sorted(stale)
     return plan, audit
 
 
 def write_template(gap_report: dict[str, Any], output: str | Path,
-                   existing: dict[str, Any] | None = None) -> Path:
+                   existing: dict[str, Any] | None = None,
+                   drafts: dict[str, list[dict[str, Any]]] | None = None) -> Path:
+    """drafts: {gap_id: 候选}(ui 判定候选 / 造数配方草稿),只预填 value,status 仍为 pending,不改变缺口状态。"""
     rows = []
     mapping = {"BINDING_REVIEW_REQUIRED": "binding", "ORACLE_REVIEW_REQUIRED": "oracle",
                "FIXTURE_MISSING": "fixture", "ENVIRONMENT_MISSING": "environment",
@@ -138,6 +149,9 @@ def write_template(gap_report: dict[str, Any], output: str | Path,
         value_template = {"binding": {"target": ""}, "oracle": {"operator": "", "expected": None},
                           "fixture": {"strategy": "", "recipe": ""}, "environment": {"resource": ""},
                           "business_input": {"fact": ""}, "manual": {}}[resolution_type]
+        draft = (drafts or {}).get(gap["gap_id"])
+        if draft:
+            value_template = {**value_template, "drafted_candidates": draft}
         rows.append({"gap_id": gap["gap_id"], "resolution_type": resolution_type,
                      "status": old.get("status", "pending"), "approved_by": old.get("approved_by", ""),
                      "value": old.get("value", value_template), "notes": old.get("notes", gap["reason"])})

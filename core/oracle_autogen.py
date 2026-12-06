@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,8 +85,8 @@ def load_rules(rules: dict[str, Any] | None = None) -> dict[str, Any]:
         path = config_dir() / "oracle_patterns.yaml"
         if path.exists():
             return yaml.safe_load(path.read_text(encoding="utf-8")) or _DEFAULT_RULES
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("oracle_autogen.load_rules", exc)
     return _DEFAULT_RULES
 
 
@@ -160,6 +162,25 @@ def _resolve_expected(pattern: dict[str, Any], text_match: re.Match | None) -> t
     return None, False
 
 
+def _resolve_subject(pattern: dict[str, Any], text_match: re.Match | None,
+                     api_sample: dict[str, Any] | None) -> tuple[str, bool]:
+    """取候选 subject,返回 (subject, found)。
+
+    优先 subject_from: group<N>——从预期文本的正则捕获组直接取 subject(命名表/字段名就在文本里,
+    不必依赖抓包样本),这是 expected_from 的对称机制,通用、零业务、确定性;found 由该 subject
+    是否出现在抓包样本决定(拿不到样本则 False,仅影响置信度、不影响是否产出)。
+    未声明 subject_from 时,退回原有 subject_hint(在抓包样本里挑存在的点路径)行为,不回归。"""
+    source = str(pattern.get("subject_from") or "")
+    if source.startswith("group") and text_match is not None:
+        try:
+            captured = str(text_match.group(int(source[len("group"):])) or "").strip()
+        except (IndexError, ValueError):
+            captured = ""
+        if captured:
+            return captured, _subject_exists(captured, api_sample)
+    return _pick_subject(pattern.get("subject_hint", ""), api_sample)
+
+
 # ───────────────────────── 主入口 ─────────────────────────
 
 def generate(
@@ -193,7 +214,8 @@ def generate(
             continue
         try:
             match = re.search(str(regex), text)
-        except re.error:
+        except re.error as exc:
+            observe_swallowed("oracle_autogen.generate", exc)
             continue  # workspace 规则正则非法:跳过该条,不崩整体生成
         if not match:
             continue
@@ -201,7 +223,7 @@ def generate(
         if operator not in _SUPPORTED_OPERATORS:
             continue
         layer = str(pattern.get("layer") or "api")
-        subject, subject_found = _pick_subject(pattern.get("subject_hint", ""), api_sample)
+        subject, subject_found = _resolve_subject(pattern, match, api_sample)
         expected, expected_known = _resolve_expected(pattern, match)
         mapping_supported = bool(subject and subject.split(".")[-1] in mapped_fields)
 
@@ -246,6 +268,58 @@ def generate(
         ))
 
     return [candidate.to_dict() for candidate in candidates]
+
+
+# ───────────────────────── 候选净化(框架级,LLM 候选入快照前的确定性过滤) ─────────────────────────
+
+# subject 必须是点路径标识符(可带 [数字] 下标);中文描述/自然语言一律不是可执行路径
+_SUBJECT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_\-]+|\[\d+\])*$")
+# 这些算子必须有确定的 expected,None 视为抽取失败
+_NEEDS_EXPECTED = {"equals", "not_equals", "contains", "matches", "in", "gte", "lte"}
+
+
+def _reject_reason(candidate: dict[str, Any], seen: set) -> str | None:
+    subject = str(candidate.get("subject") or "")
+    operator = candidate.get("operator")
+    expected = candidate.get("expected")
+    if not _SUBJECT_RE.match(subject):
+        return "subject非标识符"
+    if "${" in repr(expected):
+        return "含模板变量"
+    if operator in _NEEDS_EXPECTED and expected is None:
+        return "期望值为空"
+    key = (candidate.get("layer"), subject, operator, repr(expected))
+    if key in seen:
+        return "重复"
+    seen.add(key)
+    return None
+
+
+def sanitize_candidates(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """单个用例的候选净化:丢弃非标识符 subject / 模板变量 / 空期望 / 重复 / 自相矛盾。
+
+    通用、零业务、确定性(纯函数)。返回 (保留候选, {丢弃原因: 条数}),丢弃原因可审计。
+    任何来源(档位A/档位B/插件)的候选都可过这一道,不依赖具体套件或领域词。
+    """
+    seen: set = set()
+    kept: list[dict[str, Any]] = []
+    dropped: dict[str, int] = {}
+    for candidate in candidates:
+        reason = _reject_reason(candidate, seen)
+        if reason:
+            dropped[reason] = dropped.get(reason, 0) + 1
+        else:
+            kept.append(candidate)
+    equals = {(c.get("layer"), c.get("subject"), repr(c.get("expected")))
+              for c in kept if c.get("operator") == "equals"}
+    final: list[dict[str, Any]] = []
+    for candidate in kept:
+        triple = (candidate.get("layer"), candidate.get("subject"), repr(candidate.get("expected")))
+        if candidate.get("operator") == "not_equals" and triple in equals:
+            dropped["自相矛盾"] = dropped.get("自相矛盾", 0) + 1
+            continue
+        final.append(candidate)
+    return final, dropped
 
 
 def summarize(candidates: list[dict[str, Any]]) -> dict[str, Any]:

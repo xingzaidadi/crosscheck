@@ -11,21 +11,122 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.agent_test_intake import AgentTestRequest, build_agent_plan, validate_request  # noqa: E402
+from core.api_events import ApiEventCollector  # noqa: E402
+from core.layer_assertions import evaluate_api_layer, evaluate_db_layer  # noqa: E402
 from core.config import site_credentials  # noqa: E402
-from core.login import LoginError, ensure_session  # noqa: E402
+from core.login import LoginError, ensure_session, login_preflight  # noqa: E402
 from core.ui_agent.hardening import find_reusable_asset, harden_run  # noqa: E402
 from core.ui_agent.auth import looks_like_login, wait_for_human_login  # noqa: E402
 from core.ui_agent.runtime import AgentRuntime  # noqa: E402
 from core.ui_agent.capabilities import (  # noqa: E402
     connector_readiness,
     generate_scenarios,
+    scenario_execution_drafts,
     history_summary,
-    summarize_api_payload,
 )
-from core.ui_agent.capabilities import extract_scalar  # noqa: E402
-from core.ui_agent.connectors import cross_layer_plan, db_scalar_check, event_readiness  # noqa: E402
+from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
 from scripts.ui_run import _profile_for_url  # noqa: E402
+
+
+# 必测场景:这些场景只要被纳入本次运行,其结果就必须参与整体聚合。
+# authorized_write 等需显式授权、不自动执行的场景不在必测集内(不跑不记红)。
+_REQUIRED_SCENARIO_VERDICT_WEIGHT = {
+    "PASSED": 0,
+    # 任一必测场景 FAILED → 整体 FAILED(最高优先级)。
+    "FAILED": 3,
+    "DRAFT_FAILED": 3,
+    "ENV_ERROR": 3,
+    # 未完成/未判定 → 整体最多 PARTIAL,绝不冒充全量 PASSED。
+    "BLOCKED": 2,
+    "INCONCLUSIVE": 2,
+    "SKIPPED_NEEDS_AUTH": 2,
+    "SKIPPED_UNKNOWN_STATE": 2,
+    "NOT_RUN": 2,
+    "UNKNOWN": 2,
+}
+
+
+def aggregate_scenario_status(scenario_matrix: dict) -> str:
+    """把逐场景 verdict 聚合成整体状态(确定性、纯函数)。
+
+    铁律『聚合不漏』:
+      - 任一必测场景 FAILED/DRAFT_FAILED/ENV_ERROR → 整体 FAILED。
+      - 否则任一必测场景 BLOCKED/INCONCLUSIVE/SKIPPED_*/NOT_RUN → 整体 PARTIAL(禁止 PASSED)。
+      - 全部必测场景 PASSED 且至少有一条 → 整体 PASSED。
+      - 没有任何场景可聚合 → INCONCLUSIVE(不无依据判绿)。
+
+    主流程结果单独保留在 happy_path_status,不与整体混同。
+    """
+    rows = (scenario_matrix or {}).get("scenarios") or []
+    if not rows:
+        return "INCONCLUSIVE"
+    worst = 0
+    counted = 0
+    for row in rows:
+        verdict = str(row.get("verdict") or "UNKNOWN")
+        weight = _REQUIRED_SCENARIO_VERDICT_WEIGHT.get(verdict, 2)
+        worst = max(worst, weight)
+        counted += 1
+    if counted == 0:
+        return "INCONCLUSIVE"
+    if worst >= 3:
+        return "FAILED"
+    if worst == 2:
+        return "PARTIAL"
+    return "PASSED"
+
+
+def _resolve_session(workspace: Path, explicit: str, profile) -> dict:
+    """缺陷6:按优先级自动发现登录态,返回 {session, source}。
+
+    优先级(高→低):
+      1. --session 显式指定且文件存在     → source="explicit"
+      2. 站点档案的 .auth/<site>.json      → source="profile_auth"
+      3. 工作区 .auth/discovered-session.json(上次人工接管后沉淀) → source="discovered"
+      4. 都没有                             → source="none"(session="")
+
+    诚实:只认**真实存在**的 session 文件;discovered-session.json 此前只写不读,
+    导致人工登录一次后续仍反复要求登录——这里补上回读。不伪造、不猜路径。
+    """
+    if explicit and Path(explicit).is_file():
+        return {"session": explicit, "source": "explicit"}
+    if profile is not None:
+        profile_session = getattr(profile, "session_file", None)
+        profile_session = profile_session() if callable(profile_session) else profile_session
+        if profile_session and Path(profile_session).is_file():
+            return {"session": str(profile_session), "source": "profile_auth"}
+    discovered = workspace / ".auth" / "discovered-session.json"
+    if discovered.is_file():
+        return {"session": str(discovered), "source": "discovered"}
+    return {"session": "", "source": "none"}
+
+
+def _summarize_planning_source(execution: dict) -> dict:
+    """缺陷6:如实汇报本次规划用了什么来源(确定性 vs 插件/LLM),不含糊其辞。
+
+    默认无 LLM:规划是确定性/同义/子串匹配。若 workspace 注册了 ui_planner 插件(可接 LLM),
+    其决策会在步骤里标 source="provider"。这里统计各来源步数,给出 provider_used 布尔,
+    让报告读者清楚"这条 PASS 是规则判的还是模型判的"。
+    """
+    decisions = execution.get("planner_decisions") or []
+    counts: dict[str, int] = {}
+    for dec in decisions:
+        src = str(dec.get("source") or "")
+        if src == "provider":
+            counts["provider"] = counts.get("provider", 0) + 1
+        elif dec.get("kind") == "explore" and dec.get("confidence") and not dec.get("candidates"):
+            counts["provider"] = counts.get("provider", 0) + 1
+        else:
+            counts["deterministic"] = counts.get("deterministic", 0) + 1
+    provider_used = counts.get("provider", 0) > 0
+    return {
+        "provider_used": provider_used,
+        "mode": "provider_plugin" if provider_used else "deterministic",
+        "step_source_counts": counts,
+        "note": ("workspace ui_planner 插件参与了部分决策(可能含 LLM)"
+                 if provider_used else "全程确定性规划(精确/同义/子串匹配),未使用 LLM"),
+    }
 
 
 def run(args) -> dict:
@@ -46,7 +147,10 @@ def run(args) -> dict:
     run_dir.mkdir(parents=True, exist_ok=True)
     if missing:
         return {"status": "NEEDS_INPUT", "missing_information": missing, "run_id": run_id}
-    plan = build_agent_plan(request)
+    # 编译用例直连:调用方已完成确定性解析,直接把 plan 交进来执行,
+    # 不再用散文正则二次解析(否则 steps 契约等于白立)。
+    injected_plan = getattr(args, "plan", None)
+    plan = injected_plan if injected_plan is not None else build_agent_plan(request)
     if plan.clarifications:
         return {
             "status": "NEEDS_INPUT",
@@ -54,7 +158,20 @@ def run(args) -> dict:
             "plan": plan.to_dict(),
             "clarifications": plan.clarifications,
         }
-    if plan.unresolved_expectations:
+    # 未解析预期的处理(诚实、不假通过、也不过度拦截):
+    # 旧行为:只要有任一条预期没抽成断言,就在开浏览器前整轮硬卡 NEEDS_INPUT,
+    #         且 --answer 补的话会被同一解析器重新解析、还是抽不出 → 等于死锁。
+    # 新行为:只有当**一条可判断言都没有**(无 oracle 可绑)且没有可观察动作时,
+    #         才判 NEEDS_INPUT(确实无从验证)。只要存在至少一条可绑断言,就照常真跑,
+    #         把未解析的预期作为**非阻断的 unverified 记录**带进报告(结尾按 INCONCLUSIVE
+    #         呈现,绝不冒充 PASS)。这既修了"问了也解不开"的死锁,又守住"不假通过"。
+    has_bindable_oracle = bool(plan.oracles)
+    has_observable_action = any(
+        item.get("action") in {"observe", "open_first_record", "select_first_row",
+                                "switch_tabs", "go_to_page", "reach", "click"}
+        for item in plan.actions
+    )
+    if plan.unresolved_expectations and not (has_bindable_oracle or has_observable_action):
         return {"status": "NEEDS_INPUT", "run_id": run_id, "plan": plan.to_dict(),
                 "missing_information": [{
                     "field": "expected_result",
@@ -63,141 +180,124 @@ def run(args) -> dict:
                 } for item in plan.unresolved_expectations]}
     session = args.session or ""
     profile = _profile_for_url(workspace, args.url)
+    credential_site = profile.credential_site if profile else ""
+    creds = site_credentials(credential_site) if credential_site else {}
+    session_source = "explicit" if session else "none"
     if profile and not args.no_session_refresh:
         try:
-            session = ensure_session(profile, site_credentials(profile.site), session_file=session)
+            session = ensure_session(profile, creds, session_file=session)
+            session_source = "ensure_session" if session else session_source
         except (LoginError, OSError, ValueError) as exc:
             return {"status": "AUTH_REQUIRED", "reason": str(exc), "run_id": run_id,
-                    "plan": plan.to_dict()}
+                    "login": login_preflight(profile, creds), "plan": plan.to_dict()}
     elif session and not Path(session).is_file():
         return {"status": "AUTH_REQUIRED", "reason": "session file does not exist", "run_id": run_id,
                 "plan": plan.to_dict()}
-    reusable_asset = find_reusable_asset(workspace, plan.to_dict())
+    # 缺陷6:凭据登录拿不到 session 时,回退到已沉淀的登录态(profile .auth / discovered),
+    # 不再无视上次人工登录结果反复要求登录。优先级在 _resolve_session 内保证。
+    if not session or not Path(session).is_file():
+        resolved = _resolve_session(workspace, args.session or "", profile)
+        session = resolved["session"]
+        session_source = resolved["source"]
+    reusable_asset = None if injected_plan is not None else find_reusable_asset(workspace, plan.to_dict())
     if reusable_asset:
         plan.actions = list((reusable_asset.get("payload") or {}).get("actions") or plan.actions)
         plan.oracles = list((reusable_asset.get("payload") or {}).get("oracles") or plan.oracles)
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=not args.headed)
-        context_args = {"storage_state": session} if session else {}
-        context = browser.new_context(**context_args)
-        page = context.new_page()
-        api_events = []
-
-        def capture_response(response):
-            if response.request.resource_type not in {"xhr", "fetch"}:
-                return
-            event = {
-                "method": response.request.method,
-                "url": response.url,
-                "status": response.status,
-                "resource_type": response.request.resource_type,
-            }
-            try:
-                event["content_type"] = response.headers.get("content-type", "")
-            except Exception:
-                event["content_type"] = ""
-            if "json" in event["content_type"].lower():
-                try:
-                    event["body"] = summarize_api_payload(response.json())
-                except Exception:
-                    event["body"] = "[unavailable]"
-            api_events.append(event)
-
-        page.on("response", capture_response)
+    from core.browser_session import SessionOptions, open_session
+    with open_session(SessionOptions(headless=not args.headed,
+                                     storage_state=session or None)) as browser_session:
+        context = browser_session.context
+        page = browser_session.page
+        # 统一证据模型:与 ui_test 共用同一采集器,每步带 step_id + 请求体 + 响应体。
+        collector = ApiEventCollector().attach(context)
+        collector.begin_step("page-load", {"action": "page", "target": plan.url})
         page.goto(plan.url, wait_until="domcontentloaded", timeout=20000)
         if looks_like_login(page):
             if not args.interactive_login:
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED", "reason": "login page detected", "run_id": run_id,
                         "plan": plan.to_dict()}
             if not args.headed:
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED",
                         "reason": "login page detected; rerun with --headed for one-time human handoff",
                         "run_id": run_id, "plan": plan.to_dict()}
             if not wait_for_human_login(page):
-                context.close()
-                browser.close()
                 return {"status": "AUTH_REQUIRED", "reason": "human login timed out", "run_id": run_id,
                         "plan": plan.to_dict()}
             discovered_session = workspace / ".auth" / "discovered-session.json"
             discovered_session.parent.mkdir(parents=True, exist_ok=True)
             context.storage_state(path=str(discovered_session))
-        runtime = AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
-                               write_scope=request.write_scope, max_steps=args.max_steps)
-        execution = runtime.run(page, plan, run_dir / "evidence").to_dict()
-        if "api" in plan.requested_layers:
-            api_path = run_dir / "evidence" / "api-events.json"
-            api_path.write_text(json.dumps(api_events, ensure_ascii=False, indent=2), encoding="utf-8")
-            execution.setdefault("evidence", []).append(str(api_path))
-        context.close()
-        browser.close()
+        def _make_runtime():
+            return AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
+                                write_scope=request.write_scope, max_steps=args.max_steps,
+                                collector=collector)
+
+        scenario_matrix = None
+        if getattr(args, "scenarios", False):
+            # 场景执行闭环:逐条只读真跑、分别报告(复用同一已登录 context/page)。
+            # 写操作场景绝不执行(risk_policy=read_only + driver 内跳过 双保险)。
+            from core.ui_agent.scenario_runner import run_scenarios
+            drafts = scenario_execution_drafts(request)
+            scenario_matrix = run_scenarios(
+                page=page, request=request, scenario_drafts=drafts,
+                run_dir=run_dir, runtime_factory=_make_runtime,
+            )
+            happy = next((row for row in scenario_matrix["scenarios"]
+                          if row.get("scenario") == "happy_path"), None)
+            happy_dir = run_dir / "scenarios" / "happy_path" / "evidence"
+            happy_trace = happy_dir / "trace.json"
+            if happy_trace.is_file():
+                execution = json.loads(happy_trace.read_text(encoding="utf-8"))
+            else:
+                execution = {"status": (happy or {}).get("verdict", "INCONCLUSIVE"),
+                             "assertions": [], "evidence": [], "error": (happy or {}).get("error", "")}
+        else:
+            runtime = _make_runtime()
+            execution = runtime.run(page, plan, run_dir / "evidence").to_dict()
+        # 统一证据落盘:原始 body 在 api-bodies/,列表只带摘要与 body_path。
+        flushed = collector.flush(run_dir / "evidence")
+        if "api" in plan.requested_layers or collector.events:
+            execution.setdefault("evidence", []).append(str(flushed["path"]))
     hardening = harden_run(workspace=workspace, plan=plan.to_dict(), result=execution) \
         if request.persist_regression else {
             "status": "NOT_SAVED",
             "message": "即时测试默认不沉淀回归资产；使用 --save-regression 可保存成功轨迹",
         }
     layer_status = {"ui": {"status": execution["status"], "evidence": execution.get("evidence", [])}}
+    api_kinds = {"api_request", "api_status", "api_field", "api_state", "api_value",
+                 "api_params", "api_absent", "api_observed"}
+    db_kinds = {"db_scalar", "db_row_exists", "db_observed"}
     if "api" in plan.requested_layers:
-        api_events = []
-        api_file = run_dir / "evidence" / "api-events.json"
-        if api_file.is_file():
-            api_events = json.loads(api_file.read_text(encoding="utf-8"))
-        api_oracles = [item for item in plan.oracles if item.get("kind") in {"api_status", "api_observed"}]
-        api_field_oracles = [item for item in plan.oracles if item.get("kind") == "api_field"]
-        status_expectation = next((item for item in api_oracles if item.get("kind") == "api_status"), None)
-        if status_expectation:
-            expected_status = int(status_expectation["value"])
-            matching = [item for item in api_events if int(item.get("status") or 0) == expected_status]
-            api_verdict = "PASSED" if matching else "FAILED"
-        elif api_events:
-            api_verdict = "OBSERVED"
-        else:
-            api_verdict = "INCONCLUSIVE"
-        field_results = []
-        for oracle in api_field_oracles:
-            matches = [event for event in api_events if isinstance(event.get("body"), (dict, list))]
-            actual_values = [extract_scalar(event["body"], oracle["path"]) for event in matches]
-            passed = any(str(value) == str(oracle["value"]) for value in actual_values)
-            field_results.append({"path": oracle["path"], "expected": oracle["value"],
-                                  "actual": actual_values, "passed": passed})
-        if field_results and not all(item["passed"] for item in field_results):
-            api_verdict = "FAILED"
-        elif field_results:
-            api_verdict = "PASSED"
-        layer_status["api"] = {
-            "status": api_verdict,
-            "events": len(api_events),
-            "field_results": field_results,
-            "message": "captured browser XHR/fetch metadata; response-body assertions require an explicit oracle",
-        }
+        api_oracles = [item for item in plan.oracles
+                       if item.get("proof") == "api" or item.get("kind") in api_kinds]
+        layer_status["api"] = evaluate_api_layer(api_oracles, collector.events)
     if "db" in plan.requested_layers:
-        db_oracle = next((item for item in plan.oracles if item.get("kind") == "db_scalar"), None)
-        layer_status["db"] = db_scalar_check(
-            workspace,
-            table=db_oracle["table"], column=db_oracle["column"], expected=db_oracle["value"],
-        ) if db_oracle else {
-            "status": "NEEDS_CONFIG",
-            "message": "database verification requires a workspace DB connector and an explicit data oracle",
-        }
+        db_oracles = [item for item in plan.oracles
+                      if item.get("proof") == "db" or item.get("kind") in db_kinds]
+        layer_status["db"] = evaluate_db_layer(db_oracles, workspace)
     if "event" in plan.requested_layers:
         layer_status["event"] = event_readiness(workspace)
     readiness = connector_readiness(workspace)
     cross_layer = cross_layer_plan(workspace, plan.requested_layers)
+    # 连接器"可用"只说明环境就绪,不能覆盖真正的 PASSED/FAILED 判定。
     for layer in ("db", "event"):
-        if layer in plan.requested_layers and readiness[layer]["status"] == "AVAILABLE":
-            layer_status[layer]["status"] = "READY"
-            layer_status[layer]["message"] = readiness[layer]["message"]
-    layer_blockers = [
-        layer for layer, value in layer_status.items()
-        if layer != "ui" and value.get("status") in {"FAILED", "NEEDS_CONFIG", "INCONCLUSIVE"}
-    ]
-    if layer_blockers and execution.get("status") == "PASSED":
+        if layer not in plan.requested_layers:
+            continue
+        current = layer_status.get(layer) or {}
+        if readiness[layer]["status"] != "AVAILABLE" or current.get("results"):
+            continue
+        current["status"] = "READY"
+        current["message"] = readiness[layer]["message"]
+        layer_status[layer] = current
+    failed_layers = [layer for layer, value in layer_status.items()
+                     if layer != "ui" and value.get("status") == "FAILED"]
+    blocking_layers = [layer for layer, value in layer_status.items()
+                       if layer != "ui" and value.get("blocks")]
+    if failed_layers and execution.get("status") == "PASSED":
+        execution["status"] = "FAILED"
+        execution["error"] = "cross-layer expectation failed: " + ", ".join(failed_layers)
+    elif blocking_layers and execution.get("status") == "PASSED":
         execution["status"] = "INCONCLUSIVE"
-        execution["error"] = "cross-layer evidence incomplete: " + ", ".join(layer_blockers)
+        execution["error"] = "cross-layer evidence incomplete: " + ", ".join(blocking_layers)
     visual = {"status": "NOT_REQUESTED"}
     if any(term in request.instruction.lower() for term in ("视觉", "截图", "布局", "样式", "visual", "layout")):
         from core.visual_gate import compare
@@ -219,6 +319,7 @@ def run(args) -> dict:
               "execution": execution, "layers": layer_status, "hardening": hardening,
               "capabilities": {
                   "scenarios": generate_scenarios(request.instruction),
+                  "scenario_drafts": scenario_execution_drafts(request),
                   "connector_readiness": readiness,
                   "cross_layer_plan": cross_layer,
                   "visual": visual,
@@ -226,9 +327,29 @@ def run(args) -> dict:
                   "history": history_summary(workspace),
               },
               "report_dir": str(run_dir)}
+    if scenario_matrix is not None:
+        report["scenario_matrix"] = scenario_matrix
+        # 缺陷1 修复:区分"主流程结果"与"本次全部要求的结果"。
+        # happy_path_status 保留主流程单条结果;report["status"] 改读整体聚合,
+        # 存在必测场景失败/未完成时整体绝不显示全量 PASSED。
+        report["happy_path_status"] = execution["status"]
+        report["status"] = aggregate_scenario_status(scenario_matrix)
     report["asset_reused"] = bool(reusable_asset)
     if reusable_asset:
         report["asset_id"] = reusable_asset.get("asset_id")
+    # 未解析预期:不阻断执行,但如实带进报告(unverified,按 INCONCLUSIVE 口径呈现,
+    # 绝不冒充 PASS)。读者一眼可见"哪些预期没能客观判定、需要人工补标准或补绑定"。
+    if plan.unresolved_expectations:
+        report["unverified_expectations"] = {
+            "status": "INCONCLUSIVE",
+            "items": list(plan.unresolved_expectations),
+            "note": "这些预期未能抽成可判断言,本轮未验证;其余可绑断言已真实执行判定。",
+        }
+    # 缺陷6:诚实标注本次运行的来源——登录态从哪来、规划用确定性还是插件/LLM。
+    report["provenance"] = {
+        "session_source": session_source,
+        "planning": _summarize_planning_source(execution),
+    }
     (run_dir / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
 
@@ -246,6 +367,8 @@ def main() -> int:
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
     parser.add_argument("--max-steps", type=int, default=20)
+    parser.add_argument("--scenarios", action="store_true",
+                        help="场景执行闭环:逐条只读执行主流程/异常/边界场景并分别报告(写场景不自动执行)")
     parser.add_argument("--headed", action="store_true")
     persistence = parser.add_mutually_exclusive_group()
     persistence.add_argument("--save-regression", action="store_true",
@@ -258,7 +381,13 @@ def main() -> int:
     args.no_persist = not args.save_regression
     report = run(args)
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["status"] == "PASSED" else 4 if report["status"] in {"NEEDS_INPUT", "AUTH_REQUIRED", "BLOCKED"} else 1
+    status = report["status"]
+    # 退出码:只有整体 PASSED 才 0;PARTIAL/未完成类非 0(CI 可据此阻断),FAILED → 1。
+    if status == "PASSED":
+        return 0
+    if status in {"NEEDS_INPUT", "AUTH_REQUIRED", "BLOCKED", "PARTIAL"}:
+        return 4
+    return 1
 
 
 if __name__ == "__main__":

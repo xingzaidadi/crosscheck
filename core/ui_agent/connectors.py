@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.sqlsafe import ident
+
 
 def load_workspace_connector(workspace: str | Path, kind: str) -> dict[str, Any] | None:
     root = Path(workspace).resolve()
@@ -73,7 +75,7 @@ def db_scalar_check(workspace: str | Path, *, table: str, column: str, expected:
     if client is None:
         return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured"}
     try:
-        query = f"SELECT {column} AS value FROM {table}"
+        query = f"SELECT {ident(column, label='column')} AS value FROM {ident(table, label='table')}"
         if where:
             query += f" WHERE {where}"
         query += " LIMIT 1"
@@ -81,6 +83,45 @@ def db_scalar_check(workspace: str | Path, *, table: str, column: str, expected:
         actual = rows[0].get("value") if rows else None
         return {"status": "PASSED" if str(actual) == str(expected) else "FAILED",
                 "actual": actual, "expected": expected, "table": table, "column": column}
+    finally:
+        client.close()
+
+
+def _sql_literal(value: Any) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def db_row_exists(workspace: str | Path, *, table: str,
+                  where: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read-only existence check: ``SELECT COUNT(*)`` with validated identifiers.
+
+    Values are escaped as SQL literals; table/column names go through
+    ``validate_sql_identifier`` so a compiled case cannot inject structure.
+    """
+    from core.security import validate_sql_identifier
+    validate_sql_identifier(table, label="table")
+    conditions = dict(where or {})
+    for column in conditions:
+        validate_sql_identifier(column, label="column")
+    client = db_connector(workspace)
+    if client is None:
+        return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured",
+                "table": table, "where": conditions}
+    try:
+        query = f"SELECT COUNT(*) AS value FROM {ident(table, label='table')}"
+        if conditions:
+            query += " WHERE " + " AND ".join(
+                f"{ident(column, label='column')} = {_sql_literal(value)}"
+                for column, value in conditions.items())
+        rows = client.query(query)
+        first = rows[0] if rows else {}
+        count = int(first.get("value", first.get("VALUE")) or 0)
+        return {"status": "PASSED" if count > 0 else "FAILED",
+                "actual": count, "table": table, "where": conditions}
     finally:
         client.close()
 

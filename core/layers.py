@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from typing import Any
 
 CATS = ("three", "api_db", "ui_only", "todo")
@@ -24,8 +26,8 @@ def _load_rules() -> dict:
         p = config_dir() / "layer_keywords.yaml"
         if p.exists():
             return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("layers._load_rules", exc)
     return {}
 
 

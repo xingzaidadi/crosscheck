@@ -1,6 +1,8 @@
 """Safe, read-only browser exploration for unresolved UI assertion candidates."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import hashlib
 import json
 import time
@@ -10,6 +12,7 @@ from typing import Any
 from core.asset_pipeline import create_candidate
 from core.asset_store import AssetStore
 from core.exploration_actions import build_action_candidates
+from core.wait_policy import WAIT, pause
 
 
 def _safe_name(value: str) -> str:
@@ -28,7 +31,8 @@ def _resolve_session(workspace: Path, session: str) -> Path | None:
         except ValueError:
             try:
                 candidate.relative_to(Path.cwd().resolve())
-            except ValueError:
+            except ValueError as exc:
+                observe_swallowed("browser_explorer._resolve_session", exc)
                 continue
         if candidate.is_file():
             return candidate
@@ -55,15 +59,13 @@ def explore_task(task: dict[str, Any], *, workspace: str | Path, output: str | P
         return {**task, "status": "WAITING_FOR_INPUT", "error": "session is missing or outside workspace"}
     started = time.time()
     try:
-        from playwright.sync_api import sync_playwright
+        from core.browser_session import SessionOptions, open_session
 
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
-            context_args = {"storage_state": str(session)} if session else {}
-            context = browser.new_context(**context_args)
-            page = context.new_page()
+        options = SessionOptions(headless=True, storage_state=str(session) if session else None)
+        with open_session(options) as browser_session:
+            page = browser_session.page
             response = page.goto(page_url, wait_until="domcontentloaded", timeout=timeout_ms)
-            page.wait_for_timeout(800)
+            pause(page, WAIT.render)
             screenshot = evidence_dir / "before.png"
             html = evidence_dir / "page.html"
             dom = evidence_dir / "dom.txt"
@@ -78,8 +80,6 @@ def explore_task(task: dict[str, Any], *, workspace: str | Path, output: str | P
             # but no click is performed until a reviewed replay binding exists.
             status_code = response.status if response else None
             final_url = page.url
-            context.close()
-            browser.close()
     except Exception as exc:  # noqa: BLE001
         return {**task, "status": "EXPLORATION_ERROR", "error": str(exc)[:500],
                 "duration_s": round(time.time() - started, 3)}
