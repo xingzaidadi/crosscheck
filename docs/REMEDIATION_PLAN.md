@@ -173,3 +173,25 @@ python scripts/gen_module_map.py --check
 ```
 
 `ci_parity.py` 依次执行:全量 pytest → 脚本式测试闸门 → 零业务检查;任一失败即非零退出。
+
+## 10. 增量能力(整改完成后追加)
+
+整改 P0–P6 关闭后,按"不依赖外部输入"原则继续补齐的能力。它们不改变原有验收基线,各自带独立回归。
+
+**熔断交接单门禁**:见 3. P1 节。`quality-gate` 默认对被解除前的交接单判阻塞,`crosscheck handoff-resolve` 记录处理人与原因后放行。
+
+**接口级差分测试**:`core/differential.py` + `crosscheck diff --old <json> --new <json>`,用于迁移/重构时对比旧实现与新实现的响应体或落库文档:
+
+```bash
+crosscheck diff --old before.json --new after.json \
+  --ignore '$.request_id' --ignore '$.items[*].updated_at' \
+  --unordered '$.tags' --tolerance 0.01 --output diff_report.json
+```
+
+- 差异按 JSON 路径定位(`$.a.b[1]`),类型区分 `value/type/missing/length/list` 五类,不会把布尔和整数混为一谈。
+- `--ignore` 按完整路径匹配,`[*]` 可匹配任意下标,命中即整棵子树跳过(计入 `ignored` 计数)。
+- `--unordered` 把列表按多重集合比较:顺序不同不算差异,重复元素数量不同算差异。
+- `--tolerance` 只作用于数值,吸收浮点噪声。
+- 报告按路径+类型排序,可直接进 CI;有差异 exit 2。与截图比对(`visual-compare`)互补:一个比结构化输出,一个比像素。
+
+**验收**:`python -m pytest tests/test_differential.py tests/test_handoff_resolution_gate.py -q`(实际 19 passed)。

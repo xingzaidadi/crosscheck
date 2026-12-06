@@ -393,6 +393,13 @@ def build_parser() -> argparse.ArgumentParser:
     gate = sub.add_parser("feature-gate", help="评估冻结的功能级 100%% 验收门禁")
     gate.add_argument("manifest")
     gate.add_argument("results")
+    diff_outputs = sub.add_parser("diff", help="新旧输出接口级差分(忽略噪声/容差/无序列表)")
+    diff_outputs.add_argument("--old", required=True)
+    diff_outputs.add_argument("--new", required=True)
+    diff_outputs.add_argument("--ignore", action="append", default=[])
+    diff_outputs.add_argument("--unordered", action="append", default=[])
+    diff_outputs.add_argument("--tolerance", type=float, default=0.0)
+    diff_outputs.add_argument("--output")
     visual = sub.add_parser("visual-compare", help="比较视觉 baseline 与实际截图")
     visual.add_argument("reference")
     visual.add_argument("actual")
@@ -647,6 +654,9 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/task.py", args.arguments)
     if args.command == "feature-gate":
         return _run("scripts/feature_gate.py", [args.manifest, args.results])
+    if args.command == "diff":
+        return _run("scripts/diff_outputs.py", _forward(args, ["old", "new", "ignore", "unordered",
+                                                                "tolerance", "output"]))
     if args.command == "visual-compare":
         values = [args.reference, args.actual, "--threshold", str(args.threshold)]
         for mask in args.mask:
