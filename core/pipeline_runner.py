@@ -7,8 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from core.observability import observe_swallowed
 from core.interfaces import CaseResult, Verdict
 from core.suite_compiler import plan_hash
+from core.failure_class import classify_verdict
+from core.run_budget import RunBudget
 from core.circuit_breaker import (
     BreakerPolicy,
     BreakerState,
@@ -38,6 +41,7 @@ def run_pipeline(
     run_id: str | None = None,
     environment: str = "unknown",
     breaker_policy: BreakerPolicy | None = None,
+    budget: RunBudget | None = None,
 ) -> PipelineOutcome:
     root = Path(run_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -104,6 +108,14 @@ def run_pipeline(
         completed[spec.case_id] = {"verdict": result.verdict.value, "cleanup_ok": result.cleanup_ok,
                                    "result": _result_to_dict(result)}
         _save_checkpoint(checkpoint, completed)
+
+        if budget is not None:
+            budget.record(classify_verdict(result.verdict.value, cleanup_ok=result.cleanup_ok))
+            over_budget = budget.exceeded()
+            if over_budget:
+                if registry is not None:
+                    registry.set_run_status(registry_run_id, "stopped")
+                return PipelineOutcome(results, True, f"run budget exceeded: {over_budget}")
 
         if breaker_policy is not None and breaker_state is not None:
             tripped = _observe_and_maybe_handoff(
@@ -193,8 +205,8 @@ def _failure_class_for(result: CaseResult):
         try:
             from core.failure_class import FailureClass
             return FailureClass(result.failure_class)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            observe_swallowed("pipeline_runner._failure_class_for", exc)
     return classify_verdict(result.verdict.value, cleanup_ok=result.cleanup_ok)
 
 

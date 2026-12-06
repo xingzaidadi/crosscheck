@@ -10,6 +10,7 @@ import re
 import unicodedata
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.ui_test_intake import _SEMANTICS
 
 
@@ -471,8 +472,8 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             row = table.locator("tbody tr").first
             try:
                 row.wait_for(state="visible", timeout=8000)
-            except Exception:
-                pass
+            except Exception as exc:
+                observe_swallowed("ui_exec._execute_structured_action", exc)
             # 行内"进入详情"的可点控件定位(真实系统该控件常是 <button> 非 <a>):
             # 一行里可能有多个"查看"(如"关联信息:查看"=信息弹窗,"操作列:查看"=进入详情页)。
             # 过去取全页首个可见"查看",会误点到信息弹窗(只弹 toast、不进详情)。

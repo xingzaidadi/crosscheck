@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from typing import Any
 
 # 终态关键字 → (owner, 泛化说明)。owner ∈ tool/env/product/defect;PASS 返回 None(不入清单)
@@ -52,8 +54,8 @@ def _load_refine() -> list[dict]:
         p = config_dir() / "env_needs_rules.yaml"
         if p.exists():
             return yaml.safe_load(p.read_text(encoding="utf-8")) or []
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("envneeds._load_refine", exc)
     return []
 
 

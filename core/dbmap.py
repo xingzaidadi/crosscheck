@@ -6,6 +6,9 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+from core.sqlsafe import ident
+
 import json
 
 _STATE_HINT = ("status", "state", "stage", "type", "mode", "flag", "kind")
@@ -30,12 +33,13 @@ def schema_map(db, prefix: str = "", max_values: int = 40) -> dict:
             if any(k in low for k in _STATE_HINT):
                 try:
                     rows = db.query(
-                        f"SELECT DISTINCT {c} AS v FROM {t} WHERE {c} IS NOT NULL AND {c}<>'' LIMIT {int(max_values)}")
+                        f"SELECT DISTINCT {ident(c, label='column')} AS v FROM {ident(t, label='table')} "
+                        f"WHERE {ident(c, label='column')} IS NOT NULL AND {ident(c, label='column')}<>'' LIMIT {int(max_values)}")
                     vals = [r["v"] for r in rows]
                     if vals:
                         states[c] = vals
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("dbmap.schema_map", exc)
         out[t] = {"columns": list(cons.keys()), "enums": enums, "state_fields": states}
     return out
 
@@ -51,7 +55,8 @@ def save_schema_map(db_name: str, mp: dict):
 def state_values(db, table: str, column: str, max_values: int = 40) -> list:
     """某状态字段的真实取值(状态机地图)。"""
     rows = db.query(
-        f"SELECT DISTINCT {column} AS v FROM {table} WHERE {column} IS NOT NULL AND {column}<>'' LIMIT {int(max_values)}")
+        f"SELECT DISTINCT {ident(column, label='column')} AS v FROM {ident(table, label='table')} "
+        f"WHERE {ident(column, label='column')} IS NOT NULL AND {ident(column, label='column')}<>'' LIMIT {int(max_values)}")
     return [r["v"] for r in rows]
 
 

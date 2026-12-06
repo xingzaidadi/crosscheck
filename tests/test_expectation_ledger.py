@@ -222,7 +222,7 @@ def test_report_renders_expectation_ledger_and_capability_demand(tmp_path: Path)
 
     report = render_summary(run_dir).read_text(encoding="utf-8")
 
-    assert "预期台账（能力需求）" in report
+    assert "预期台账（框架能力缺口）" in report
     assert "预期覆盖 1/2" in report and "可判定 1" in report
     assert "提示“请选择数据”" in report
     assert "校验提示/报错文案" in report and "validation_message" in report

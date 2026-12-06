@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .interfaces import CaseResult, Verdict
 from .failure_class import classify_verdict
+from .observability import swallowed_snapshot
 
 _LABEL = {
     Verdict.PASS: "通过", Verdict.FAIL: "失败", Verdict.ENV_ERROR: "环境错",
@@ -55,6 +56,8 @@ class Reporter:
             "cleanup_failed": sum(1 for r in self.results if not r.cleanup_ok),
             "failure_classes": failure_classes,
             "phase_verdicts": phase_verdicts,
+            # 被静默吞掉的异常不再无声:按调用点计数并留样本,排障时能定位"哪一步被降级了"。
+            "swallowed_events": swallowed_snapshot(),
         }
 
     def render(self) -> str:

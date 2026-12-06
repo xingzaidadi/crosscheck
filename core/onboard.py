@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import time
+from core.observability import observe_swallowed
 from core.wait_policy import WAIT, pause
 from pathlib import Path
 from typing import Any, Callable
@@ -96,8 +97,8 @@ def inspect_workspace(site: str, db_name: str | None = None) -> dict:
             import yaml
             login_mode = ((yaml.safe_load(prof_path.read_text(encoding="utf-8")) or {})
                           .get("login") or {}).get("mode", "")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("onboard.inspect_workspace", exc)
     kb = kb_dir()
     return {
         "profile": prof_path.exists(),
@@ -348,7 +349,7 @@ def _default_relogin(site: str, session_file: str | None) -> str | None:
     if profile.login.mode != "credential" or not profile.login.steps:
         return None
     creds = site_credentials(site)
-    missing = missing_credential_keys(profile.login.steps, creds)
+    missing = missing_credential_keys(profile.login.steps, creds, site=profile.credential_site)
     if missing:
         raise LoginError("无法自动续登:缺凭据 " + ", ".join(
             f"VTA_CRED_{_env_site_key(site)}__{key.upper()}" for key in missing))

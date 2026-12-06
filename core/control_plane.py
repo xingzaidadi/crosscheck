@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.knowledge import KnowledgeBase
 
 
@@ -21,8 +22,8 @@ def snapshot(workspace: str | Path) -> dict[str, Any]:
         if score_path.is_file():
             try:
                 score = json.loads(score_path.read_text(encoding="utf-8"))
-            except ValueError:
-                pass
+            except ValueError as exc:
+                observe_swallowed("control_plane.snapshot", exc)
         suites.append({"suite_id": directory.name, "total": score.get("total"),
                        "ready": score.get("execution_ready", score.get("ready")),
                        "score": score.get("average_score")})

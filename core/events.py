@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import time
 
+from core.sqlsafe import ident
 from core.verifier import _dig, _MISSING
 
 
@@ -53,7 +54,7 @@ def _db_count(db, cfg: dict, marker: str, vars: dict | None) -> int:
     where = cfg["where"].replace("{{AUTOTEST_标记值}}", marker)
     for k, v in (vars or {}).items():
         where = where.replace("{{" + k + "}}", str(v))
-    return db.query(f"SELECT COUNT(*) AS c FROM {cfg['table']} WHERE {where}")[0]["c"]
+    return db.query(f"SELECT COUNT(*) AS c FROM {ident(cfg['table'], label='table')} WHERE {where}")[0]["c"]
 
 
 def check_events(asserts: list[dict], *, marker: str, vars: dict | None = None, db=None,

@@ -11,16 +11,19 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from adapters.api_adapter import ApiAdapter  # 仅作类型标注;构造一律走 connectors.make_adapter
+from core.observability import observe_swallowed
+from core.sqlsafe import ident
 from core.cleaner import Cleaner
 from core.connectors import make_adapter
 from core.interfaces import CaseResult, DbAssertion, Expected, TestCase, Verdict
 from core.marker import make_marker
 from core.snapshot import SnapshotGuard
 from core.verifier import Verifier, _dig, _eq, _MISSING
-from db.client import DbClient
+if TYPE_CHECKING:
+    from adapters.api_adapter import ApiAdapter  # 仅作类型标注;构造一律走 connectors.make_adapter
+    from db.client import DbClient
 
 
 def _render_where(where: str, vars: dict) -> str:
@@ -33,7 +36,8 @@ def _render_where(where: str, vars: dict) -> str:
 
 def _db_scalar(db: DbClient, table: str, column: str, where: str):
     """查库取一个标量(column 可为表达式如 MAX(id)+999999);无行返回 None。"""
-    rows = db.query(f"SELECT {column} AS v FROM {table} WHERE {where}")
+    rows = db.query(  # sql-ok: column 允许表达式(如 MAX(id)+1),只在 workspace 配置里出现
+        f"SELECT {column} AS v FROM {ident(table, label='table')} WHERE {where}")
     return rows[0]["v"] if rows else None
 
 
@@ -78,7 +82,7 @@ def _run_prep_step(prep: dict, adapter, db: DbClient, vars: dict) -> tuple[list[
             sql = _render_where(str(raw_sql), vars)
             head = sql.lstrip()[:6].upper()
             if head.startswith(("UPDATE", "DELETE")) and " WHERE " not in f" {sql.upper()} ":
-                env.append(f"db_exec 拒绝无 WHERE 的 {head.strip()}: {sql[:60]}")
+                env.append(f"db_exec 拒绝无 WHERE 的 {head.strip()}: {sql[:60]}")  # sql-ok: 仅拼错误信息
                 continue
             try:
                 n = db.execute_write(sql)
@@ -163,7 +167,7 @@ def _db_assert_layer(case: TestCase, db: DbClient, marker: str, vars: dict | Non
             where = where.replace("{{" + k + "}}", str(v))
         tables.append(a.table)
         try:
-            got_rows = db.query(f"SELECT * FROM {a.table} WHERE {where}")
+            got_rows = db.query(f"SELECT * FROM {ident(a.table, label='table')} WHERE {where}")
         except Exception as e:  # noqa: BLE001
             ok_all = False
             rows.append([a.table, where, a.row_count, f"查询失败:{e}", "—", "—", "—", "✗"])
@@ -511,8 +515,8 @@ def _dump_evidence(c: _WriteCtx, run_dir) -> dict:
                            ensure_ascii=False, indent=2, default=str), encoding="utf-8")
             data_ev.append("cases/" + c.spec.case_id + "/approve_response.json")
         evidence["data"] = data_ev
-    except Exception:  # noqa: BLE001  证据落盘失败不影响判定
-        pass
+    except Exception as exc:  # noqa: BLE001  证据落盘失败不影响判定
+        observe_swallowed("engine._dump_evidence", exc)
     return evidence
 
 
@@ -652,5 +656,5 @@ def _dump_audit(case_id: str, run_dir, audit: dict) -> None:
         case_dir.mkdir(parents=True, exist_ok=True)
         (case_dir / "audit.json").write_text(
             json.dumps(audit, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("engine._dump_audit", exc)

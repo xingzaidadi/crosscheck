@@ -22,7 +22,7 @@ def _agent_test_options() -> set[str]:
 
 
 def _crosscheck_subparser_options(command: str) -> set[str]:
-    src = (ROOT / "crosscheck_cli.py").read_text(encoding="utf-8")
+    src = (ROOT / "crosscheck_app" / "cli.py").read_text(encoding="utf-8")
     # 粗粒度:抓全文件里 <command 变量>.add_argument("--xxx") 的选项。
     # agent-test 子解析器变量名 agent_test;test 子解析器变量名 test。
     var = {"agent-test": "agent_test", "test": "test"}[command]
@@ -53,7 +53,7 @@ def test_agent_test_subcommand_is_switch_superset():
 
 def test_scenarios_is_forwarded_not_just_registered():
     """注册还不够,必须真的转发给 scripts/agent_test.py。检查转发点含 scenarios。"""
-    src = (ROOT / "crosscheck_cli.py").read_text(encoding="utf-8")
+    src = (ROOT / "crosscheck_app" / "cli.py").read_text(encoding="utf-8")
     # agent-test 分支:_forward 列表里含 "scenarios"
     assert re.search(r'_forward\(args,\s*\[[^\]]*"scenarios"', src, re.S), \
         "agent-test 分支应在 _forward 列表转发 scenarios"

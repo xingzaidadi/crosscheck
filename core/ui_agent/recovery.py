@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from core.observability import observe_swallowed
 from core.wait_policy import WAIT, pause
 from typing import Callable
 
@@ -55,8 +56,8 @@ def recover_and_click(page, label: str, *, attempts: int = 3,
                     page.keyboard.press("Escape")
                     pause(page, WAIT.micro)
                     event["recovery"] = "dismiss_overlay_with_escape"
-                except Exception:
-                    pass
+                except Exception as exc:
+                    observe_swallowed("recovery.recover_and_click", exc)
         events.append(event)
         if record:
             record(event)

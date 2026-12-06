@@ -13,6 +13,8 @@ headless、storage_state、录屏、viewport 参数靠复制粘贴保持一致,�
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -65,8 +67,8 @@ class BrowserSession:
 def _close_safely(target: Any) -> None:
     try:
         target.close()
-    except Exception:  # noqa: BLE001  关停失败不掩盖主流程异常
-        pass
+    except Exception as exc:  # noqa: BLE001  关停失败不掩盖主流程异常
+        observe_swallowed("browser_session._close_safely", exc)
 
 
 @contextmanager

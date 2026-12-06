@@ -249,5 +249,9 @@ def main() -> int:
     return 0 if stopped == 0 else 1
 
 
+DEPRECATED_ENTRY = "crosscheck <command>"  # 兼容入口;文档见 docs/DEPRECATIONS.md
+
 if __name__ == "__main__":
+    import warnings
+    warnings.warn(f"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md", DeprecationWarning, stacklevel=1)
     raise SystemExit(main())

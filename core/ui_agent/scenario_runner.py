@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from pathlib import Path
 from typing import Any, Callable
 
@@ -107,8 +109,8 @@ def run_scenarios(
             try:
                 page.goto(getattr(plan, "url", "") or str(getattr(request, "url", "")),
                           wait_until="domcontentloaded", timeout=20000)
-            except Exception:
-                pass
+            except Exception as exc:
+                observe_swallowed("scenario_runner.run_scenarios", exc)
             runtime = runtime_factory()
             execution = runtime.run(page, plan, evidence_dir)
             exec_dict = execution.to_dict() if hasattr(execution, "to_dict") else dict(execution)

@@ -17,6 +17,10 @@
 | `IMPLEMENTATION_STATUS.md` | 当前实现状态与验证等级 | 当前事实来源 |
 | `GENERAL_TOOL_ACCEPTANCE_RESULTS.md` | 自动生成的验收结果摘要 | 结果证据，避免手改 |
 | `UNIFIED_DOCUMENTATION_AND_IMPLEMENTATION_PLAN.md` | 跨计划的综合设计基线 | 仅在设计追溯时阅读 |
+| `REMEDIATION_PLAN.md` | P0–P6 框架整改方案与执行记录 | 核对整改进度时阅读 |
+| `BASELINE.md` | 整改基线数字与技术债预算 | 对比改动前后时阅读 |
+| `DEPRECATIONS.md` | 旧入口与已迁移模块的弃用说明 | 迁移脚本时阅读 |
+| `MODULE_MAP.md` | 由源码生成的模块职责地图 | 查模块时阅读,勿手改 |
 
 `GENERAL_TOOL_ACCEPTANCE_RESULTS.json` 是脚本生成的数据文件，不属于手工维护文档。`external-acceptance.example.yaml` 是外部验收输入模板，继续保留在 `docs/` 根目录便于调用。
 

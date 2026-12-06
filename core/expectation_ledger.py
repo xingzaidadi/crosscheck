@@ -7,7 +7,7 @@
 3. 没被覆盖的,属于哪一类**通用能力**缺失?
 
 台账因此是"用例驱动框架能力增长"的接口:业务用例只提供预期文本,
-台账把它折算成可排序的能力需求;框架按需求补能力,而不是逐条给业务用例打补丁。
+台账把它折算成可排序的能力缺口;框架按缺口补能力,而不是逐条给业务用例打补丁。
 
 本模块与业务无关:不包含任何业务字段、页面或表名,分类键是通用测试能力。
 """
@@ -252,7 +252,7 @@ def build_expectation_ledger(case: dict) -> dict:
 
 
 def aggregate_expectation_ledgers(ledgers: list[dict]) -> dict:
-    """把多份用例台账汇总成编译/运行级能力需求。"""
+    """把多份用例台账汇总成编译/运行级能力缺口。"""
     ledgers = [item for item in ledgers if isinstance(item, dict)]
     total = sum(int(item.get("total") or 0) for item in ledgers)
     covered = sum(int(item.get("covered") or 0) for item in ledgers)

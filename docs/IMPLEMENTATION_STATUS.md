@@ -2,7 +2,7 @@
 
 This status is the implementation-side companion to the design plans. A passing offline contract test is not external business acceptance.
 
-> Last updated: 2026-11-23 (tracks `00fa8ec`, 2026-11-20).
+> Last updated: 2026-12-06 (framework remediation P0–P6; see `docs/REMEDIATION_PLAN.md`).
 >
 > Overall maturity: **M2.5 — controlled repeatable execution, transitioning toward a production-grade regression platform.** Cross-layer UI/API/DB execution, deterministic replay, evidence gates and asset lifecycle are strong; the open fronts are external multi-system acceptance, the business Oracle model, and wiring the global circuit breaker into the execution loop. See `AI测试工具产品演进方案.md` for the scored breakdown (~66/100).
 

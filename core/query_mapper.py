@@ -35,6 +35,18 @@ class QueryMapper:
         self.alias: str = mapping.get("table_alias", "").strip()
         self.pk: str = mapping.get("pk", "id")
         self.joins: list[dict] = mapping.get("joins", []) or []
+        # 表/别名/主键会拼进 SQL(无法参数化),构造时就校验,
+        # 让不合法的 query_mapping 在加载期失败,而不是把 `x; DROP TABLE` 送进库。
+        from core.sqlsafe import ident
+        if self.table:
+            ident(self.table, label="mapping table")
+        if self.alias:
+            ident(self.alias, label="mapping table alias")
+        ident(self.pk, label="mapping primary key")
+        for join in self.joins:
+            ident(join.get("table", ""), label="join table")
+            if str(join.get("alias", "") or "").strip():
+                ident(join["alias"], label="join alias")
 
     @property
     def from_clause(self) -> str:

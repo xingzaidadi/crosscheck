@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import time
 from core.wait_policy import WAIT, pause
+from core.observability import notify, observe_swallowed
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
@@ -121,18 +122,19 @@ class Prober:
                     page.screenshot(path=path, full_page=False)
                     self.screenshots.append({"name": name, "path": path})
                 except Exception as e:  # noqa: BLE001
-                    print(f"  截图失败({name}): {e}")
+                    notify(f"  截图失败({name}): {e}", level=30)
                 # 同时存 DOM,供首跑时认检索栏控件(筛选下拉、查询按钮)的选择器
                 try:
                     (Path(self.artifacts_dir) / f"{stem}.html").write_text(
                         page.content(), encoding="utf-8")
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("prober.dump_dom", exc)
 
             # 重型 SPA(含 hash 路由)用 networkidle 更可靠;超时则退回 domcontentloaded
             try:
                 page.goto(page_url, wait_until="networkidle", timeout=30000)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("prober.goto_networkidle", exc, detail="退回 domcontentloaded")
                 page.goto(page_url, wait_until="domcontentloaded")
             pause(page, WAIT.list)
             shot("loaded")
@@ -143,7 +145,8 @@ class Prober:
                 try:
                     self.replay_results = _replay(page, replay_actions)
                 except Exception as e:  # noqa: BLE001
-                    print(f"  语义回放中断: {e}")
+                    notify(f"  语义回放中断: {e}", level=30)
+                    observe_swallowed("prober.replay", e)
                 page.wait_for_timeout(wait_ms)
                 shot("after_replay")
                 # 就地验字段(联动带出值 / 只读态)—— 页面还活着才能读
@@ -157,26 +160,28 @@ class Prober:
                 try:
                     from core.discovery.fields import read_validation_errors
                     self.validation_errors = read_validation_errors(page)
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
                     self.validation_errors = []
+                    observe_swallowed("prober.read_validation_errors", exc)
             elif actions:
                 from core.login import _run_steps
                 try:
                     _run_steps(page, actions, None, shot=shot)
                 except Exception as e:  # noqa: BLE001
-                    print(f"  检索动作执行中断(选择器可能需调整): {e}")
+                    notify(f"  检索动作执行中断(选择器可能需调整): {e}", level=30)
+                    observe_swallowed("prober.run_steps", e)
                 page.wait_for_timeout(wait_ms)
                 shot("after_search")
             elif record:
                 import sys as _sys
                 if _sys.stdin and _sys.stdin.isatty():
-                    print("【录制模式】在浏览器里完成一次检索,完成后回终端按回车…")
+                    notify("【录制模式】在浏览器里完成一次检索,完成后回终端按回车…")
                     try:
                         input()
                     except EOFError:
                         page.wait_for_timeout(wait_ms)
                 else:
-                    print(f"【录制模式】非交互环境:给你 {wait_ms}ms 操作窗口后收尾…")
+                    notify(f"【录制模式】非交互环境:给你 {wait_ms}ms 操作窗口后收尾…")
                     page.wait_for_timeout(wait_ms)
                 shot("after_search")
             else:
@@ -184,7 +189,8 @@ class Prober:
                     try:
                         page.click(trigger_selector, timeout=5000)
                     except Exception as e:  # noqa: BLE001
-                        print(f"  触发检索点击失败(选择器可能失效): {e}")
+                        notify(f"  触发检索点击失败(选择器可能失效): {e}", level=30)
+                        observe_swallowed("prober.trigger_click", e)
                 page.wait_for_timeout(wait_ms)
                 shot("after_search")
 
@@ -228,7 +234,8 @@ class Prober:
                             }""", extract)
                     shot("rendered")
                 except Exception as e:  # noqa: BLE001
-                    print(f"  DOM 抽取失败(检查 extract 规则): {e}")
+                    notify(f"  DOM 抽取失败(检查 extract 规则): {e}", level=30)
+                    observe_swallowed("prober.extract_dom", e)
 
             # 读指定选择器的页面文本(页签/按钮上的计数等),供"页面值↔库"校验(页面还活着)
             for sel in (value_selectors or []):
@@ -243,8 +250,8 @@ class Prober:
                 try:
                     Path(self.session_file).parent.mkdir(parents=True, exist_ok=True)
                     context.storage_state(path=self.session_file)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("prober.probe", exc)
 
             # 视频路径需在 close 前取句柄,close 后文件才落盘
             if self.video_dir:
@@ -283,7 +290,7 @@ class Prober:
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             page = context.pages[0] if context.pages else context.new_page()
             if self.video_dir:
-                print("  (existing 模式连的是已开浏览器,全程视频不可用;截图仍正常)")
+                notify("  (existing 模式连的是已开浏览器,全程视频不可用;截图仍正常)")
             return context, browser, page, False
 
         if self.launch_mode == "persistent":
@@ -293,7 +300,8 @@ class Prober:
             try:
                 context = p.chromium.launch_persistent_context(udd, channel=self.channel, **kwargs)
             except Exception as e:  # noqa: BLE001  真 Chrome 不在就退回 Chromium
-                print(f"  (真 Chrome 不可用,退回 Chromium: {e})")
+                notify(f"  (真 Chrome 不可用,退回 Chromium: {e})", level=30)
+                observe_swallowed("prober.chrome_fallback", e)
                 context = p.chromium.launch_persistent_context(udd, **kwargs)
             page = context.pages[0] if context.pages else context.new_page()
             self._seed_cookies(context)   # 首跑引种:把 .auth 里的 cookie 灌进新 profile
@@ -319,9 +327,10 @@ class Prober:
             cookies = state.get("cookies") or []
             if cookies:
                 context.add_cookies(cookies)
-                print(f"  (persistent 首跑:注入 {len(cookies)} 条 cookie 引种登录态)")
+                notify(f"  (persistent 首跑:注入 {len(cookies)} 条 cookie 引种登录态)")
         except Exception as e:  # noqa: BLE001
-            print(f"  (cookie 引种跳过: {e})")
+            notify(f"  (cookie 引种跳过: {e})", level=30)
+            observe_swallowed("prober.seed_cookies", e)
 
     def _on_response(self, response) -> None:  # playwright Response
         try:
@@ -353,8 +362,8 @@ class Prober:
                 status=response.status,
                 response_json=resp_json,
             ))
-        except Exception:  # noqa: BLE001  探针不能因单个响应异常而中断
-            pass
+        except Exception as exc:  # noqa: BLE001  探针不能因单个响应异常而中断
+            observe_swallowed("prober._on_response", exc)
 
     @staticmethod
     def _parse_query(url: str) -> dict[str, str]:
@@ -430,8 +439,8 @@ class Prober:
 
         try:
             context.route("**/*", handler)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("prober._install_capture_only", exc)
 
     def pick_write_call(self) -> Capture | None:
         """从捕获里挑最像'写'的那次:POST/PUT/PATCH + 带 JSON 请求体 + url 含写动作词 + 响应示成功。

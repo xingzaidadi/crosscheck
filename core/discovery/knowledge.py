@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.workspace import kb_dir
 
 # 出处权重:人工 > 文档(业务口径) > 库(枚举/约束) > 前端(控件/校验)
@@ -32,8 +33,8 @@ class FieldIntel:
         if self.path.exists():
             try:
                 return json.loads(self.path.read_text(encoding="utf-8"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("knowledge._load", exc)
         return {"feature": self.feature, "updated_at": "", "fields": {}, "fill_order": [], "notes": []}
 
     @property

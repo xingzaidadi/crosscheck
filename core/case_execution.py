@@ -351,7 +351,7 @@ def compiled_coverage(cases: list[dict], results: list[dict]) -> dict:
         "weak_oracles": weak_total,
         "strict_ratio": round(strict_total / (strict_total + weak_total), 3)
         if (strict_total + weak_total) else 0.0,
-        # 用例预期 → 断言覆盖,以及未覆盖项折算出的通用能力需求。
+        # 用例预期 → 断言覆盖,以及未覆盖项折算出的通用能力缺口。
         "expectations": aggregate_expectation_ledgers(ledgers),
         "cases": rows,
     }

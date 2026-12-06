@@ -20,6 +20,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.discovery.fields import DEFAULT_UI
 from core.ui_heal import resolve_input
 from core.wait_policy import WAIT, pause
@@ -70,8 +71,8 @@ def _search_select(page, a, ui) -> None:
         if item.count():
             candidates.append(item.locator('[class*="picker"],[class*="select"],input,button:visible'))
             candidates.append(item)
-    except Exception:
-        pass
+    except Exception as exc:
+        observe_swallowed("ui_actions._search_select", exc)
     # HiUI editable grids render the field label in a line-summary cell rather
     # than a form-item; use the nearest visible cell as a last deterministic fallback.
     text_label = page.get_by_text(str(label), exact=True)
@@ -185,8 +186,8 @@ def _click(page, step, ui) -> None:
             loc.wait_for(state="visible", timeout=2500)
             try:
                 loc.scroll_into_view_if_needed(timeout=1500)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("ui_actions._click", exc)
             loc.click(timeout=2500)
             return
         except Exception as e:  # noqa: BLE001  试下一个定位策略
@@ -196,8 +197,8 @@ def _click(page, step, ui) -> None:
         try:
             page.locator(f":is(button,a,[role=button]):has-text('{name}'):visible").first.click(timeout=2000, force=True)
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_actions._click", exc)
     raise RuntimeError(f"点击失败(所有定位策略落空): {name!r} · {str(last)[:80]}")
 
 

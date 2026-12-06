@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.sqlsafe import ident
+
 
 def load_workspace_connector(workspace: str | Path, kind: str) -> dict[str, Any] | None:
     root = Path(workspace).resolve()
@@ -73,7 +75,7 @@ def db_scalar_check(workspace: str | Path, *, table: str, column: str, expected:
     if client is None:
         return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured"}
     try:
-        query = f"SELECT {column} AS value FROM {table}"
+        query = f"SELECT {ident(column, label='column')} AS value FROM {ident(table, label='table')}"
         if where:
             query += f" WHERE {where}"
         query += " LIMIT 1"
@@ -110,10 +112,11 @@ def db_row_exists(workspace: str | Path, *, table: str,
         return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured",
                 "table": table, "where": conditions}
     try:
-        query = f"SELECT COUNT(*) AS value FROM {table}"
+        query = f"SELECT COUNT(*) AS value FROM {ident(table, label='table')}"
         if conditions:
             query += " WHERE " + " AND ".join(
-                f"{column} = {_sql_literal(value)}" for column, value in conditions.items())
+                f"{ident(column, label='column')} = {_sql_literal(value)}"
+                for column, value in conditions.items())
         rows = client.query(query)
         first = rows[0] if rows else {}
         count = int(first.get("value", first.get("VALUE")) or 0)

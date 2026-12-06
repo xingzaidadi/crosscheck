@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,8 +85,8 @@ def load_rules(rules: dict[str, Any] | None = None) -> dict[str, Any]:
         path = config_dir() / "oracle_patterns.yaml"
         if path.exists():
             return yaml.safe_load(path.read_text(encoding="utf-8")) or _DEFAULT_RULES
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("oracle_autogen.load_rules", exc)
     return _DEFAULT_RULES
 
 

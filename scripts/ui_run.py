@@ -158,6 +158,8 @@ def main() -> int:
     run_id = args.run_id or f"ui_run_{time.strftime('%Y%m%d_%H%M%S')}"
     binding_candidates = _prepare_auto_binding_candidates(cases_path, args.url, workspace)
     run_dir = workspace / "reports" / "ui-tests" / run_id
+    from core.observability import configure as _configure_log
+    _configure_log(run_dir=run_dir)
     context_path = write_context(run_dir / "context.json", context)
     forwarded = argparse.Namespace(
         cases=args.cases, url=args.url, workspace=args.workspace, session=session or None,

@@ -14,11 +14,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 import json
+import os
 import re
 import time
 
 from core import registry
 from core.browser_session import SessionOptions, open_session
+from core.observability import notify, observe_swallowed
 from core.profile import Profile
 from core.wait_policy import WAIT, pause
 
@@ -41,9 +43,22 @@ CREDENTIAL_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
-def credential_value(key: str, creds: dict | None) -> tuple[str | None, Any]:
-    """按 value_from 取凭据值,容忍 account/username、third/act_as 等同义键。"""
+def credential_value(key: str, creds: dict | None, site: str = "") -> tuple[str | None, Any]:
+    """按 value_from 取凭据值,容忍 account/username、third/act_as 等同义键。
+
+    取值优先级:profile 显式 ``value_from: env:VAR`` → 环境变量
+    ``VTA_CRED_<SITE>__<KEY>``(零落盘)→ credentials.yaml 同义键。
+    环境变量优先于 YAML,便于 CI/临时排障时不改文件、也避免明文口令落盘。
+    """
+    if isinstance(key, str) and key.lower().startswith("env:"):
+        var = key[4:]
+        value = os.environ.get(var)
+        return (var, value) if value not in (None, "") else (None, None)
     for name in CREDENTIAL_ALIASES.get(str(key), (str(key),)):
+        if site:
+            env_value = os.environ.get(credential_env_name(site, name))
+            if env_value not in (None, ""):
+                return name, env_value
         value = (creds or {}).get(name)
         if value not in (None, ""):
             return name, value
@@ -85,7 +100,7 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
             val = spec.get("value")
             if val is None and "value_from" in spec:
                 key = spec["value_from"]
-                _found, val = credential_value(key, creds)
+                _found, val = credential_value(key, creds, site=site)
                 if val is None:
                     if spec.get("optional"):
                         continue
@@ -123,7 +138,7 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
                 "(支持 goto/fill/click/select/press/wait_for/wait_ms/screenshot)")
 
 
-def missing_credential_keys(steps: list[dict], creds: dict | None) -> list[str]:
+def missing_credential_keys(steps: list[dict], creds: dict | None, site: str = "") -> list[str]:
     """登录步骤要用(value_from)但凭据里没有的键。纯函数:登录前先判,缺了就不去撞登录页。
 
     别名口径与运行时一致:profile 写 account,凭据里叫 username 也算命中;
@@ -136,7 +151,7 @@ def missing_credential_keys(steps: list[dict], creds: dict | None) -> list[str]:
         for spec in step.values():
             if not isinstance(spec, dict) or not spec.get("value_from") or spec.get("optional"):
                 continue
-            _found, value = credential_value(spec["value_from"], creds)
+            _found, value = credential_value(spec["value_from"], creds, site=site)
             if value in (None, ""):
                 missing.add(str(spec["value_from"]))
     return sorted(missing)
@@ -165,8 +180,8 @@ def _page_logged_in(page, cfg) -> bool:
     try:
         if page.locator('input[type="password"]').count() > 0:
             return False
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("login._page_logged_in", exc)
     return True
 
 
@@ -233,17 +248,17 @@ def _manual_login(profile: Profile, session_file: str, poll_seconds: int = 240) 
     with open_session(SessionOptions(headless=False)) as session:
         page = session.page
         page.goto(cfg.login_url or profile.base_url, wait_until="domcontentloaded")
-        print(f"【手动登录 · {profile.site}】浏览器已打开: {cfg.login_url or profile.base_url}")
-        print("  请在浏览器里完成登录(含 2FA/验证码/SSO/两段式)。")
+        notify(f"【手动登录 · {profile.site}】浏览器已打开: {cfg.login_url or profile.base_url}")
+        notify("  请在浏览器里完成登录(含 2FA/验证码/SSO/两段式)。")
 
         if _sys.stdin and _sys.stdin.isatty():
-            print("  完成后回到终端按回车…")
+            notify("  完成后回到终端按回车…")
             try:
                 input()
             except EOFError:
                 page.wait_for_timeout(poll_seconds * 1000)
         else:
-            print(f"  我在 {poll_seconds}s 内轮询登录状态,登录成功即自动保存…")
+            notify(f"  我在 {poll_seconds}s 内轮询登录状态,登录成功即自动保存…")
             import time
             deadline = time.time() + poll_seconds
             ok = False
@@ -253,13 +268,13 @@ def _manual_login(profile: Profile, session_file: str, poll_seconds: int = 240) 
                     if _page_logged_in(page, cfg):
                         ok = True
                         break
-                except Exception:  # noqa: BLE001
-                    pass
-            print("  检测到已登录。" if ok else "  ⚠ 轮询超时,仍按当前状态保存(可能未登录)。")
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("login.manual_poll", exc)
+            notify("  检测到已登录。" if ok else "  ⚠ 轮询超时,仍按当前状态保存(可能未登录)。")
 
         pause(page, WAIT.settle)
         session.context.storage_state(path=session_file)
-    print(f"  ✓ 登录态已保存 → {session_file}")
+    notify(f"  ✓ 登录态已保存 → {session_file}")
 
 
 def _credential_login(profile: Profile, creds: dict | None, session_file: str,
@@ -267,7 +282,7 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
     cfg = profile.login
     if not cfg.steps:
         raise LoginError("mode=credential 但 profile 未配置 login.steps")
-    missing = missing_credential_keys(cfg.steps, creds)
+    missing = missing_credential_keys(cfg.steps, creds, site=profile.credential_site)
     if missing:
         raise LoginError(_missing_credential_message(missing, profile.credential_site))
     Path(session_file).parent.mkdir(parents=True, exist_ok=True)
@@ -287,8 +302,8 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
                 status = payload.get("status")
                 if status is not None:
                     message = f"[{status}] {message}"
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("login._capture_denial", exc)
             api_denials.append({"status": int(response.status), "message": message[:300]})
         except Exception:  # noqa: BLE001
             return
@@ -317,14 +332,14 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
                 body = page.locator("body").inner_text(timeout=2000)
                 lines = [line.strip() for line in body.splitlines() if line.strip()]
                 detail = " | ".join(lines[-8:])[:300]
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("login.read_body_detail", exc)
             raise LoginError(
                 "自动登录未成功:提交后仍停留在登录页"
                 + (f",页面提示: {detail}" if detail else "")
                 + "。请核对账号/密码,或运行 crosscheck login --url <URL> --headed 手动登录。")
         session.context.storage_state(path=session_file)
-    print(f"  ✓ 自动登录完成,登录态已保存 → {session_file}")
+    notify(f"  ✓ 自动登录完成,登录态已保存 → {session_file}")
 
 
 def login_preflight(profile: Profile, creds: dict | None = None,
@@ -337,7 +352,7 @@ def login_preflight(profile: Profile, creds: dict | None = None,
     session_file = str(session_file or profile.session_file)
     credential_site = profile.credential_site
     metadata = session_metadata(session_file)
-    missing = missing_credential_keys(profile.login.steps, creds)
+    missing = missing_credential_keys(profile.login.steps, creds, site=credential_site)
     envs = [credential_env_name(credential_site, key) for key in missing]
     actions: list[str] = []
     if missing:
@@ -388,9 +403,9 @@ def ensure_session(profile: Profile, creds: dict | None = None, *,
     expired = bool(ttl and metadata.get("age_seconds", 0) > int(ttl) * 60)
     if not force and not expired and Path(session_file).exists():
         if not check or _check_live(profile, session_file):
-            print(f"  复用已有登录态: {session_file}")
+            notify(f"  复用已有登录态: {session_file}")
             return session_file
-        print("  已有登录态已失效,重新登录。")
+        notify("  已有登录态已失效,重新登录。")
 
     mode = profile.login.mode
     fn = registry.get("login_mode", mode)
@@ -398,7 +413,7 @@ def ensure_session(profile: Profile, creds: dict | None = None, *,
         raise LoginError(f"未知 login.mode: {mode!r}(支持 {' / '.join(registry.keys('login_mode'))})")
     # 凭据模式:在拉起浏览器之前就判缺键,直接给出可执行补救,不白撞一次登录页。
     if mode == "credential":
-        missing = missing_credential_keys(profile.login.steps, creds)
+        missing = missing_credential_keys(profile.login.steps, creds, site=profile.credential_site)
         if missing:
             raise LoginError(_missing_credential_message(missing, profile.credential_site))
     fn(profile, creds, session_file)

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from core.knowledge import KnowledgeBase
 from core.browser_session import SessionOptions, open_session
+from core.observability import notify
 from core.workspace import kb_dir
 
 # 注入页面的监听:记录交互事件到 window.__ccRec,带最近 form-item 标签 + 控件信息
@@ -101,7 +102,7 @@ def record(page_url: str, *, session_file: str | None = None, feature: str = "ui
         page.evaluate(RECORD_JS)
         import sys as _sys
         if _sys.stdin and _sys.stdin.isatty():
-            print("【录制】在页面上完成一次操作,完成后回终端按回车…")
+            notify("【录制】在页面上完成一次操作,完成后回终端按回车…")
             try:
                 input()
             except EOFError:

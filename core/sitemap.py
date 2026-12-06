@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from core.observability import observe_swallowed
 from core.wait_policy import WAIT, pause
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -92,14 +93,14 @@ def page_structure(page) -> dict:
             heads = [h.strip() for h in (t.get("headers") or []) if (h or "").strip()]
             if heads and heads not in out["tables"]:
                 out["tables"].append(heads)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("sitemap.page_structure", exc)
     try:
         out["fields"] = [{"label": f.get("label", ""), "control": f.get("control", ""),
                           "required": bool(f.get("required"))}
                          for f in discover_fields(page) or [] if f.get("label")]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("sitemap.page_structure", exc)
     return out
 
 
@@ -138,8 +139,8 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                     apis_by_url[cur["url"]].append(
                         {"method": req.method, "path": urlparse(resp.url).path,
                          "url": resp.url, "request_body": body})
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("sitemap.on_resp", exc)
         ctx.on("response", on_resp)
 
         cur["url"] = root_url
@@ -188,8 +189,8 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                     seen.add(real)
                     pages_out.append({"title": page.title(), "url": real, "nav": t, "apis": apis,
                                       "structure": page_structure(page)})
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("sitemap.discover", exc)
 
     catalog = {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
     catalog["pages"] = same_site_pages(catalog)

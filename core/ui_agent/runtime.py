@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.ui_agent.observer import observe, wait_for_settle
 from core.ui_agent.planner import ObservationPlanner, PlannerDecision
 from core.ui_agent.planner_facade import PlannerFacade
@@ -95,19 +96,19 @@ def _page_signature(page) -> dict:
     sig = {"url": "", "body_len": -1, "headings": ""}
     try:
         sig["url"] = page.url
-    except Exception:
-        pass
+    except Exception as exc:
+        observe_swallowed("runtime._page_signature", exc)
     try:
         body = page.locator("body")
         text = body.inner_text(timeout=2000) if body.count() else ""
         sig["body_len"] = len(text.strip())
-    except Exception:
-        pass
+    except Exception as exc:
+        observe_swallowed("runtime._page_signature", exc)
     try:
         headings = page.locator("h1,h2,h3,[role='heading']").all_inner_texts()
         sig["headings"] = "|".join(sorted(str(h).strip() for h in headings))[:2000]
-    except Exception:
-        pass
+    except Exception as exc:
+        observe_swallowed("runtime._page_signature", exc)
     return sig
 
 
@@ -120,8 +121,8 @@ def _settle_and_reacquire(page):
             page = pages[-1]
             page.wait_for_load_state("domcontentloaded", timeout=10000)
         wait_for_settle(page)
-    except Exception:
-        pass
+    except Exception as exc:
+        observe_swallowed("runtime._settle_and_reacquire", exc)
     return page
 
 

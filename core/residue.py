@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 
+from core.sqlsafe import ident
+
 from typing import Any
 
 
@@ -13,7 +15,9 @@ def scan_residue(db, tables_with_markercol: list[tuple[str, str]], *,
     leaked: list[dict[str, Any]] = []
     for table, col in tables_with_markercol:
         try:
-            rows = db.query(f"SELECT DISTINCT {col} AS v FROM {table} WHERE {col} LIKE :p", {"p": f"{prefix}%"})
+            rows = db.query(
+                f"SELECT DISTINCT {ident(col, label='column')} AS v FROM {ident(table, label='table')} "
+                f"WHERE {ident(col, label='column')} LIKE :p", {"p": f"{prefix}%"})
         except Exception:  # noqa: BLE001  查不到(无表/无列)跳过,不误报
             continue
         for r in rows:

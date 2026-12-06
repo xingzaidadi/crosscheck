@@ -531,6 +531,8 @@ def main() -> int:
     # 一次运行 = 一个文件夹:report.html + cases/<用例>/(截图/录像/数据)
     run_id = args.run_id or f"run_{time.strftime('%Y%m%d_%H%M%S')}"
     run_dir = Path(args.run_dir) if args.run_dir else (workspace_root() / "runs" / run_id)
+    from core.observability import configure as _configure_log
+    _configure_log(run_dir=run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     print(f"[batch] 运行目录: {run_dir}")
 
@@ -587,5 +589,9 @@ def main() -> int:
     return 0
 
 
+DEPRECATED_ENTRY = "crosscheck <command>"  # 兼容入口;文档见 docs/DEPRECATIONS.md
+
 if __name__ == "__main__":
+    import warnings
+    warnings.warn(f"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md", DeprecationWarning, stacklevel=1)
     raise SystemExit(main())

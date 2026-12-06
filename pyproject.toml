@@ -42,7 +42,7 @@ py-modules = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["core*", "adapters*", "db*", "scripts*", "crosscheck_templates*", "crosscheck_mcp*"]
+include = ["core*", "adapters*", "db*", "scripts*", "crosscheck_app*", "crosscheck_templates*", "crosscheck_mcp*"]
 
 [tool.setuptools.package-data]
 crosscheck_templates = ["*.yaml"]

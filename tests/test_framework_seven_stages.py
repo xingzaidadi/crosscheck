@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ from scripts.framework_score import score_onboarding
 
 
 ROOT = Path(__file__).resolve().parent.parent
+# workspace/plugins/*.py 默认不执行;插件相关用例显式放行(与生产语义一致)。
+_PLUGIN_ENV = {**os.environ, "VTA_ALLOW_WORKSPACE_SCRIPTS": "1"}
 
 
 def _write_dataset(root: Path, name: str, table: str, endpoint: str) -> tuple[Path, Path]:
@@ -34,7 +37,7 @@ def _run(root: Path, name: str, table: str, endpoint: str) -> Path:
     workspace = root / f"ws-{name}"
     result = subprocess.run([sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                              "--profile", str(profile), "--workspace", str(workspace)],
-                            cwd=ROOT, capture_output=True, text=True, check=True)
+                            cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True, check=True)
     payload = json.loads(result.stdout)
     return Path(payload["output"])
 
@@ -117,8 +120,8 @@ def test_same_input_has_same_onboarding_id(tmp_path: Path):
     cases, profile = _write_dataset(tmp_path, "stable", "records", "/api/records")
     command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                "--profile", str(profile), "--workspace", str(tmp_path / "workspace")]
-    first = json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout)
-    second = json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout)
+    first = json.loads(subprocess.run(command, cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True, check=True).stdout)
+    second = json.loads(subprocess.run(command, cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True, check=True).stdout)
     assert first["onboarding_id"] == second["onboarding_id"]
 
 
@@ -161,7 +164,7 @@ def test_scan_writes_evidence_consumed_by_onboard(tmp_path: Path, monkeypatch):
                      "C1,demo query,none,call GET /demo/api/items/list,row,P1\n", encoding="utf-8")
     result = subprocess.run([sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                              "--profile", str(profile), "--workspace", str(tmp_path / "ob"),
-                             "--evidence", str(evidence)], cwd=ROOT, capture_output=True, text=True, check=True)
+                             "--evidence", str(evidence)], cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True, check=True)
     out = Path(json.loads(result.stdout)["output"])
     gaps = json.loads((out / "gap_report.json").read_text(encoding="utf-8"))
     assert not any(g["type"] == "BINDING_REVIEW_REQUIRED" for g in gaps["gaps"])
@@ -190,7 +193,7 @@ def test_workspace_plugins_add_evidence_and_drafts_without_touching_runner(tmp_p
     def onboard(workspace: Path) -> Path:
         command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                    "--profile", str(profile), "--workspace", str(workspace)]
-        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True,
                                               check=True).stdout)["output"])
 
     def db_binding(out: Path) -> str:
@@ -253,7 +256,7 @@ def test_new_evidence_type_with_its_gap_rule_ships_as_one_plugin(tmp_path: Path)
     def onboard(workspace: Path) -> Path:
         command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                    "--profile", str(profile), "--workspace", str(workspace)]
-        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True,
                                               check=True).stdout)["output"])
 
     def db_gaps(out: Path) -> list[str]:
@@ -302,7 +305,7 @@ def test_broken_gap_rules_are_isolated_and_reported(tmp_path: Path):
     def onboard(workspace: Path) -> Path:
         command = [sys.executable, str(ROOT / "run_onboard.py"), "onboard", "--cases", str(cases),
                    "--profile", str(profile), "--workspace", str(workspace)]
-        return Path(json.loads(subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+        return Path(json.loads(subprocess.run(command, cwd=ROOT, env=_PLUGIN_ENV, capture_output=True, text=True,
                                               check=True).stdout)["output"])
 
     plain = onboard(tmp_path / "plain")

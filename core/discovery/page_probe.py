@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import re
+from core.observability import observe_swallowed
 from core.wait_policy import WAIT, pause
 
 _NOISE_WRAP = ("date-picker", "calendar", "picker__calendar")
@@ -148,8 +149,8 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
                     cap["rows"] = _rows_from(d)
                     data = d.get("data") if isinstance(d, dict) else {}
                     cap["total"] = data.get("total") if isinstance(data, dict) else None
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("page_probe.on_resp", exc)
         ctx.on("response", on_resp)
 
         pg.goto(page_url, wait_until="networkidle", timeout=30000)
@@ -163,8 +164,8 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
                 elif "wait_ms" in a:
                     pg.wait_for_timeout(int(a["wait_ms"]))
                 pause(pg, WAIT.list)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("page_probe.probe_page_extract", exc)
         pause(pg, WAIT.region)
         tables = pg.evaluate(_DUMP_JS)
 
@@ -234,8 +235,8 @@ def probe_detail_fields(page_url: str, *, session_file: str | None = None,
             if api_pattern and api_pattern in resp.url and cap["obj"] is None:
                 try:
                     d = resp.json(); cap["obj"] = d.get("data") if isinstance(d, dict) else None
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("page_probe.on_resp", exc)
         ctx.on("response", on_resp)
         pg.goto(page_url, wait_until="networkidle", timeout=30000); pg.wait_for_timeout(wait_ms)
         for a in (actions or []):
@@ -245,8 +246,8 @@ def probe_detail_fields(page_url: str, *, session_file: str | None = None,
                 elif "wait_ms" in a:
                     pg.wait_for_timeout(int(a["wait_ms"]))
                 pause(pg, WAIT.list)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("page_probe.probe_detail_fields", exc)
         pause(pg, WAIT.region)
         det = pg.evaluate(_DETAIL_JS)
     obj = cap["obj"] if isinstance(cap["obj"], dict) else {}

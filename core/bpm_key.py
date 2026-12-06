@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from core.sqlsafe import ident
 from core.verifier import _dig, _MISSING
 
 DEFAULT_ORDER = ('response', 'db', 'vars', 'probe')
@@ -44,7 +45,7 @@ def _from_db(q: dict | None, db: Any, marker: str, vars: dict | None) -> Any:
         return None
     column, table = q['column'], q['table']
     where = _render(q['where'], marker, vars)
-    sql = f'SELECT {column} AS bk FROM {table} WHERE {where}'
+    sql = f'SELECT {ident(column, label="column")} AS bk FROM {ident(table, label="table")} WHERE {where}'
     order_by = q.get('order_by')
     if order_by and 'ORDER BY' not in where.upper():
         sql += f' ORDER BY {order_by} LIMIT 1'
