@@ -19,7 +19,10 @@ from core.circuit_breaker import (
     build_handoff,
     observe,
 )
-from core.failure_class import classify_verdict
+
+# 默认开启:同一失败在同一 run_dir 上重复到阈值就停并交接,而不是无限重试。
+# 需要关闭时显式传 breaker_policy=None。
+DEFAULT_BREAKER_POLICY = BreakerPolicy()
 
 
 @dataclass
@@ -40,7 +43,7 @@ def run_pipeline(
     registry=None,
     run_id: str | None = None,
     environment: str = "unknown",
-    breaker_policy: BreakerPolicy | None = None,
+    breaker_policy: BreakerPolicy | None = DEFAULT_BREAKER_POLICY,
     budget: RunBudget | None = None,
 ) -> PipelineOutcome:
     root = Path(run_dir)

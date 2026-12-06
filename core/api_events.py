@@ -8,6 +8,8 @@ ui_test 与 agent_test 用同一份证据,字段断言/请求参数核对都能�
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from pathlib import Path
 from typing import Any
@@ -73,7 +75,8 @@ class ApiEventCollector:
     def record(self, response) -> None:
         try:
             request = response.request
-        except Exception:  # noqa: BLE001  已关闭的 response 不连累采集
+        except Exception as exc:  # noqa: BLE001  已关闭的 response 不连累采集
+            observe_swallowed("api_events.record", exc)
             return
         if str(getattr(request, "resource_type", "")) not in {"xhr", "fetch"}:
             return

@@ -441,7 +441,8 @@ class AgentRuntime:
             spec_path = output / "explored-path.yaml"
             spec_path.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding="utf-8")
             result.evidence.append(str(spec_path))
-        except Exception:  # noqa: BLE001  旁路导出绝不炸主流程
+        except Exception as exc:  # noqa: BLE001  旁路导出绝不炸主流程
+            observe_swallowed("runtime._emit_explored_spec", exc)
             return
 
     @staticmethod

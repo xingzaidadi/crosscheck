@@ -128,7 +128,7 @@
 | `core/product_readiness.py` | Unified business complexity and automation readiness assessment. | 函数 3 |
 | `core/profile.py` | Site Profile:把"某个站点"的身份(登录方式 / 基础 URL / 库绑定 / 知识库目录 / 抓取默认值) | 函数 2 · 类 2 |
 | `core/quality_gate.py` | Unified CI quality gate for business-suite readiness and asset health. | 函数 3 |
-| `core/query_mapper.py` | 核心:把检索接口的请求参数,按 query_mapping 知识,确定性地翻译成 SQL WHERE 条件。 | 类 2 |
+| `core/query_mapper.py` | 核心:把检索接口的请求参数,按 query_mapping 知识,确定性地翻译成 SQL WHERE 条件。 | 函数 1 · 类 2 |
 | `core/reachability.py` | 通用接口可达性探测(框架级,零业务)。 | 函数 5 |
 | `core/readiness.py` | 就绪门禁(通用、零业务):机器判定每条用例"能不能自动执行、卡在哪", | 函数 18 · 类 2 |
 | `core/real_capability_pack.py` | Declarative bindings for real-system capability packs. | 函数 1 · 类 1 |

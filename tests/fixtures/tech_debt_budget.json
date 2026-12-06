@@ -1,7 +1,7 @@
 {
   "_comment": "技术债预算:实际值只能 <= 预算。UPDATE_DEBT_BUDGET=1 pytest tests/test_tech_debt_budget.py 可把预算对齐到当前值(只允许下调时必须手工改)。",
   "core_print_calls_outside_observability": 0,
-  "swallowed_except_bodies": 34,
+  "swallowed_except_bodies": 0,
   "script_style_tests": 113,
   "core_module_level_impl_imports": 0
 }

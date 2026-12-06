@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from core.sqlsafe import ident
 
 from typing import Any
@@ -18,7 +20,8 @@ def scan_residue(db, tables_with_markercol: list[tuple[str, str]], *,
             rows = db.query(
                 f"SELECT DISTINCT {ident(col, label='column')} AS v FROM {ident(table, label='table')} "
                 f"WHERE {ident(col, label='column')} LIKE :p", {"p": f"{prefix}%"})
-        except Exception:  # noqa: BLE001  查不到(无表/无列)跳过,不误报
+        except Exception as exc:  # noqa: BLE001  查不到(无表/无列)跳过,不误报
+            observe_swallowed("residue.scan_residue", exc)
             continue
         for r in rows:
             v = r.get("v")

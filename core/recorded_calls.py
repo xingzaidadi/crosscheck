@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,7 +22,8 @@ def load_recorded_calls(runs_dir) -> dict[str, list[dict]]:
     for req_file in sorted(root.rglob("api_request.json")):
         try:
             req = json.loads(req_file.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001  单份录制坏了跳过
+        except Exception as exc:  # noqa: BLE001  单份录制坏了跳过
+            observe_swallowed("recorded_calls.load_recorded_calls", exc)
             continue
         if not isinstance(req, dict) or not req.get("url"):
             continue

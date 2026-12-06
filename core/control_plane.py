@@ -31,7 +31,8 @@ def snapshot(workspace: str | Path) -> dict[str, Any]:
     for path in sorted((root / "runs").glob("*/summary.json"), reverse=True)[:30]:
         try:
             summary = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
+        except ValueError as exc:
+            observe_swallowed("control_plane.snapshot", exc)
             continue
         runs.append({"run_id": path.parent.name, "total": summary.get("total", 0),
                      "pass": summary.get("pass", 0), "fail": summary.get("fail", 0),

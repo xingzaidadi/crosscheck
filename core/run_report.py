@@ -1,4 +1,4 @@
-﻿"""
+"""
 富测试报告渲染:一次运行一个文件夹,report.html 详列每条用例的
   做了什么 / 预期 / 实际 / 查了哪些库表 / 执行的 SQL / 数据样本 / 逐字段对比 / 截图 + 录像。
 
@@ -13,6 +13,8 @@ CaseResult.report 的结构(由各执行器填充):
   }
 """
 from __future__ import annotations
+
+from core.observability import observe_swallowed
 
 import html
 import json
@@ -334,7 +336,8 @@ def render_index(runs_root: Path) -> Path | None:
             continue
         try:
             s = json.loads(sj.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("run_report.render_index", exc)
             continue
         tot, pz, fl = s.get("total", 0), s.get("pass", 0), s.get("fail", 0)
         rate = (pz / tot * 100) if tot else 0

@@ -87,7 +87,8 @@ def _label_locator(page, label: str):
             node = containers.nth(index)
             try:
                 text = node.inner_text(timeout=800)
-            except Exception:  # noqa: BLE001  单个容器读取失败不应终止整个断言
+            except Exception as exc:  # noqa: BLE001  单个容器读取失败不应终止整个断言
+                observe_swallowed("ui_exec._label_locator", exc)
                 continue
             if _normalize_label_text(text) == target:
                 found = node

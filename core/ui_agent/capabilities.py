@@ -6,6 +6,8 @@ the corresponding external connector is absent.
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import hashlib
 import json
 import re
@@ -178,7 +180,8 @@ def history_summary(workspace: str | Path, *, limit: int = 20) -> dict[str, Any]
         for path in sorted(root.glob("*/summary.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                observe_swallowed("capabilities.history_summary", exc)
                 continue
             rows.append({"run_id": item.get("run_id"), "status": item.get("status"),
                          "instruction": (item.get("plan") or {}).get("source_instruction", ""),

@@ -23,7 +23,8 @@ def schema_map(db, prefix: str = "", max_values: int = 40) -> dict:
             continue
         try:
             cons = table_constraints(db, t)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("dbmap.schema_map", exc)
             continue
         enums, states = {}, {}
         for c, m in cons.items():

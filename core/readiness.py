@@ -16,6 +16,8 @@ event/scene/file 等阻塞由后续 eventmap/envmap/fixtures 阶段补充,这里
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -233,7 +235,8 @@ def spec_endpoints(spec_dirs) -> dict[str, set[str]]:
         for f in sorted(p.glob('*.yaml')):
             try:
                 data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
-            except Exception:
+            except Exception as exc:
+                observe_swallowed("readiness.spec_endpoints", exc)
                 continue
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
@@ -275,7 +278,8 @@ def spec_oracle_layers(spec_dirs) -> dict[str, list[str]]:
         for f in sorted(p.glob('*.yaml')):
             try:
                 data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
-            except Exception:
+            except Exception as exc:
+                observe_swallowed("readiness.spec_oracle_layers", exc)
                 continue
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
@@ -304,7 +308,8 @@ def spec_ui_entries(spec_dirs) -> dict[str, str]:
         for f in sorted(p.glob('*.yaml')):
             try:
                 data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
-            except Exception:
+            except Exception as exc:
+                observe_swallowed("readiness.spec_ui_entries", exc)
                 continue
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
@@ -332,7 +337,8 @@ def spec_fixture_cases(spec_dirs, recipes_dir=None) -> dict[str, str]:
         for f in sorted(p.glob('*.yaml')):
             try:
                 data = yaml.safe_load(f.read_text(encoding='utf-8')) or {}
-            except Exception:
+            except Exception as exc:
+                observe_swallowed("readiness.spec_fixture_cases", exc)
                 continue
             if not isinstance(data, dict) or str(data.get('verify_status') or '').lower() not in _VERIFIED:
                 continue
@@ -355,7 +361,8 @@ def recipe_states(recipes_dir) -> set[str]:
     for f in sorted(p.glob('*.json')):
         try:
             data = json.loads(f.read_text(encoding='utf-8'))
-        except Exception:
+        except Exception as exc:
+            observe_swallowed("readiness.recipe_states", exc)
             continue
         states = data.get('states', data) if isinstance(data, dict) else {}
         out |= {str(k).lower() for k, v in (states or {}).items() if isinstance(v, dict) and v.get('steps')}
@@ -372,7 +379,8 @@ def schema_tables(schema_dir) -> dict[str, list[str]]:
     for f in sorted(p.glob('*.json')):
         try:
             data = json.loads(f.read_text(encoding='utf-8'))
-        except Exception:
+        except Exception as exc:
+            observe_swallowed("readiness.schema_tables", exc)
             continue
         for table, meta in (data.items() if isinstance(data, dict) else ()):
             cols = (meta or {}).get('columns') if isinstance(meta, dict) else None
@@ -414,7 +422,8 @@ def sitemap_page_models(sitemap_dir) -> dict[str, list[str]]:
     for f in sorted(p.glob('*.json')):
         try:
             data = json.loads(f.read_text(encoding='utf-8'))
-        except Exception:
+        except Exception as exc:
+            observe_swallowed("readiness.sitemap_page_models", exc)
             continue
         if not isinstance(data, dict):
             continue

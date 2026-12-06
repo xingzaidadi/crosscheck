@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 from pathlib import Path
 
 
@@ -41,7 +43,8 @@ def ensure_batch_sessions(specs, *, ensure_fn=None) -> list[dict]:
     for name in list_profiles():
         try:
             prof = load_profile(name)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("session_ensure.ensure_batch_sessions", exc)
             continue
         if Path(prof.session_file).name not in referenced:
             continue
@@ -63,7 +66,8 @@ def _profile_for_session(session_file: str):
     for name in list_profiles():
         try:
             prof = load_profile(name)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("session_ensure._profile_for_session", exc)
             continue
         if Path(prof.session_file).name == target:
             return prof

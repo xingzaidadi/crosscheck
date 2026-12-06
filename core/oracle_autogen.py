@@ -214,7 +214,8 @@ def generate(
             continue
         try:
             match = re.search(str(regex), text)
-        except re.error:
+        except re.error as exc:
+            observe_swallowed("oracle_autogen.generate", exc)
             continue  # workspace 规则正则非法:跳过该条,不崩整体生成
         if not match:
             continue

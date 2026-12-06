@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -86,7 +88,8 @@ def build_contracts(src_root: str | Path, context: str = "", *,
     for cf in root.rglob("*Controller*.java"):
         try:
             eps = parse_controller(_read(cf), context)
-        except Exception:  # noqa: BLE001  单个文件坏了不连累其余
+        except Exception as exc:  # noqa: BLE001  单个文件坏了不连累其余
+            observe_swallowed("srcmap.build_contracts", exc)
             continue
         for ep in eps:
             dto = ep.get("request_dto")

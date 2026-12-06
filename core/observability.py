@@ -55,8 +55,8 @@ def bind_context(**values: Any):
 def reset_context(token) -> None:
     try:
         _CONTEXT.reset(token)
-    except (ValueError, LookupError):
-        pass
+    except (ValueError, LookupError) as exc:
+        observe_swallowed("observability.reset_context", exc)
 
 
 def current_context() -> dict[str, str]:
@@ -139,8 +139,8 @@ def notify(message: Any, *, level: int = logging.INFO, **fields: Any) -> None:
     if _CONSOLE:
         try:
             print(message, flush=True)
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            observe_swallowed("observability.notify", exc)
 
 
 # --------------------------------------------------------------------------- #

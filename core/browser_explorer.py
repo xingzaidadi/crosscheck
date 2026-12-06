@@ -1,6 +1,8 @@
 """Safe, read-only browser exploration for unresolved UI assertion candidates."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import hashlib
 import json
 import time
@@ -29,7 +31,8 @@ def _resolve_session(workspace: Path, session: str) -> Path | None:
         except ValueError:
             try:
                 candidate.relative_to(Path.cwd().resolve())
-            except ValueError:
+            except ValueError as exc:
+                observe_swallowed("browser_explorer._resolve_session", exc)
                 continue
         if candidate.is_file():
             return candidate

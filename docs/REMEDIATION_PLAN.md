@@ -24,7 +24,7 @@
 | 阶段 | 目标 | 状态 | 守卫/证明 |
 | --- | --- | --- | --- |
 | P0 | 基线、技术债预算、CI 一致性 | 已完成 | `tests/test_tech_debt_budget.py`、`scripts/ci_parity.py` |
-| P1 | 可观测性,消灭静默吞异常 | 已完成(主力路径) | `tests/test_observability.py`、债务预算 82→34 |
+| P1 | 可观测性,消灭静默吞异常 | 已完成 | `tests/test_observability.py`、债务预算 82→0 |
 | P2 | 测试统一入口与覆盖 | 已完成 | `run_tests.py` 重写、`tests/test_script_gates.py` |
 | P3 | 入口/报告/执行三层合并 | 已完成 | `tests/test_cli_parser.py`、`core/ui_replay.py`、`core/reporting/` |
 | P4 | 并发与规模预算 | 已完成 | `tests/test_run_budget.py`、`tests/test_pipeline_budget.py` |
@@ -38,7 +38,7 @@
 - `run_tests.py` 原有逻辑是"文件里有 `def test_` 就 pytest,否则当脚本 subprocess 跑",但判定用子串,且脚本式测试从不进 CI。改为 AST/正则精确拆分:`split_tests()` 返回 `(pytestable, script)`;pytest 部分统一 `-q -p no:cacheprovider`,脚本部分逐个 subprocess,任一失败即整体失败。
 - 新增 `tests/fixtures/tech_debt_budget.json`:把"不允许变多"的指标固化——
   - `core_print_calls_outside_observability`: 0
-  - `swallowed_except_bodies`: 82(整改后降到 34,见 P1)
+  - `swallowed_except_bodies`: 82(整改后降到 0,见 P1)
   - `script_style_tests`: 113
   - `core_module_level_impl_imports`: 0
 - 新增 `tests/test_tech_debt_budget.py`:数出实际值,断言 `actual <= budget`;`UPDATE_DEBT_BUDGET=1` 可重写预算(只允许往下调,靠人审)。
@@ -65,9 +65,11 @@ python -m pytest tests/test_tech_debt_budget.py -q
 - `core/ui_replay.py`、`scripts/ui_run.py`、`run_batch.py` 在创建 run_dir 后调用 `configure(run_dir=...)`;summary 里输出 `run_log` 与 `swallowed_events`,报告可直接看到"哪里被吞了"。
 - `core/executor.py` 增加 `errors.json` 与上下文绑定;`core/reporter.py` 汇总 `swallowed_events`。
 
-**效果**:债务预算从 82 降到 34;剩余 34 处为 `continue`/`return`/常量表达式等非 `pass` 形态,保留在预算内并逐次收敛。
+**效果**:债务预算从 82 降到 0。首轮 48 处 `pass` 迁移后剩 34 处 `continue/return` 形态,第二轮用 AST 迁移脚本全部改为 `observe_swallowed(...)`,预算收紧为 0,防止回涨。
 
-**遗留**:剩下的 `continue/return` 形态没有强制迁移,靠预算防回涨;如需彻底清零,下轮把 `continue` 也纳入迁移脚本。
+**验收**:`python -m pytest tests/test_tech_debt_budget.py tests/test_observability.py -q`(实际值 0 ≤ 预算 0)。
+
+**遗留**:无。
 
 ## 4. P2 — 测试入口统一与覆盖
 
@@ -87,7 +89,9 @@ python scripts/ci_parity.py
 VTA_RUN_SCRIPT_GATES=1 python -m pytest tests/test_script_gates.py -k script_gate -q
 ```
 
-**遗留**:`fail_under` 尚未设硬阈值——先把覆盖率测出来,下一轮再定线,避免为了数字写空测试。
+**覆盖率阈值**:实测整体(分支覆盖,含 scripts)72%,`.coveragerc` 设 `fail_under = 70` 留余量;`scripts/ci_parity.py --coverage` 低于阈值即失败。
+
+**遗留**:阈值只约束总量,未按模块分别设线。
 
 ## 5. P3 — 入口、执行、报告三层合并
 
@@ -116,7 +120,7 @@ python crosscheck_cli.py doctor --help
   - `snapshot()` 输出可进报告/JSON;
   - `shard(items, index, count)`:确定性连续分片,各片长度差 ≤ 1,参数非法时报 `ValueError`。
 - `core/pipeline_runner.run_pipeline` 增加 `budget` 参数:每条用例完成后记账,超线即停、注册表标 `stopped`、`PipelineOutcome` 保留已完成的部分结果。
-- 并行读路径维持既有 `--workers` + `core.parallel.run_pool`(opt-in);熔断器仍默认关闭(`breaker_policy=None`),不改变默认行为。
+- 并行读路径维持既有 `--workers` + `core.parallel.run_pool`(opt-in);`run_pipeline` 的熔断器改为**默认开启**(模块级 `DEFAULT_BREAKER_POLICY`,默认阈值 3、环境错误 2),需要旧语义时显式传 `breaker_policy=None`。
 
 **验收**
 
@@ -124,7 +128,9 @@ python crosscheck_cli.py doctor --help
 python -m pytest tests/test_run_budget.py tests/test_pipeline_budget.py -q
 ```
 
-**遗留**:熔断器没有默认打开——默认打开会改变现有运行语义,留给业务方按环境选择。
+**熔断默认开启**:同一 `(case_id, failure_class)` 在同一 run_dir 上重复失败到阈值即停止并写 `BLOCKED_NEEDS_HUMAN` 交接单;`resume=True` 跨次运行同样累计。回归见 `tests/test_pipeline_breaker.py`(默认开启触发、显式 `None` 关闭)。
+
+**遗留**:无。
 
 ## 7. P5 — SQL 安全与分层守卫
 

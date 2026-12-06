@@ -1,6 +1,8 @@
 """Aggregate execution outcomes into approved-asset health reports."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from collections import Counter
 from pathlib import Path
@@ -130,7 +132,8 @@ def update_approved_asset_health(suite_dir: str | Path, report: dict[str, Any]) 
             continue
         try:
             asset = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError):
+        except (OSError, yaml.YAMLError) as exc:
+            observe_swallowed("asset_health.update_approved_asset_health", exc)
             continue
         if asset.get("status") != "approved" or not asset.get("approved_by"):
             continue

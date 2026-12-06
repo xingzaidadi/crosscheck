@@ -112,7 +112,8 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
             if spec.get("optional"):
                 try:
                     page.fill(spec["selector"], str(val))
-                except Exception:  # noqa: BLE001  可选字段(如代测他人账号)页面上不存在
+                except Exception as exc:  # noqa: BLE001  可选字段(如代测他人账号)页面上不存在
+                    observe_swallowed("login._run_steps", exc)
                     continue
             else:
                 page.fill(spec["selector"], str(val))
@@ -305,7 +306,8 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
             except Exception as exc:  # noqa: BLE001
                 observe_swallowed("login._capture_denial", exc)
             api_denials.append({"status": int(response.status), "message": message[:300]})
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("login._capture_denial", exc)
             return
 
     with open_session(SessionOptions(headless=headless)) as session:

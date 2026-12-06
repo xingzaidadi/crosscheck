@@ -25,7 +25,8 @@ def locator_candidates(page, label: str):
                 (f"frame_{index}_link", frame.get_by_role("link", name=escaped)),
                 (f"frame_{index}_text", frame.get_by_text(label, exact=False)),
             ])
-        except Exception:
+        except Exception as exc:
+            observe_swallowed("recovery.locator_candidates", exc)
             continue
     return candidates
 
