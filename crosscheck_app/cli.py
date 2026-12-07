@@ -374,6 +374,13 @@ def build_parser() -> argparse.ArgumentParser:
     cb_extract.add_argument("--casebook")
     cb_extract.add_argument("--out-xlsx")
 
+    cb_intake = sub.add_parser("casebook-intake", help="PRD/会议纪要抽取结果 → 校验原文并生成 casebook 模板")
+    cb_intake.add_argument("--document", required=True)
+    cb_intake.add_argument("--intake", required=True)
+    cb_intake.add_argument("--out-xlsx", required=True)
+    cb_intake.add_argument("--out-report")
+    cb_intake.add_argument("--template")
+
     cb_generate = sub.add_parser("casebook-generate", help="需求点 → 生成用例 → 检查 → 自修复")
     cb_generate.add_argument("--casebook", required=True)
     cb_generate.add_argument("--requirements", required=True)
@@ -708,6 +715,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "casebook-extract":
         return _run("scripts/casebook_extract.py",
                     _forward(args, ["source", "out_json", "casebook", "out_xlsx"]))
+    if args.command == "casebook-intake":
+        return _run("scripts/casebook_intake.py",
+                    _forward(args, ["document", "intake", "out_xlsx", "out_report", "template"]))
     if args.command == "casebook-generate":
         return _run("scripts/casebook_generate.py",
                     _forward(args, ["casebook", "requirements", "out_xlsx", "out_report",

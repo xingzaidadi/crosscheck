@@ -35,7 +35,7 @@ CONFLICTS = {"无", "冲突"}
 YES_NO = {"是", "否"}
 
 # 状态优先级（方案 §6；检查引擎在其基础上做两处可解释修订，见 RULES_NOTES）
-STATUS_ORDER = ["待修改", "非 UI", "需求待确认", "数据问题", "需环境配合", "缺工具能力", "可执行"]
+STATUS_ORDER = ["待修改", "非 UI", "页面未就绪", "需求待确认", "数据问题", "需环境配合", "缺工具能力", "可执行"]
 
 RULES_VERSION = "casebook-check/v2"
 RULES_NOTES = [
@@ -45,6 +45,7 @@ RULES_NOTES = [
     "「软能力缺口」（需验证类断言，如提示包含、按钮不可点、localStorage、页签数量、公式、状态文案）让位于数据问题；无数据阻塞时才归缺工具能力。",
     "P01 只检查结构性预期（列表列、显示文案、字段、按钮、共 N 条）：「提示」类文案是提交后动态出现，不做页面表静态对照。",
     "权限展示类用例（标题含「权限」）不因页面表未采集到行内操作而报 P01。",
+    "页面表里的页面 URL 为「待采集」或没有任何采集内容时，不做目标可达性/页面对照校验，归「页面未就绪」（P04），门禁不通过。",
 ]
 
 # ---------------------------------------------------------------- 句式规则
@@ -116,7 +117,7 @@ ACTION_VERBS = {
 
 ISS_LEVEL = {
     "F01": "待修改", "F02": "待修改", "F03": "待修改", "F04": "待修改", "F05": "待修改(警告)",
-    "P01": "需求待确认", "P02": "待修改", "P03": "警告",
+    "P01": "需求待确认", "P02": "待修改", "P03": "警告", "P04": "页面未就绪",
     "D01": "待修改", "D02": "数据问题", "D03": "待修改",
     "C01": "缺工具能力", "C02": "非 UI", "C03": "需环境配合",
     "V01": "汇总报告阻断", "V02": "需求待确认", "V03": "待修改",
@@ -501,6 +502,19 @@ def _page_from_model(pid: str, m: Dict[str, Any], fallback: Optional[PageInfo]) 
     return p
 
 
+PENDING_PAGE_URLS = {"", "待采集", "未采集", "待补充", "—", "-", "无"}
+
+
+def _page_uncollected(page: Optional[PageInfo]) -> bool:
+    """页面表里有这个页面，但没有采集到任何内容（URL 标注为待采集）。"""
+    if page is None:
+        return False
+    if _s(page.url) not in PENDING_PAGE_URLS:
+        return False
+    return not any([page.body_text, page.columns, page.buttons, page.row_actions,
+                    page.inputs, page.selects, page.dialogs, page.tabs, page.collected_at])
+
+
 def _is_old(collected_at: str, days: int = 7) -> bool:
     s = _s(collected_at)
     if not s:
@@ -565,13 +579,15 @@ class CheckReport:
         p0_total = self.p0.get("total", 0)
         p0_covered = self.p0.get("covered", 0)
         coverage = (p0_covered / p0_total) if p0_total else 1.0
+        page_not_ready = sum(1 for r in self.rows if r.status == "页面未就绪")
         return {
             "errors": errors,
             "p0_total": p0_total,
             "p0_covered": p0_covered,
             "p0_coverage": round(coverage, 4),
             "conflicts_open": conflicts_open,
-            "pass": errors == 0 and coverage >= 1.0 and conflicts_open == 0,
+            "page_not_ready": page_not_ready,
+            "pass": errors == 0 and coverage >= 1.0 and conflicts_open == 0 and page_not_ready == 0,
         }
 
     def summary(self) -> Dict[str, Any]:
@@ -630,6 +646,7 @@ class CheckReport:
                 "c01_hit_cases": len(c01_cases),
                 "env_cases": len(cases_in_status("需环境配合")),
                 "non_ui_cases": len(cases_in_status("非 UI")),
+                "page_not_ready_cases": len(cases_in_status("页面未就绪")),
             },
             "p01_drift": p01,
             "p01_cases": p01_cases,
@@ -743,9 +760,17 @@ def check_casebook(cb: Casebook, page_model: Optional[Dict[str, Any]] = None,
         if res.layer == "UI" and res.page_id not in {"", "—", "-"}:
             if not _base_page(res.page_id) or page is None:
                 res.issues.append(Issue(cid, "页面编号", "P02", ISS_LEVEL["P02"], f"页面编号 {res.page_id} 不存在", "补充页面表"))
-            elif _is_old(page.collected_at if page.collected_at else ""):
+            elif not _page_uncollected(page) and _is_old(page.collected_at if page.collected_at else ""):
                 res.issues.append(Issue(cid, "页面编号", "P03", ISS_LEVEL["P03"], f"页面表采集时间 {page.collected_at or '空'} 早于 7 天", "执行前快速重采"))
                 seen_pages[res.page_id] = page.collected_at
+
+        page_ready = True
+        if res.layer == "UI" and page is not None and _page_uncollected(page):
+            page_ready = False
+            res.issues.append(Issue(
+                cid, "页面编号", "P04", ISS_LEVEL["P04"],
+                f"页面 {res.page_id} 尚未采集（URL={page.url or '空'}），无法校验目标可达性与页面对照",
+                "按页面采集清单采集后重跑检查"))
 
         # ---- D 层：前置数据
         data_ids = _split_items(row.get("前置数据"))
@@ -778,7 +803,7 @@ def check_casebook(cb: Casebook, page_model: Optional[Dict[str, Any]] = None,
 
         if res.layer != "UI":
             res.issues.append(Issue(cid, "层级", "C02", ISS_LEVEL["C02"], f"层级为「{res.layer}」，不进 UI 执行器", "转接口/人工层执行"))
-        else:
+        elif page_ready:
             req_text = _s(req.get("需求点")) if req else ""
             if re.search(r"依赖链|回调|幂等|ApprovedEvent", req_text):
                 res.issues.append(Issue(cid, "层级", "C02", ISS_LEVEL["C02"],
@@ -862,7 +887,7 @@ def check_casebook(cb: Casebook, page_model: Optional[Dict[str, Any]] = None,
         state_ok = _state_known(res.page_id, page)
         p01_blocked = (bool(res.data_missing) or bool(res.env_reasons) or ("权限" in res.title)
                        or bool(hard_action) or bool(missing_targets) or bool(unsupported) or bool(unreachable))
-        if res.layer == "UI" and page is not None and state_ok and not p01_blocked:
+        if res.layer == "UI" and page is not None and page_ready and state_ok and not p01_blocked:
             hits = _page_drift(expects, page, corpus, interactive)
             if hits:
                 res.p01_hits = hits
@@ -987,6 +1012,8 @@ def _resolve_status(res: RowResult, hard_action: List[dict], hard_struct: List[d
         return "待修改", _status_reason(res)
     if "C02" in codes:
         return "非 UI", _status_reason(res)
+    if "P04" in codes:
+        return "页面未就绪", _status_reason(res)
     if "C03" in codes:
         return "需环境配合", _status_reason(res)
     if "V02" in codes or "P01" in codes:
