@@ -340,6 +340,23 @@ def build_parser() -> argparse.ArgumentParser:
     explore.add_argument("--limit", type=int, default=3)
     explore.add_argument("--output")
 
+    cb_crawl = sub.add_parser("casebook-crawl", help="采集页面结构并重写 casebook 页面表")
+    cb_crawl.add_argument("--casebook", required=True)
+    cb_crawl.add_argument("--auth", required=True)
+    cb_crawl.add_argument("--base", default="https://migou.test.mioffice.cn")
+    cb_crawl.add_argument("--out-json", required=True)
+    cb_crawl.add_argument("--out-xlsx", required=True)
+    cb_crawl.add_argument("--url", action="append", default=[])
+    cb_crawl.add_argument("--headed", action="store_true")
+
+    cb_check = sub.add_parser("casebook-check", help="casebook 静态检查与状态回写")
+    cb_check.add_argument("--casebook", required=True)
+    cb_check.add_argument("--page-model")
+    cb_check.add_argument("--classified")
+    cb_check.add_argument("--out-xlsx")
+    cb_check.add_argument("--out-summary")
+    cb_check.add_argument("--strict", action="store_true")
+
     test = sub.add_parser("self-test", help="运行全部离线回归")
     test.add_argument("--acceptance", action="store_true")
 
@@ -635,6 +652,15 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.verify:
             values.append("--verify")
         return _run("scripts/bootstrap_env.py", values)
+    if args.command == "casebook-crawl":
+        values = _forward(args, ["casebook", "auth", "base", "out_json", "out_xlsx", "headed"])
+        for u in args.url:
+            values.extend(["--url", u])
+        return _run("scripts/casebook_crawl.py", values)
+    if args.command == "casebook-check":
+        return _run("scripts/casebook_check.py",
+                    _forward(args, ["casebook", "page_model", "classified", "out_xlsx",
+                                    "out_summary", "strict"]))
     if args.command == "scorecard":
         values = _forward(args, ["workspace", "suite", "coverage_json", "demo_workspace",
                                  "run_tests", "run_demo", "tests_total", "tests_passed",

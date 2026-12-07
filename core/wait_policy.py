@@ -32,6 +32,7 @@ class WaitPolicy:
     page_boot: int = 2000  # 页面首屏
     nav: int = 2500        # 导航/登录跳转
     login: int = 3000      # 登录后首屏
+    crawl_boot: int = 3500  # 采集:列表页首屏+异步渲染完成
 
 
 WAIT = WaitPolicy()
