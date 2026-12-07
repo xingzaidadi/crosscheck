@@ -199,3 +199,26 @@ def test_new_step_actions_map_to_replayable_actions():
         {"action": "reload"},
         {"action": "back"},
     ]
+
+
+# ---------------------------------------------------------------- 计划风险等级
+
+def test_compiled_write_risk_string_is_parsed_not_truthy():
+    """YAML 里 write_risk 是 "read"/"write"，不能一律按字符串非空转成 True。"""
+    from core.case_execution import build_plan_from_case
+
+    def build(risk):
+        return build_plan_from_case({
+            "schema_version": 2,
+            "case_id": f"T-{risk}",
+            "steps": [{"action": "page", "target": "https://example.test/list"}],
+            "oracles": [],
+            "write_risk": risk,
+        })
+
+    assert build("read").write_risk is False
+    assert build("write").write_risk is True
+    assert build("delete").write_risk is True
+    assert build(True).write_risk is True
+    assert build(None).write_risk is False
+    assert build("").write_risk is False

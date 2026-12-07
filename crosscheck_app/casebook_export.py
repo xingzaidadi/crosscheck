@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import yaml
 
@@ -551,7 +551,7 @@ def _scene_url(cb: Casebook, resolver: PageResolver, page_id: str,
             ordered.append((key, params[key]))
     for key in sorted(k for k in params if k not in {"id", "code", "tab"}):
         ordered.append((key, params[key]))
-    query_text = "&".join(f"{k}={quote(v, safe='')}" for k, v in ordered)
+    query_text = "&".join(f"{k}={quote(unquote(v), safe='')}" for k, v in ordered)
     url = options.base_url + rel_path + (f"?{query_text}" if query_text else "")
     parts = urlsplit(url)
     if parts.username or parts.password or parts.scheme != "https" \

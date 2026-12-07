@@ -451,3 +451,33 @@ def test_yaml_written_matches_expected_shape(tmp_path):
                           "wait", "open_questions", "x_source_case", "x_notes"]
     assert data["x_source_case"] == "TC01"
     assert data["traceability"]["requirements"] == ["R-01"]
+
+
+def test_open_step_resolves_page_by_display_name(tmp_path):
+    """步骤用页面名称（人读写法）时也应解析到页面表 URL。"""
+    res = export(tmp_path, [
+        case("TC01", "打开「列表-待测算」", "显示「查询」", page="PG01?tab=waiting"),
+    ])
+    item = by_source(res, "TC01")
+    assert item.page_url == BASE + "/purchase/cost/baseline?tab=waiting"
+    assert item.cases
+
+
+def test_open_step_unknown_page_name_still_fails(tmp_path):
+    res = export(tmp_path, [
+        case("TC01", "打开「不存在的页面」", "显示「查询」"),
+    ])
+    item = by_source(res, "TC01")
+    assert any("缺少 URL" in e for e in item.errors)
+
+
+def test_scene_url_preserves_already_encoded_query_values(tmp_path):
+    pages = DEFAULT_PAGES + [
+        ["PG09", "入口页", "/purchase/app/entry?categoryCodes=%255B%255D&pageNum=1", "",
+         "", "", "", "", "", "2026-12-07 10:00", ""],
+    ]
+    res = export(tmp_path, [case("TC01", "打开「PG09」", "显示「查询」", page="PG09")],
+                 pages=pages)
+    item = by_source(res, "TC01")
+    assert "categoryCodes=%255B%255D" in item.page_url
+    assert "%25255B" not in item.page_url

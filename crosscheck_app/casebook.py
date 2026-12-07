@@ -434,6 +434,13 @@ class PageResolver:
         # 1) 快照精确命中
         if pid in self.model_pages:
             return _page_from_model(pid, self.model_pages[pid], self.pages.get(pid))
+        # 1.5) 页面名称命中：步骤里常用页面名称而非编号
+        for key2, val in self.pages.items():
+            if _s(val.name) == pid:
+                return val
+        for key2, val in self.model_pages.items():
+            if _s(val.get("name")) == pid:
+                return _page_from_model(key2, val, self.pages.get(key2))
         # 2) 按「页面+页签」命中快照
         key = _page_key(pid)
         for key2, val in self.model_pages.items():

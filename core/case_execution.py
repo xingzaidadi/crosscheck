@@ -164,6 +164,14 @@ def weak_oracles(case: dict) -> list[dict]:
             and str(o.get("operator") or "") not in STRICT_OPERATORS]
 
 
+def _write_risk_flag(value: Any) -> bool:
+    """Compiled YAML writes ``read``/``write``/``delete`` as strings."""
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    return text in {"write", "delete", "true", "1", "yes"}
+
+
 def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
                          risk_policy: str = "read_only", allow_write: bool = False,
                          write_scope: str = "", persist_regression: bool = False) -> AgentTestPlan:
@@ -200,7 +208,7 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     # Compiled issues stay in the case/report. They must not force every run
     # INCONCLUSIVE; strictness is enforced by oracle gating instead.
     plan.unresolved_expectations = []
-    plan.write_risk = bool(case.get("write_risk"))
+    plan.write_risk = _write_risk_flag(case.get("write_risk"))
     plan.source_instruction = f"compiled:{case.get('case_id')}"
     return plan
 
