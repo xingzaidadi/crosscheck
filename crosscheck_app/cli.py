@@ -368,6 +368,33 @@ def build_parser() -> argparse.ArgumentParser:
     cb_export.add_argument("--out-report")
     cb_export.add_argument("--strict", action="store_true")
 
+    cb_extract = sub.add_parser("casebook-extract", help="原始用例 → 需求点（保留原文摘录）")
+    cb_extract.add_argument("--source", required=True)
+    cb_extract.add_argument("--out-json")
+    cb_extract.add_argument("--casebook")
+    cb_extract.add_argument("--out-xlsx")
+
+    cb_generate = sub.add_parser("casebook-generate", help="需求点 → 生成用例 → 检查 → 自修复")
+    cb_generate.add_argument("--casebook", required=True)
+    cb_generate.add_argument("--requirements", required=True)
+    cb_generate.add_argument("--out-xlsx", required=True)
+    cb_generate.add_argument("--out-report")
+    cb_generate.add_argument("--draft")
+    cb_generate.add_argument("--repairs")
+    cb_generate.add_argument("--page-model")
+    cb_generate.add_argument("--max-rounds", type=int, default=3)
+    cb_generate.add_argument("--no-auto-repair", action="store_true")
+    cb_generate.add_argument("--strict", action="store_true")
+
+    cb_writeback = sub.add_parser("casebook-writeback", help="检查/执行结果回写 casebook")
+    cb_writeback.add_argument("--casebook", required=True)
+    cb_writeback.add_argument("--out-xlsx", required=True)
+    cb_writeback.add_argument("--check-summary", required=True)
+    cb_writeback.add_argument("--run", action="append", default=[])
+    cb_writeback.add_argument("--attribution")
+    cb_writeback.add_argument("--out-summary")
+    cb_writeback.add_argument("--strict", action="store_true")
+
     test = sub.add_parser("self-test", help="运行全部离线回归")
     test.add_argument("--acceptance", action="store_true")
 
@@ -678,6 +705,20 @@ def dispatch(args: argparse.Namespace) -> int:
         for cid in args.only:
             values.extend(["--only", cid])
         return _run("scripts/casebook_export.py", values)
+    if args.command == "casebook-extract":
+        return _run("scripts/casebook_extract.py",
+                    _forward(args, ["source", "out_json", "casebook", "out_xlsx"]))
+    if args.command == "casebook-generate":
+        return _run("scripts/casebook_generate.py",
+                    _forward(args, ["casebook", "requirements", "out_xlsx", "out_report",
+                                    "draft", "repairs", "page_model", "max_rounds",
+                                    "no_auto_repair", "strict"]))
+    if args.command == "casebook-writeback":
+        values = _forward(args, ["casebook", "out_xlsx", "check_summary", "attribution",
+                                 "out_summary", "strict"])
+        for run in args.run:
+            values.extend(["--run", run])
+        return _run("scripts/casebook_writeback.py", values)
     if args.command == "scorecard":
         values = _forward(args, ["workspace", "suite", "coverage_json", "demo_workspace",
                                  "run_tests", "run_demo", "tests_total", "tests_passed",
