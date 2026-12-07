@@ -18,6 +18,23 @@ STEP_ACTIONS = {"page", "click", "fill", "select", "date", "press", "switch_tabs
                 "prepare_filter", "check", "uncheck", "hover", "frame_click"}
 STEP_VALUE_ACTIONS = {"fill", "select", "date", "press"}
 STEP_TARGET_ACTIONS = {"click", "fill", "select", "date", "check", "uncheck", "hover", "frame_click"}
+# v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;
+# db/event 仍需要 connector 给出具体执行目标(proof=db_assertion 等)。
+NATIVE_ORACLE_PROOFS = {"ui", "api", "manual"}
+
+
+def ui_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """把 v2 步骤复用既有 steps_to_actions 翻译成可回放的 UI 动作。"""
+    from core.case_execution import steps_to_actions
+
+    ui: dict[str, Any] = {}
+    for step in steps:
+        if str(step.get("action") or "") == "page":
+            ui.setdefault("page_url", str(step.get("value") or step.get("target") or ""))
+    actions = steps_to_actions(steps)
+    if actions:
+        ui["actions"] = actions
+    return ui
 
 
 def migrate_v1(case: dict[str, Any]) -> dict[str, Any]:
@@ -160,19 +177,35 @@ def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
     action = dict(case.get("action") or {})
     oracle_groups: dict[str, list[dict[str, Any]]] = {}
     bindings: dict[str, dict[str, Any]] = {}
-    for oracle in case.get("oracles") or []:
+    oracles = case.get("oracles") or []
+    for oracle in oracles:
         proof = str(oracle.get("proof") or "manual")
         item = {"id": oracle.get("id"), "subject": oracle.get("subject"),
                 "operator": oracle.get("operator"), "expected": oracle.get("expected")}
         oracle_groups.setdefault(proof, []).append(item)
-        bindings[str(oracle["id"])] = {"layer": proof, "proof": proof, "ref": str(oracle.get("subject"))}
+        oid = str(oracle["id"])
+        if proof in NATIVE_ORACLE_PROOFS:
+            bindings[oid] = {"layer": proof, "proof": "v2_oracle",
+                             "ref": f"oracle_results.{oid}"}
+        else:
+            bindings[oid] = {"layer": proof, "proof": proof, "ref": str(oracle.get("subject"))}
     layer_names = {"ui": "ui", "api": "api", "db": "db", "event": "script", "manual": "manual"}
     required = [layer_names.get(str(oracle.get("proof")), "manual") for oracle in case.get("oracles") or []]
     projected["layers"] = {"required": sorted(set(required))}
     projected["assertions"] = {layer_names.get(key, key): value for key, value in oracle_groups.items()}
     projected["actions"] = [{"capability": action.get("capability"), "inputs": action.get("inputs") or {}}]
     execution = dict(case.get("execution") or {})
-    execution.setdefault("mode", str(action.get("mode") or "api"))
+    steps = case.get("steps") if isinstance(case.get("steps"), list) else None
+    execution.setdefault("mode", str(action.get("mode") or ("ui" if steps else "api")))
+    if steps:
+        native_ui = ui_from_steps(steps)
+        if native_ui:
+            ui_cfg = execution.setdefault("ui", {})
+            for key, value in native_ui.items():
+                ui_cfg.setdefault(key, copy.deepcopy(value))
+    if any(str(oracle.get("proof")) == "api" for oracle in oracles):
+        # 不指定接口时抓页面全部 xhr/fetch,由 oracle subject 在响应里取值。
+        execution.setdefault("ui", {}).setdefault("url_pattern", "")
     execution.setdefault("feature", str((case.get("intent") or {}).get("under_test") or ""))
     execution.setdefault("action_ref", str(action.get("capability") or ""))
     execution.setdefault("engine_assertions", projected["assertions"])
@@ -182,5 +215,6 @@ def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
         execution["steps"] = copy.deepcopy(case["steps"])
     projected["execution"] = execution
     projected["status"] = "ready" if case.get("status") == "ready" else str(case.get("status") or "draft")
+    projected.pop("steps", None)  # v2 步骤只以 execution.steps 形式进入执行器
     projected["raw_v2"] = copy.deepcopy(case)
     return projected

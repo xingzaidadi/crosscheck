@@ -27,6 +27,9 @@ def compile_case(case: dict[str, Any], suite: dict[str, Any], context: SuiteCont
     knowledge_dependencies = _resolve_knowledge_dependencies(original, context)
     case = resolve_bindings(case, suite, context)
     case, approved_asset_metadata = inject_approved_assets(case, context.suite_dir)
+    for assertion_id, binding in (case.get("execution") or {}).get("assertion_bindings", {}).items():
+        if isinstance(binding, dict) and binding.get("proof") in {"db", "event"}:
+            raise ValueError(f"{assertion_id}: v2 oracle proof '{binding['proof']}' requires a connector binding")
     connector_hash = ""
     if suite.get("connector"):
         from core.suite_dsl import load_yaml
@@ -159,7 +162,8 @@ def _validate_compiled(spec: ExecSpec, case: dict[str, Any]) -> None:
     required_layers = set((case.get("layers") or {}).get("required") or [])
     if "ui" in required_layers and spec.mode != "ui":
         raise ValueError("UI is required but execution.mode is not ui")
-    if "api" in required_layers and not (spec.request or (spec.ui or {}).get("url_pattern") or spec.mode == "reconcile"):
+    if "api" in required_layers and not (spec.request or "url_pattern" in (spec.ui or {})
+                                         or spec.mode == "reconcile"):
         raise ValueError("API is required but no request/url_pattern is bound")
     if "db" in required_layers and not ((spec.assertions or {}).get("db") or spec.mapping):
         raise ValueError("DB is required but no DB assertion/mapping is bound")
@@ -169,6 +173,12 @@ def _validate_compiled(spec: ExecSpec, case: dict[str, Any]) -> None:
 
 def _validate_binding_target(assertion_id: str, binding: dict, execution: dict) -> None:
     proof, ref = binding["proof"], str(binding["ref"])
+    if proof == "v2_oracle":
+        if ref != f"oracle_results.{assertion_id}":
+            raise ValueError(f"{assertion_id}: v2_oracle must bind its own oracle_results.<id>")
+        return
+    if proof in {"db", "event"}:
+        raise ValueError(f"{assertion_id}: v2 oracle proof '{proof}' requires a connector binding")
     if proof == "api_response" and ref != "engine_assertions.response":
         raise ValueError(f"{assertion_id}: api_response must bind engine_assertions.response")
     if proof == "api_response" and not (execution.get("engine_assertions") or {}).get("response"):

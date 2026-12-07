@@ -340,7 +340,13 @@ def finalize_result(spec: ExecSpec, result: CaseResult, *, phase: str = "all") -
     bindings = (spec.raw or {}).get("assertion_bindings") or {}
     proof_refs = set((result.report or {}).get("proof_refs") or [])
     executed = set(result.executed_assertions)
+    oracle_ids = {str(item.get("id")) for item in
+                  ((result.report or {}).get("oracle_results") or {}).get("results") or []}
     for assertion_id, binding in bindings.items():
+        if (binding or {}).get("proof") == "v2_oracle":
+            if assertion_id in oracle_ids:
+                executed.add(assertion_id)
+            continue
         if (binding or {}).get("ref") in proof_refs:
             executed.add(assertion_id)
     result.required_assertions = required

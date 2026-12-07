@@ -37,7 +37,7 @@
 | `core/case_identity.py` | Stable case identity across suite versions and recycled display IDs. | 函数 3 |
 | `core/case_orchestration.py` | Use-case-first planning and coverage accounting for UI Agent runs. | 函数 3 · 类 1 |
 | `core/case_source.py` | 用例接入层:把各种格式的用例文件读成 RawCase(散文原样,不做语义解析)。 | 函数 1 · 类 1 |
-| `core/case_v2.py` | Case v2 contract, migration and deterministic validation. | 函数 6 |
+| `core/case_v2.py` | Case v2 contract, migration and deterministic validation. | 函数 7 |
 | `core/circuit_breaker.py` | Global circuit breaker: deterministic stop condition for AI self-heal loops. | 函数 8 · 类 3 |
 | `core/cleaner.py` | 清理 + 登记册:数据隔离三件套之一,外加"清理失败兜底"。 | 类 1 |
 | `core/config.py` | 读取 <workspace>/config/db.yaml、credentials.yaml。真实值不入库(见 .gitignore)。 | 函数 5 |

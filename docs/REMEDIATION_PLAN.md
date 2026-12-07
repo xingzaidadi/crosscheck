@@ -199,3 +199,7 @@ crosscheck diff --old before.json --new after.json \
 **按模块覆盖率分线**:全局 72% 里 `core/` 约 84%、`scripts/` 约 29%,平均数会掩盖高风险模块回退。现在 `tests/fixtures/coverage_policy.json` 按最长前缀给每个包/文件单独立线(如 `core/sqlsafe.py`=100、`core/query_mapper.py`≥90、`core/`≥80、`scripts/`≥25),未命中任何条目的新文件走 `default_min=70`,声明了条目却没有数据直接判失败。`python scripts/ci_parity.py --coverage` 在全局报告后执行 `scripts/coverage_gate.py`;`crosscheck_app` 也纳入统计(此前 `run_tests.py --coverage` 漏了它)。阈值取当前实测值下方 3–5 个点作棘轮,只升不降。
 
 **验收**:`python -m pytest tests/test_coverage_policy.py -q`(10 passed);`python scripts/ci_parity.py --coverage`(全部模块达标)。
+
+**Case v2 原生绑定**:投影不再依赖 connector——v2 `steps` 复用 `steps_to_actions` 映射为可回放的 UI 语义动作,ui/api/manual oracle 直接绑定 `oracle_results.<id>`,由 `run_batch._attach_v2_oracles` 用 `api/ui/db/event/manual` 证据命名空间评估,`run_ui_spec` 在报告里暴露 `api_response` 与 `ui_evidence`(渲染行/取值)供 subject 取值;db/event oracle 仍要求 connector 绑定,缺失时编译期直接报错而不是静默跳过。`page` 直接作为 `ui.page_url`,`prepare_filter` 映射为 `observe` 占位,其余动词(含 `switch_tabs`/`go_to_page`)均有动作映射;未知动词在 `validate_v2` 阶段即被拒绝。
+
+**验收**:`python -m pytest tests/test_case_v2_native_bindings.py -q`(6 passed)。
