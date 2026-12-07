@@ -195,3 +195,7 @@ crosscheck diff --old before.json --new after.json \
 - 报告按路径+类型排序,可直接进 CI;有差异 exit 2。与截图比对(`visual-compare`)互补:一个比结构化输出,一个比像素。
 
 **验收**:`python -m pytest tests/test_differential.py tests/test_handoff_resolution_gate.py -q`(实际 19 passed)。
+
+**按模块覆盖率分线**:全局 72% 里 `core/` 约 84%、`scripts/` 约 29%,平均数会掩盖高风险模块回退。现在 `tests/fixtures/coverage_policy.json` 按最长前缀给每个包/文件单独立线(如 `core/sqlsafe.py`=100、`core/query_mapper.py`≥90、`core/`≥80、`scripts/`≥25),未命中任何条目的新文件走 `default_min=70`,声明了条目却没有数据直接判失败。`python scripts/ci_parity.py --coverage` 在全局报告后执行 `scripts/coverage_gate.py`;`crosscheck_app` 也纳入统计(此前 `run_tests.py --coverage` 漏了它)。阈值取当前实测值下方 3–5 个点作棘轮,只升不降。
+
+**验收**:`python -m pytest tests/test_coverage_policy.py -q`(10 passed);`python scripts/ci_parity.py --coverage`(全部模块达标)。

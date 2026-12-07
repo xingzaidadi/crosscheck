@@ -46,7 +46,11 @@ def main() -> int:
     if args.coverage:
         steps.append(([sys.executable, "-m", "coverage", "combine", "-q"], "合并覆盖率数据"))
         steps.append(([sys.executable, "-m", "coverage", "report", "--show-missing"],
-                      "覆盖率报告(core/adapters/db/scripts)"))
+                      "覆盖率报告(core/adapters/db/scripts/crosscheck_app)"))
+        steps.append(([sys.executable, "-m", "coverage", "json", "-o", "coverage.json"],
+                      "导出覆盖率 JSON"))
+        steps.append(([sys.executable, "scripts/coverage_gate.py", "--json", "coverage.json",
+                       "--output", "coverage_gate_report.json"], "按模块覆盖率分线"))
 
     for cmd, title in steps:
         code = _run(cmd, env, title)

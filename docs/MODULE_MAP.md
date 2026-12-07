@@ -47,6 +47,7 @@
 | `core/contract_ingest/openapi.py` | OpenAPI / Swagger provider(通用、零业务):无后端源码时,从 openapi.json/swagger.json | 函数 1 |
 | `core/contract_ingest/to_execspec.py` | 契约 → ExecSpec 草稿 + 负例草稿(通用、零业务):把 canonical 契约确定性翻成 | 函数 2 |
 | `core/control_plane.py` | Read-only local control-plane snapshot and dashboard. | 函数 2 |
+| `core/coverage_policy.py` | 按模块覆盖率分线:全局阈值之外,给高风险模块和入口单独立线。 | 函数 3 |
 | `core/cross_layer_diagnostics.py` | Diagnose common UI/API/DB reconciliation mismatches. | 函数 2 |
 | `core/db_oracle_draft.py` | db 判定草稿(通用、零业务):库表结构 + 该用例录制到的响应字段 → 行存在性断言候选。 | 函数 3 |
 | `core/dbmap.py` | 库映射(前置探索的一部分):开工先把库探一遍,建一张"系统知识地图"——全表结构 + | 函数 4 |

@@ -63,7 +63,7 @@ def _tail(proc: subprocess.CompletedProcess, n: int = 3) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="运行 tests/ 下全部离线回归")
-    parser.add_argument("--coverage", action="store_true", help="统计测试覆盖率(core/adapters/db/scripts)")
+    parser.add_argument("--coverage", action="store_true", help="统计测试覆盖率(core/adapters/db/scripts/crosscheck_app)")
     parser.add_argument("-k", "--keyword", default="", help="只跑名字匹配的 pytest 用例")
     args = parser.parse_args()
 
@@ -80,7 +80,7 @@ def main() -> int:
         pytest_cmd += ["-k", args.keyword]
     if args.coverage:
         pytest_cmd = [sys.executable, "-m", "coverage", "run", "--parallel-mode",
-                      "--source=core,adapters,db,scripts", "-m", "pytest",
+                      "--source=core,adapters,db,scripts,crosscheck_app", "-m", "pytest",
                       *map(str, pytestable), "-q", "-p", "no:cacheprovider"]
     proc = _run(pytest_cmd, env)
     pytest_ok = proc.returncode == 0
@@ -94,7 +94,7 @@ def main() -> int:
         cmd = [sys.executable, str(path)]
         if args.coverage:
             cmd = [sys.executable, "-m", "coverage", "run", "--parallel-mode",
-                   "--source=core,adapters,db,scripts", str(path)]
+                   "--source=core,adapters,db,scripts,crosscheck_app", str(path)]
         r = _run(cmd, env)
         if r.returncode != 0:
             failed.append(path.name)

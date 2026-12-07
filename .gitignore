@@ -34,3 +34,7 @@ _autodrive_*/
 _nonreg.txt
 _partial_db.txt
 _scorecard_demo/
+
+# 覆盖率分线生成物
+coverage.json
+coverage_gate_report.json

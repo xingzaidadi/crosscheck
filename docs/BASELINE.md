@@ -27,7 +27,7 @@
 | core 中绕开 observability 的 print | 多处 | 0 | 0 |
 | 吞异常的 except 体 | 82 | 0 | 0 |
 | 脚本式测试文件 | 113 | 113 | 113 |
-| 覆盖率(分支,含 scripts) | 未测 | ≥ 70% | 72%(`fail_under=70`) |
+| 覆盖率(分支,含 scripts 与 crosscheck_app) | 未测 | ≥ 70% + 模块分线 | 72%(`fail_under=70`);按模块:`adapters/`≥85、`core/`≥80、`db/`≥65、`scripts/`≥25、`crosscheck_app/`≥50,`core/sqlsafe.py`=100、`core/query_mapper.py`≥90 |
 | core 顶层 import 具体实现 | 若干 | 0 | 0 |
 
 ## 已知限制(不在本轮范围)
