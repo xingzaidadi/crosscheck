@@ -47,6 +47,12 @@ STEP_ACTION_MAP = {
     "uncheck": lambda s: {"action": "uncheck", "label": str(s.get("target") or "")},
     "hover": lambda s: {"action": "hover", "text": str(s.get("target") or "")},
     "frame_click": lambda s: {"action": "frame_click", "frame": str(s.get("target") or "")},
+    # 结构性动作:按表格行号/菜单项直接执行,不做语义猜测。
+    "check_row": lambda s: {"action": "check_row", "row": int(s.get("row") or 0)},
+    "row_menu": lambda s: {"action": "row_menu", "row": int(s.get("row") or 0),
+                           "text": str(s.get("target") or "")},
+    "reload": lambda s: {"action": "reload"},
+    "back": lambda s: {"action": "back"},
 }
 
 

@@ -301,9 +301,19 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         expected = str(oracle.get("expected") or "")
         label_locator = _label_locator(page, label)
         scope = label_locator.locator("xpath=ancestor-or-self::*[self::label or self::td or self::th or self::div][1]")
+        # 组件库表单(hi-v5/antd 等)的标签文字在 label>span 内,输入框在同一 form-item
+        # 的兄弟节点里,最近的 label/div 祖先里没有 input。先找最近的 form-item 容器取控件。
+        form_item = label_locator.locator(
+            "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), '-form-item ')"
+            " or contains(concat(' ', normalize-space(@class), ' '), ' form-item ')][1]")
         actual = ""
         located = False  # 是否真正定位到了目标字段(控件或相邻文本)
-        if label_locator.count() and scope.count():
+        if label_locator.count() and form_item.count():
+            control = form_item.first.locator("input:not([type=hidden]), textarea, select").first
+            if control.count():
+                actual = control.input_value()
+                located = True
+        if not located and label_locator.count() and scope.count():
             control = scope.locator("input, textarea, select").first
             if control.count():
                 actual = control.input_value()
@@ -448,6 +458,59 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
     return {**oracle, "actual": actual, "passed": ok}
 
 
+def _table_row(page, index: int):
+    """取表格第 index 个数据行(0 起)。优先组件库行类名,再退标准 tbody tr。
+
+    虚拟列表首帧可能还没渲染,短暂等待首行可见;取不到返回 None,由调用方判失败,
+    绝不静默点空。
+    """
+    rows = page.locator("table tbody tr.hi-v5-table-row, table tbody tr")
+    try:
+        rows.first.wait_for(state="visible", timeout=5000)
+    except Exception as exc:  # noqa: BLE001  行不存在时由调用方报明确错误
+        observe_swallowed("ui_exec._table_row", exc)
+    if index >= rows.count():
+        return None
+    return rows.nth(index)
+
+
+def _row_menu_trigger(row):
+    """行尾"更多/操作"菜单入口:行内最后一个图标按钮或省略号控件。"""
+    selectors = (
+        "button[aria-label*='更多'], [aria-label*='更多']",
+        "[class*='icon-more'], [class*='more-btn'], [class*='operation']",
+        "button:has-text('···'), button:has-text('...'), button:has-text('⋮')",
+    )
+    for selector in selectors:
+        candidate = row.locator(selector)
+        visible = [candidate.nth(i) for i in range(min(candidate.count(), 6))
+                   if candidate.nth(i).is_visible()]
+        if visible:
+            return visible[-1]
+    buttons = row.locator("button")
+    visible_buttons = [buttons.nth(i) for i in range(min(buttons.count(), 10))
+                       if buttons.nth(i).is_visible()]
+    return visible_buttons[-1] if visible_buttons else None
+
+
+def _menu_item(page, text: str):
+    """浮层菜单里按文本精确、再按包含查找菜单项(菜单挂在 body 级弹层)。"""
+    menus = page.locator(
+        "[role='menu'] li, [role='menuitem'], .hi-v5-dropdown-menu li, "
+        "[class*='dropdown'] li, [class*='popover'] li")
+    try:
+        menus.first.wait_for(state="visible", timeout=3000)
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("ui_exec._menu_item", exc)
+    for exact in (True, False):
+        candidate = menus.filter(has_text=re.compile(rf"^{re.escape(text)}$" if exact else re.escape(text)))
+        visible = [candidate.nth(i) for i in range(min(candidate.count(), 10))
+                   if candidate.nth(i).is_visible()]
+        if visible:
+            return visible[0]
+    return None
+
+
 def _execute_structured_action(page, action: dict[str, Any], page_model: dict[str, Any] | None = None) -> dict[str, Any]:
     kind = action.get("action")
     page_model = page_model or {}
@@ -558,6 +621,50 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             return {"action": kind, "target": action, "ok": None if missing else True,
                     "actual": results,
                     "error": f"页面未发现控件：{', '.join(missing)}" if missing else ""}
+        if kind == "check_row":
+            row = _table_row(page, int(action.get("row") or 0))
+            if row is None:
+                return {"action": kind, "target": action, "ok": False,
+                        "error": f"表格中没有第 {int(action.get('row') or 0) + 1} 行"}
+            box = row.locator("input[type=checkbox], [role=checkbox], .checkbox, [class*='checkbox']").first
+            if not box.count():
+                return {"action": kind, "target": action, "ok": False,
+                        "error": "该行没有可勾选的复选框"}
+            box.scroll_into_view_if_needed(timeout=2000)
+            box.click(timeout=3000)
+            return {"action": kind, "target": action, "ok": True,
+                    "row": int(action.get("row") or 0), "error": ""}
+        if kind == "row_menu":
+            row_index = int(action.get("row") or 0)
+            text = str(action.get("text") or "")
+            row = _table_row(page, row_index)
+            if row is None:
+                return {"action": kind, "target": action, "ok": False,
+                        "error": f"表格中没有第 {row_index + 1} 行"}
+            trigger = _row_menu_trigger(row)
+            if trigger is None:
+                return {"action": kind, "target": action, "ok": False,
+                        "error": "该行没有行尾菜单入口"}
+            trigger.click(timeout=3000)
+            if not text:
+                # 只开菜单不点项:用例后续用 click 继续。
+                return {"action": kind, "target": action, "ok": True,
+                        "row": row_index, "menu_opened": True, "error": ""}
+            item = _menu_item(page, text)
+            if item is None:
+                return {"action": kind, "target": action, "ok": False,
+                        "error": f"行尾菜单中未出现『{text}』"}
+            item.click(timeout=3000)
+            return {"action": kind, "target": action, "ok": True,
+                    "row": row_index, "menu_opened": True, "error": ""}
+        if kind == "reload":
+            page.reload(wait_until="domcontentloaded", timeout=20000)
+            return {"action": kind, "target": action, "ok": True,
+                    "url": page.url, "error": ""}
+        if kind == "back":
+            page.go_back(wait_until="domcontentloaded", timeout=20000)
+            return {"action": kind, "target": action, "ok": True,
+                    "url": page.url, "error": ""}
         if kind == "prepare_filter":
             return {"action": kind, "target": action, "ok": None,
                     "error": "用例未提供筛选字段和值，未修改页面筛选条件"}

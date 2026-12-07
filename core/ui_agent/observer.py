@@ -30,8 +30,15 @@ OBSERVE_JS = r"""
     walk(document);
     return out;
   };
-  const controls = queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
-    .filter(visible).slice(0, 200).map((e, index) => ({
+  // 浮层(弹框/抽屉/下拉/气泡)通常挂在 body 末尾,按文档顺序截前 200 个会把
+  // 「确定」「取消」截掉,planner 随之报 no safe semantic path。浮层控件是当前
+  // 交互焦点,先收它们,再按文档顺序补足其余控件(稳定排序,不改变同组相对顺序)。
+  const OVERLAY = '[role="dialog"],dialog,[class*="modal"],[class*="drawer"],[class*="popover"],[class*="dropdown-menu"],[class*="popper"]';
+  const inOverlay = (e) => { try { return !!e.closest(OVERLAY); } catch (err) { return false; } };
+  const visibleControls = queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
+    .filter(visible);
+  const controls = visibleControls.filter(inOverlay).concat(visibleControls.filter(e => !inOverlay(e)))
+    .slice(0, 200).map((e, index) => ({
       index,
       tag: e.tagName.toLowerCase(),
       role: e.getAttribute('role') || '',
@@ -42,7 +49,8 @@ OBSERVE_JS = r"""
       href: e.getAttribute('href') || '',
       testid: e.getAttribute('data-testid') || e.getAttribute('data-test') || '',
       disabled: !!e.disabled,
-      readonly: !!e.readOnly
+      readonly: !!e.readOnly,
+      overlay: inOverlay(e)
     }));
   const headings = queryDeep('h1,h2,h3,[role="heading"]')
     .filter(visible).slice(0, 50).map(e => (e.innerText || '').trim()).filter(Boolean);

@@ -5,7 +5,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from core.ui_agent.risk_policy import WRITE_TERMS
+from core.ui_agent.risk_policy import DESTRUCTIVE_TERMS
 from core.ui_agent.semantic import equivalent, normalize
 from core.ui_agent.provider import SAFE_PROVIDER_ACTIONS, invoke_planner, normalize_proposal
 
@@ -45,6 +45,9 @@ def _is_clickable_nav(control: dict[str, Any]) -> bool:
 # 对应 _gateway_for 打分 <~45):此时先问一次可选 provider,它没注册才回退弱网关。
 WEAK_GATEWAY_CONFIDENCE = 0.6
 
+# 按结构直接执行的动作:没有可语义匹配的目标文字,planner 不参与解析。
+STRUCTURED_ACTIONS = {"check_row", "row_menu", "reload", "back"}
+
 
 def _tokens(value: str) -> list[str]:
     text = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", " ", str(value or "")).strip().lower()
@@ -62,8 +65,14 @@ def _control_name(control: dict[str, Any]) -> str:
 
 
 def _is_dangerous(control: dict[str, Any]) -> bool:
+    """planner 只排除破坏性控件(删除/作废)。
+
+    保存/提交等写操作是否放行由 ``risk_policy.assess_action`` 统一把关:它认
+    ``authorized_write`` 授权。过去这里用 WRITE_TERMS 一刀切,授权写之后也点不到
+    「保存」「提交」(TC18/TC68 阻塞),属于与风控口径不一致的重复拦截。
+    """
     value = _control_name(control).lower()
-    return any(term.lower() in value for term in WRITE_TERMS)
+    return any(term.lower() in value for term in DESTRUCTIVE_TERMS)
 
 
 def _score_control(control: dict[str, Any], target: str, instruction: str) -> float:
@@ -73,6 +82,11 @@ def _score_control(control: dict[str, Any], target: str, instruction: str) -> fl
     target_lower = target.lower()
     name_lower = name.lower()
     if equivalent(name, target):
+        # 多行容器文本(整块筛选区把多个标签拼在一起)经子串命中也会被 equivalent
+        # 判等,若给满分就会压过真正的「查询」按钮并被改写成点击目标。容器只有完全
+        # 相等才算精确命中,否则降为弱分,让真实控件胜出。
+        if chr(10) in name and normalize(name) != normalize(target):
+            return 30.0
         return 100.0
     if target_lower and name_lower in target_lower:
         return 70.0
@@ -213,6 +227,12 @@ class ObservationPlanner:
             return PlannerDecision("blocked", None, "page state did not change after bounded exploration", 1.0)
         if self.state.pending_actions:
             desired = self.state.pending_actions[0]
+            # 结构性动作(表格勾选/行尾菜单/刷新/后退)不需要语义定位:执行器按
+            # 行号与菜单文本确定性执行,交给 planner 做语义改写只会误判 blocked。
+            if str(desired.get("action") or "") in STRUCTURED_ACTIONS:
+                return PlannerDecision("execute", dict(desired),
+                                       "structured action dispatched without semantic resolution", .98,
+                                       desired_action=desired)
             if desired.get("action") == "reach" and action_visible(desired, observation):
                 target = str(desired.get("target") or "")
                 # 铁律『不假通过』——审计 #2a:菜单名出现在 body_text ≠ 已到达目标页。
