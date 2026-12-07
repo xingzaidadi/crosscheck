@@ -357,6 +357,17 @@ def build_parser() -> argparse.ArgumentParser:
     cb_check.add_argument("--out-summary")
     cb_check.add_argument("--strict", action="store_true")
 
+    cb_export = sub.add_parser("casebook-export", help="把可执行用例转换为 v2 YAML")
+    cb_export.add_argument("--casebook", required=True)
+    cb_export.add_argument("--page-model")
+    cb_export.add_argument("--out-dir", required=True)
+    cb_export.add_argument("--base-url", default="https://migou.test.mioffice.cn")
+    cb_export.add_argument("--allow-unconfirmed", action="store_true")
+    cb_export.add_argument("--force", action="store_true")
+    cb_export.add_argument("--only", action="append", default=[])
+    cb_export.add_argument("--out-report")
+    cb_export.add_argument("--strict", action="store_true")
+
     test = sub.add_parser("self-test", help="运行全部离线回归")
     test.add_argument("--acceptance", action="store_true")
 
@@ -661,6 +672,12 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/casebook_check.py",
                     _forward(args, ["casebook", "page_model", "classified", "out_xlsx",
                                     "out_summary", "strict"]))
+    if args.command == "casebook-export":
+        values = _forward(args, ["casebook", "page_model", "out_dir", "base_url",
+                                 "allow_unconfirmed", "force", "out_report", "strict"])
+        for cid in args.only:
+            values.extend(["--only", cid])
+        return _run("scripts/casebook_export.py", values)
     if args.command == "scorecard":
         values = _forward(args, ["workspace", "suite", "coverage_json", "demo_workspace",
                                  "run_tests", "run_demo", "tests_total", "tests_passed",
