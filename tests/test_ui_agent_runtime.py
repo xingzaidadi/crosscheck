@@ -15,6 +15,10 @@ class Locator:
     def count(self):
         return self._count
 
+    def filter(self, **kwargs):
+        # 对齐 Playwright:filter 只收窄集合,假页面上保持原有计数语义
+        return self
+
     def scroll_into_view_if_needed(self, **kwargs):
         return None
 

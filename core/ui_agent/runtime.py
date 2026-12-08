@@ -170,6 +170,16 @@ def _verify_navigation(page, before: dict | None, target_text: str = "",
             "reason": "navigation click had no effect: still on same URL and page view unchanged (did not reach target)"}
 
 
+def _click_row_update(row: dict, recovery: dict) -> dict:
+    """把点击自愈结果落进动作行:失败带 error,同义自愈带 healed(报告可见)。"""
+    row.update({"ok": recovery["ok"], "strategy": recovery["strategy"]})
+    if recovery.get("healed"):
+        row["healed"] = recovery["healed"]
+    if not recovery["ok"]:
+        row["error"] = recovery.get("error")
+    return row
+
+
 @dataclass
 class AgentRuntimeResult:
     status: str
@@ -277,9 +287,7 @@ class AgentRuntime:
                         page, str(action.get("text") or ""),
                         record=lambda event: result.recovery_events.append({"step": index, **event}),
                     )
-                    row.update({"ok": recovery["ok"], "strategy": recovery["strategy"]})
-                    if not recovery["ok"]:
-                        row["error"] = recovery.get("error")
+                    _click_row_update(row, recovery)
                 elif action.get("action") in {"text", "number", "textarea", "select", "search_select",
                                                "cascader", "date", "grid_cell", "hover", "check", "uncheck",
                                                "press", "fill", "upload", "download", "frame_click", "frame_fill",

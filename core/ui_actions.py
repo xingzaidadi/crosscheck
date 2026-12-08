@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core import ui_scope
 from core.observability import observe_swallowed
 from core.discovery.fields import DEFAULT_UI
 from core.ui_heal import resolve_input
@@ -108,10 +109,10 @@ def _search_select(page, a, ui) -> None:
     else:
         raise RuntimeError(f"找不到可见搜索选择器『{label}』: {str(last)[:120]}")
     pause(page, WAIT.expand)
-    # 可见弹层(hi-v5 弹层挂 body);取最后一个可见的下拉/picker 弹层
-    popper = page.locator(
-        '[class*="picker__popper"]:visible, [class*="select__dropdown"]:visible, '
-        '.fn-search-select-overlay:visible, [class*="popper"]:visible').last
+    # 可见弹层(hi-v5 弹层挂 body);统一走 ui_scope.dropdown 取最后一个可见弹层
+    popper = ui_scope.dropdown(page)
+    if popper is None:
+        raise RuntimeError(f"『{label}』点开后没有可见下拉弹层")
     # 有搜索框且给了 value → 过滤
     if value:
         si = popper.locator('input:visible').first
@@ -213,10 +214,16 @@ def _row_click(page, a) -> None:
     """数据行内按钮：按行内文本定位记录，再点该行的按钮（删除/转移/处理等）。"""
     row_text = str(a.get("row_text") or "")
     name = str(a.get("name") or a.get("text") or "")
-    rows = page.locator("table tbody tr").filter(has_text=row_text) if row_text \
-        else page.locator("table tbody tr")
-    row = rows.first
-    row.wait_for(state="visible", timeout=5000)
+    row = ui_scope.table_row(page, row_text=row_text)
+    if row is None and row_text:
+        # 行可能还在渲染:等首行出现后重试一次,避免异步列表的假失败。
+        try:
+            page.locator("table tbody tr").first.wait_for(state="visible", timeout=5000)
+        except Exception as exc:  # noqa: BLE001  等待超时仍按定位失败上报
+            observe_swallowed("ui_actions._row_click", exc)
+        row = ui_scope.table_row(page, row_text=row_text)
+    if row is None:
+        raise RuntimeError(f"找不到目标行: {row_text!r}")
     button = row.locator("button, a, [role=button]").filter(has_text=name).first
     button.wait_for(state="visible", timeout=4000)
     button.scroll_into_view_if_needed(timeout=1500)
@@ -225,9 +232,7 @@ def _row_click(page, a) -> None:
 
 def _dialog_click(page, name: str) -> None:
     """在最后一个可见弹框内点确定/取消，避免命中页面同名的顶部按钮。"""
-    dialogs = page.locator(
-        "[role=dialog]:visible, .hi-v5-modal__wrapper:visible, .hi-v5-modal:not([class*='footer']):visible")
-    scope = dialogs.last if dialogs.count() else page.locator("body")
+    scope = ui_scope.dialog(page) or page.locator("body")
     button = scope.get_by_role("button", name=str(name), exact=True)
     if not button.count():
         button = scope.locator("button, [role=button]").filter(has_text=str(name))

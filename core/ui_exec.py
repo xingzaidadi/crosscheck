@@ -454,7 +454,8 @@ def _evaluate_oracle(page, oracle: dict[str, Any],
             actual = bool(readonly or disabled or aria)
             ok = actual is expected
     elif oracle["kind"] == "table_row":
-        # 表格行存在性/列值:多片段必须落在同一行;columns 先按表头定位列再精确比对。
+        # 表格行存在性/列值:匹配逻辑收敛在 ui_scope.table_row(动作层共用同一实现)。
+        from core import ui_scope
         row_text = _norm_text(oracle.get("row_text"))
         all_of = [_norm_text(item) for item in oracle.get("all_of") or [] if _norm_text(item)]
         columns = {_norm_text(name): _norm_text(value)
@@ -465,34 +466,16 @@ def _evaluate_oracle(page, oracle: dict[str, Any],
             actual = None
             ok = None
         else:
-            found = False
-            matched_rows: list[str] = []
-            for table in tables:
-                headers = _table_headers(table)
-                for row, text in _table_data_rows(table):
-                    if row_text and row_text not in text:
-                        continue
-                    if any(fragment not in text for fragment in all_of):
-                        continue
-                    cells: list[str] | None = None
-                    row_ok = True
-                    for name, value in columns.items():
-                        if name not in headers:
-                            row_ok = False
-                            break
-                        if cells is None:
-                            cells = _row_cells(row)
-                        index = headers.index(name)
-                        if index >= len(cells) or cells[index] != value:
-                            row_ok = False
-                            break
-                    if row_ok:
-                        found = True
-                        matched_rows.append(text[:120])
-                        break
-                if found:
-                    break
-            actual = {"found": found, "matched_rows": matched_rows[:3],
+            row = ui_scope.table_row(page, row_text=row_text, all_of=all_of,
+                                     columns=columns)
+            found = row is not None
+            matched_rows = []
+            if row is not None:
+                try:
+                    matched_rows = [_norm_text(row.inner_text(timeout=1500))[:120]]
+                except Exception as exc:  # noqa: BLE001  证据读取失败不影响判定
+                    observe_swallowed("ui_exec.table_row_evidence", exc)
+            actual = {"found": found, "matched_rows": matched_rows,
                       "row_text": row_text, "all_of": all_of, "columns": columns}
             ok = found is present
     elif oracle["kind"] == "table_row_count":
