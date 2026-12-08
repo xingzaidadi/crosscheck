@@ -1,0 +1,16 @@
+{
+  "data_id": "D04",
+  "description": "资不抵债或现金流极度紧张风险事件",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖资不抵债/现金流风险数据源，测试环境无造数通道",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

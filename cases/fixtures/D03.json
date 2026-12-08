@@ -1,0 +1,16 @@
+{
+  "data_id": "D03",
+  "description": "出口管制类风险事件（需财务/法务处理）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖出口管制风险事件与财务/法务接口人数据，需业务系统配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

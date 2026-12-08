@@ -1,0 +1,16 @@
+{
+  "data_id": "D13",
+  "description": "考核审批流测试单",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖BPM考核审批流测试单，需BPM测试环境配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

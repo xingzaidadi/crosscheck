@@ -1,0 +1,16 @@
+{
+  "data_id": "D19",
+  "description": "飞书通知接收群及测试账号",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖飞书通知接收群与测试账号，需飞书管理员配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

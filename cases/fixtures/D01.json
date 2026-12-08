@@ -1,0 +1,16 @@
+{
+  "data_id": "D01",
+  "description": "洞见风险供应商（红灯/橙灯/待确认多事件，合同有效期内）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖洞见风险引擎产出风险事件，测试环境无造数通道；需风险平台/数仓配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

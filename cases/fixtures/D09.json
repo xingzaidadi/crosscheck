@@ -1,0 +1,16 @@
+{
+  "data_id": "D09",
+  "description": "已配置风险处理员的组织（重复校验用）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "需预先配置风险处理员的组织；可由 D10 造数脚本顺带覆盖",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

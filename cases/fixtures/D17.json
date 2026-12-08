@@ -1,0 +1,16 @@
+{
+  "data_id": "D17",
+  "description": "一次性考核C级数据（可处理）",
+  "write": true,
+  "one_time": true,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "「可写入」指可处理/消耗既有考核数据，考核数据由考核系统产生；需考核系统配合",
+  "owner": "QA",
+  "restore": "一次性数据，无需恢复",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

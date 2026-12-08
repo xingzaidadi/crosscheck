@@ -374,7 +374,7 @@ def compile_row(row: dict[str, Any], *, pages: dict[str, str], page_id_url: str 
     else:
         status = "compiled"
 
-    requirement = str(row.get("需求编号") or "").strip()
+    requirement = str(row.get("requirement_ref") or "").strip()
     preconditions = split_lines(row.get("前置条件") or "")
     pre_data = str(row.get("前置数据") or "").strip()
     if pre_data and pre_data != "无":
@@ -425,12 +425,17 @@ def compile_row(row: dict[str, Any], *, pages: dict[str, str], page_id_url: str 
 
 def compile_rows(rows: list[dict[str, Any]], *, pages: dict[str, str] | None = None,
                  page_names: dict[str, str] | None = None,
-                 fallback_url: str = "") -> tuple[list[CompileResult], dict[str, Any]]:
+                 fallback_url: str = "",
+                 extra_columns: dict[str, str] | None = None) -> tuple[list[CompileResult], dict[str, Any]]:
+    """``extra_columns`` 是 {来源列名: 机制键}：业务列名只留在调用方，core 认机制键。"""
     pages = pages or {}
     page_names = page_names or {}
     results: list[CompileResult] = []
     seen: Counter[str] = Counter()
     for index, row in enumerate(rows, start=1):
+        for source, target in (extra_columns or {}).items():
+            if source in row and target not in row:
+                row = {**row, target: row[source]}
         base_page_url = pages.get(page_names.get(str(row.get("页面编号") or ""), ""), "")
         result = compile_row(row, pages=pages, page_id_url=base_page_url,
                              fallback_url=fallback_url or base_page_url,
@@ -495,7 +500,8 @@ def _sheet_rows(workbook, name: str | None) -> list[dict[str, Any]]:
 def compile_workbook(path: str | Path, *, cases_sheet: str = "用例",
                      pages_sheet: str = "页面表", out_dir: str | Path | None = None,
                      fallback_url: str = "", page_overrides: dict[str, str] | None = None,
-                     report_path: str | Path | None = None) -> dict[str, Any]:
+                     report_path: str | Path | None = None,
+                     extra_columns: dict[str, str] | None = None) -> dict[str, Any]:
     import openpyxl
     import yaml
 
@@ -508,7 +514,8 @@ def compile_workbook(path: str | Path, *, cases_sheet: str = "用例",
     rows = [row for row in _sheet_rows(workbook, cases_sheet)
             if str(row.get("用例编号") or row.get("标题") or row.get("用例名称") or "").strip()]
     results, report = compile_rows(rows, pages=pages, page_names=page_names,
-                                   fallback_url=fallback_url)
+                                   fallback_url=fallback_url,
+                                   extra_columns=extra_columns)
     report["source"] = str(Path(path).resolve())
     report["cases_sheet"] = cases_sheet
     report["pages_sheet"] = pages_sheet

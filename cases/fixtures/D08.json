@@ -1,0 +1,16 @@
+{
+  "data_id": "D08",
+  "description": "不关联HR的历史组织（二级有值、一级为空）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖未关联HR的历史组织数据（组织主数据），需HR/组织系统配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

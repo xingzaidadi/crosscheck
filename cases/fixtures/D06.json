@@ -1,0 +1,16 @@
+{
+  "data_id": "D06",
+  "description": "考核D级数据（上期无/A/B，本期D，红灯）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖考核系统D级数据与上期考核结果，需考核系统配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

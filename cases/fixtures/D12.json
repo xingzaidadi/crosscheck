@@ -1,0 +1,16 @@
+{
+  "data_id": "D12",
+  "description": "数仓已移除的出口管制风险（自动关闭验证）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖数仓移除出口管制风险事件，需数仓配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

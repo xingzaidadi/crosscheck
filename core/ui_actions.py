@@ -70,7 +70,8 @@ def _search_select(page, a, ui) -> None:
         try:
             if not item.is_visible():
                 continue
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  探测失败按不可见处理，但记账
+            observe_swallowed("ui_actions.visible_probe", exc)
             continue
         mock = item.locator("[role=mock-input]")
         if mock.count():
@@ -186,7 +187,8 @@ def _radio(page, label, value, ui) -> None:
         try:
             if not item.is_visible():
                 continue
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  探测失败按不可见处理，但记账
+            observe_swallowed("ui_actions.visible_probe", exc)
             continue
         options = item.get_by_text(str(value), exact=True)
         for opt_index in range(options.count()):
@@ -201,7 +203,8 @@ def _radio(page, label, value, ui) -> None:
             if option.is_visible():
                 option.click(timeout=3000)
                 return
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001  探测失败按不可见处理，但记账
+            observe_swallowed("ui_actions.visible_probe", exc)
             continue
     raise RuntimeError(f"找不到单选『{label}={value}』")
 

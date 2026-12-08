@@ -1,0 +1,80 @@
+{
+  "data_id": "D10",
+  "description": "一次性风险处理员配置（删除用）",
+  "write": true,
+  "one_time": true,
+  "provider": "ui",
+  "status": "ready",
+  "blocked_reason": "",
+  "owner": "QA",
+  "restore": "一次性数据，无需恢复",
+  "page": "https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config",
+  "values": {
+    "org": "自动化测试部-P2",
+    "handler": "刘四星",
+    "org_l2": "财经数字化部",
+    "org_l3": "财务研发部",
+    "org_l4": "自动化测试组"
+  },
+  "prepare": [
+    {
+      "action": "click",
+      "target": "新增"
+    },
+    {
+      "action": "radio",
+      "target": "关联HR组织结构",
+      "value": "否"
+    },
+    {
+      "action": "fill",
+      "target": "一级组织",
+      "value": "${data.D10.org}"
+    },
+    {
+      "action": "fill",
+      "target": "二级组织",
+      "value": "${data.D10.org_l2}"
+    },
+    {
+      "action": "fill",
+      "target": "三级组织",
+      "value": "${data.D10.org_l3}"
+    },
+    {
+      "action": "fill",
+      "target": "四级组织",
+      "value": "${data.D10.org_l4}"
+    },
+    {
+      "action": "search_select",
+      "target": "处理员",
+      "value": "${data.D10.handler}"
+    },
+    {
+      "action": "dialog_click",
+      "target": "确定"
+    },
+    {
+      "action": "wait_for",
+      "target": "${data.D10.org}",
+      "timeout_ms": 10000
+    }
+  ],
+  "cleanup": [
+    {
+      "action": "row_click",
+      "target": "删除",
+      "row_text": "${data.D10.org}"
+    },
+    {
+      "action": "dialog_click",
+      "target": "删除"
+    },
+    {
+      "action": "wait_for",
+      "target": "删除成功",
+      "timeout_ms": 10000
+    }
+  ]
+}

@@ -1,111 +1,109 @@
-"""
-前置造数 + 返回值串联 验证(sqlite + 本地 mock 接口,离线)。
-
-证明状态机/编辑类用例的前提能力:
-  data_prep 先造一张草稿(DRAFT)→ capture 抓回它的单号 → 主动作用 {{draftCode}} 引用它
-  → 服务端把它流转成 SUBMITTED → 断言用 {{draftCode}} 命中并校验状态 → 按标记清理。
-全程不碰真实环境。
-
-跑:python tests/test_data_prep.py
-"""
+"""data_prep：造数/清理成功判定、state 落盘与缺数据路由（离线，不启动浏览器）。"""
 from __future__ import annotations
 
 import json
-import os
-import sys
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
-try:
-    sys.stdout.reconfigure(encoding="utf-8")
-except Exception:
-    pass
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from sqlalchemy import create_engine, text  # noqa: E402
-
-from core.engine import run_write_spec  # noqa: E402
-from core.spec import ExecSpec  # noqa: E402
-from core.interfaces import Verdict  # noqa: E402
-from db.client import DbClient  # noqa: E402
-
-DB_PATH = ""
-SUBMITTED_WITH = {}   # 记录 submit 实际收到的 orderCode,证明主动作确实引用了抓到的单号
+import scripts.data_prep as data_prep
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-
-    def _json(self, obj, code=200):
-        self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
-        self.wfile.write(json.dumps(obj).encode("utf-8"))
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        eng = create_engine(f"sqlite:///{DB_PATH}")
-        if self.path == "/draft":                 # 造草稿:落一张 DRAFT 单,返回系统单号
-            name = body.get("name", "")
-            code = f"D-{abs(hash(name)) % 100000}"
-            with eng.begin() as c:
-                c.execute(text("INSERT INTO orders (name, code, status) VALUES (:n,:c,'DRAFT')"),
-                          {"n": name, "c": code})
-            eng.dispose()
-            self._json({"code": 200, "data": {"orderCode": code}})
-        elif self.path == "/submit":              # 提交:按单号把该单流转 SUBMITTED
-            oc = body.get("orderCode", "")
-            SUBMITTED_WITH["orderCode"] = oc
-            with eng.begin() as c:
-                c.execute(text("UPDATE orders SET status='SUBMITTED' WHERE code=:c"), {"c": oc})
-            eng.dispose()
-            self._json({"code": 200, "data": {"ok": True}})
-        else:
-            eng.dispose(); self._json({"code": 404}, 404)
+def make_args(tmp_path, **over):
+    values = dict(
+        fixtures=str(tmp_path), workspace=str(tmp_path), session="",
+        role="default", set=None, prepare="D10", cleanup=None,
+        max_steps=5, headed=False, no_session_refresh=True,
+    )
+    values.update(over)
+    return SimpleNamespace(**values)
 
 
-def main():
-    global DB_PATH
-    import tempfile
-    d = tempfile.mkdtemp()
-    DB_PATH = os.path.join(d, "app.db").replace("\\", "/")
-    eng = create_engine(f"sqlite:///{DB_PATH}")
-    with eng.begin() as c:
-        c.execute(text("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, code TEXT, status TEXT)"))
-    eng.dispose()
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    base = f"http://127.0.0.1:{server.server_address[1]}"
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
-    print("前置造数 + 返回值串联 验证:\n")
-    try:
-        db = DbClient(dsn_readonly=f"sqlite:///{DB_PATH}", dsn_write=f"sqlite:///{DB_PATH}")
-        spec = ExecSpec(
-            case_id="TCDP01", title="状态机-草稿提交流转", kind="write", mode="api",
-            verify_status="human_verified", base_url=base,
-            data_prep=[{"method": "POST", "url": "/draft",
-                        "body": {"name": "{{AUTOTEST_标记值}}"},
-                        "capture": {"draftCode": "data.orderCode"}}],
-            request={"method": "POST", "url": "/submit", "body": {"orderCode": "{{draftCode}}"}},
-            assertions={"db": [{"table": "orders",
-                                "where": "code = '{{draftCode}}' AND status = 'SUBMITTED'",
-                                "row_count": 1, "fields": {"status": "SUBMITTED"}}]},
-            cleanup=[{"table": "orders", "column": "name"}],
-            allowed_tables=["orders"],
-        )
-        r = run_write_spec(spec, db, registry_path=os.path.join(d, "reg.json"))
-        assert r.verdict is Verdict.PASS, (r.verdict, r.details)
-        print("    ✓ 造草稿→抓单号→主动作用 {{draftCode}} 引用→流转 SUBMITTED→断言命中 (PASS)")
-        assert SUBMITTED_WITH.get("orderCode", "").startswith("D-"), SUBMITTED_WITH
-        print(f"    ✓ 主动作确实带着抓到的单号提交: orderCode={SUBMITTED_WITH['orderCode']}")
-        left = db.query("SELECT COUNT(*) c FROM orders WHERE name LIKE 'AUTOTEST_%'")[0]["c"]
-        assert left == 0, f"清理后不应残留,实际 {left}"
-        assert r.cleanup_ok, "应销账"
-        print("    ✓ 按标记清理销账,残留 0")
-        db.close()
-    finally:
-        server.shutdown()
-    print("\n全部通过 ✅  —— 前置造数→抓返回值→主动作/断言引用 的状态机前提能力就位")
+def fixture_payload(**over):
+    payload = {
+        "data_id": "D10", "description": "测试数据", "status": "ready",
+        "page": "https://x.test/risk/handler",
+        "values": {"org": "自动化测试部-P2"},
+        "prepare": [{"action": "click", "target": "新增"},
+                    {"action": "fill", "target": "一级组织", "value": "${data.D10.org}"}],
+        "cleanup": [{"action": "row_click", "target": "删除",
+                     "row_text": "${data.D10.org}"}],
+    }
+    payload.update(over)
+    return payload
 
 
-if __name__ == "__main__":
-    main()
+def stub_run(monkeypatch, status, actions):
+    calls = []
+
+    def fake(request):
+        calls.append(request)
+        return {"status": status, "execution": {"actions": actions},
+                "report_dir": "r"}
+
+    monkeypatch.setattr(data_prep, "run_agent_test", fake)
+    return calls
+
+
+def test_prepare_actions_ok_marks_provisioned(tmp_path, monkeypatch):
+    calls = stub_run(monkeypatch, "INCONCLUSIVE",
+                     [{"action": "click", "ok": True, "error": ""},
+                      {"action": "fill", "ok": True, "error": ""}])
+    result = data_prep.run_phase(make_args(tmp_path), {"D10": fixture_payload()},
+                                 "prepare")
+    assert result["success"] is True
+    assert result["state"]["status"] == "provisioned"
+    assert result["state"]["last_status"] == "INCONCLUSIVE"
+    state = json.loads((tmp_path / "state" / "D10.json").read_text(encoding="utf-8"))
+    assert state["status"] == "provisioned" and state["actions_ok"] is True
+    # 造数必须以授权写操作的方式执行，不能退化成只读
+    assert calls and calls[0].risk_policy == "authorized_write"
+    assert calls[0].allow_write is True
+
+
+def test_failed_action_does_not_write_state(tmp_path, monkeypatch):
+    stub_run(monkeypatch, "INCONCLUSIVE",
+             [{"action": "click", "ok": False, "error": "target not found"}])
+    result = data_prep.run_phase(make_args(tmp_path), {"D10": fixture_payload()},
+                                 "prepare")
+    assert result["success"] is False
+    assert result["state"]["status"] == "prepare_failed"
+    assert not (tmp_path / "state" / "D10.json").exists()
+
+
+def test_passed_status_also_counts_as_success(tmp_path, monkeypatch):
+    stub_run(monkeypatch, "PASSED", [{"action": "click", "ok": True, "error": ""}])
+    result = data_prep.run_phase(
+        make_args(tmp_path, prepare=None, cleanup="D10"),
+        {"D10": fixture_payload()}, "cleanup")
+    assert result["success"] is True
+    assert result["state"]["status"] == "cleaned"
+
+
+def test_missing_refs_route_to_data_missing_without_browser(tmp_path, monkeypatch):
+    calls = stub_run(monkeypatch, "PASSED", [])
+    payload = fixture_payload(
+        prepare=[{"action": "fill", "target": "组织", "value": "${data.D99.org}"}])
+    result = data_prep.run_phase(make_args(tmp_path), {"D10": payload}, "prepare")
+    assert result["status"] == "DATA_MISSING"
+    assert result["missing"] == ["D99.org"]
+    assert calls == []
+
+
+def test_set_values_flow_into_plan_and_state(tmp_path, monkeypatch):
+    calls = stub_run(monkeypatch, "INCONCLUSIVE",
+                     [{"action": "fill", "ok": True, "error": ""}])
+    result = data_prep.run_phase(
+        make_args(tmp_path, set=["org=覆盖组织"]),
+        {"D10": fixture_payload()}, "prepare")
+    assert result["state"]["values"]["org"] == "覆盖组织"
+    fills = [action for action in calls[0].plan.actions if action.get("value")]
+    assert fills and fills[0]["value"] == "覆盖组织"
+
+
+def test_list_fixtures_reports_status_counts(tmp_path):
+    listing = data_prep.list_fixtures({
+        "D01": {"data_id": "D01", "status": "blocked", "blocked_reason": "依赖数仓"},
+        "D10": {"data_id": "D10", "status": "ready", "prepare": [{"action": "click"}]},
+    })
+    assert listing["total"] == 2
+    assert listing["status_counts"] == {"blocked": 1, "ready": 1}
+    assert listing["fixtures"][1]["has_steps"] is True

@@ -25,6 +25,12 @@ from core.case_execution import (  # noqa: E402
 )
 from core.case_orchestration import build_case_plans, coverage_report  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
+from core.data_fixtures import (  # noqa: E402
+    apply_overrides,
+    env_overrides,
+    load_fixtures,
+    materialize_case,
+)
 from core.manual_confirmations import load_confirmations  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
@@ -42,6 +48,29 @@ def _compiled_request(plan, args, workspace, run_id) -> SimpleNamespace:
     )
 
 
+def _fixture_dir(args) -> Path:
+    if getattr(args, "fixtures", None):
+        return Path(args.fixtures)
+    return ROOT / "cases" / "fixtures"
+
+
+def _data_missing_row(case: dict, missing: list[str], refs: list[str]) -> dict:
+    return {
+        "case_id": str(case.get("case_id") or ""),
+        "title": str(case.get("title") or ""),
+        "verdict": "BLOCKED", "status": "DATA_MISSING",
+        "reason": "缺少数据准备：" + ", ".join(missing),
+        "risk": str(case.get("risk") or ""),
+        "strict_oracles": 0, "weak_oracles": 0,
+        "execution": {"technical_verdict": "BLOCKED", "actions_replayed": [],
+                      "duration_s": 0, "error": ""},
+        "acceptance": {"verdict": "BLOCKED", "gate": {}, "results": [],
+                       "unresolved": [], "coverage": 0.0},
+        "evidence": {}, "layers": {}, "agent_run_id": "", "report_dir": "",
+        "data_missing": missing, "data_refs": refs, "failure_class": "data",
+    }
+
+
 def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     """Run compiled v2 cases straight from their steps/oracles (no prose pass)."""
     cases = load_compiled_cases(args.cases)
@@ -49,19 +78,29 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         cases = [case for case in cases
                  if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    fixtures = apply_overrides(load_fixtures(_fixture_dir(args)), env_overrides())
     plan_payload = {"schema_version": 2, "cases": []}
     plans = []
+    prepared: list[tuple[dict, object, list[str], list[str]]] = []
     for case in cases:
+        missing: list[str] = []
+        refs: list[str] = []
+        if fixtures or "${data." in json.dumps(case, ensure_ascii=False):
+            # ${data.xxx} 展开；缺数据的用例不跑页面，报告里归为「数据问题」。
+            case, resolution = materialize_case(case, fixtures)
+            missing, refs = resolution.missing, resolution.refs
         plan = build_plan_from_case(
             case, url=args.url or "", role=args.role,
             risk_policy=args.risk_policy, allow_write=args.allow_write,
             write_scope=args.write_scope or "")
         plans.append(plan)
+        prepared.append((case, plan, missing, refs))
         plan_payload["cases"].append(plan.to_dict())
     (report_dir / "compiled_plan.json").write_text(
         json.dumps(plan_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     if getattr(args, "plan_only", False):
-        coverage = compiled_coverage(cases, [{"status": "PLANNED"}] * len(cases))
+        coverage = compiled_coverage([item[0] for item in prepared],
+                                     [{"status": "PLANNED"}] * len(prepared))
         (report_dir / "coverage.json").write_text(
             json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"status": "PLANNED", "report_dir": str(report_dir), "coverage": coverage,
@@ -69,9 +108,15 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     results: list[dict] = []
     report_cases: list[dict] = []
     confirmations = load_confirmations(getattr(args, "confirmations", None))
-    for index, (case, plan) in enumerate(zip(cases, plans), start=1):
+    for index, (case, plan, missing, refs) in enumerate(prepared, start=1):
         case_id = str(case.get("case_id") or f"case-{index}")
         run_id = f"{report_dir.name}-{index:03d}-{case_id.replace('/', '-')}"
+        if missing:
+            report_cases.append(_data_missing_row(case, missing, refs))
+            results.append({"case_id": case_id, "title": plan.title,
+                            "status": "DATA_MISSING", "data_missing": missing,
+                            "data_refs": refs})
+            continue
         result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
         result["case_id"] = case_id
         result["title"] = plan.title
@@ -90,7 +135,7 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         results.append(result)
         report_cases.append(to_report_case(case, result, trace_rel=trace_rel,
                                            confirmations=confirmations))
-    coverage = compiled_coverage(cases, results)
+    coverage = compiled_coverage([item[0] for item in prepared], results)
     verdicts = [row["verdict"] for row in report_cases]
     statuses = {str(item.get("status") or "") for item in results}
     output_status = "PASSED" if results and all(v == "PASS" for v in verdicts) else \
@@ -105,6 +150,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         "pass": verdicts.count("PASS"),
         "fail": verdicts.count("FAIL"),
         "skip": len(verdicts) - verdicts.count("PASS") - verdicts.count("FAIL"),
+        "data_missing": sum(1 for item in results
+                            if str(item.get("status")) == "DATA_MISSING"),
         "cases": report_cases,
         "results": results,
         "coverage": coverage,
@@ -180,6 +227,7 @@ def main() -> int:
     parser.add_argument("--workspace", default="workspace")
     parser.add_argument("--compiled", action="store_true",
                         help="按编译后的 v2 steps/oracles 直接执行，不再用散文正则二次解析")
+    parser.add_argument("--fixtures", help="fixture 目录；默认 cases/fixtures")
     parser.add_argument("--source", action="append", help="代码、技术方案、数据库 schema 或目录，可重复")
     parser.add_argument("--only")
     parser.add_argument("--role", default="default")

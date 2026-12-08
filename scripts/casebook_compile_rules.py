@@ -39,7 +39,8 @@ def main() -> int:
     report = compile_workbook(
         args.xlsx, cases_sheet=args.cases_sheet, pages_sheet=args.pages_sheet,
         out_dir=args.out, fallback_url=args.base_url, page_overrides=overrides,
-        report_path=args.report)
+        report_path=args.report,
+        extra_columns={"需求编号": "requirement_ref"})
     summary = {key: report[key] for key in
                ("total", "compiled", "needs_review", "non_ui", "ui_total",
                 "ui_coverage", "structured_ratio", "status_counts", "issue_counts")}

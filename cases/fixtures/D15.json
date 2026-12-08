@@ -1,0 +1,16 @@
+{
+  "data_id": "D15",
+  "description": "非接口人的普通处理员账号",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖非接口人的普通处理员账号，需权限管理员配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}

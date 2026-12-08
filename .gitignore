@@ -9,6 +9,9 @@
 /cases/*
 # 固化的回归用例是代码资产，随仓库提交；其余 cases/ 运行数据仍然忽略。
 !/cases/regression/
+# 数据 fixture 是声明式数据契约（不含机密），随仓库提交；运行态造数记录不入库。
+!/cases/fixtures/
+/cases/fixtures/state/
 /captures/
 /artifacts/
 /.auth/

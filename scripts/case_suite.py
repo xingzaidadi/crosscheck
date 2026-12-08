@@ -35,6 +35,12 @@ from core.case_execution import (  # noqa: E402
     to_report_case,
 )
 from core.case_v2 import validate_v2  # noqa: E402
+from core.data_fixtures import (  # noqa: E402
+    apply_overrides,
+    env_overrides,
+    load_fixtures,
+    materialize_case,
+)
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
 
@@ -187,6 +193,31 @@ def run_case(entry: SuiteCase, settings: dict, suite_run_id: str) -> dict:
     case = entry.case
     safe_id = entry.case_id.replace("/", "-").replace("\\", "-")
     run_id = f"{suite_run_id}-{safe_id}"
+    if settings.get("fixtures") or "${data." in json.dumps(case, ensure_ascii=False):
+        # ${data.xxx} 展开；缺数据的用例不跑页面，直接记 DATA_MISSING，
+        # 报告里归为「数据问题」而不是产品失败。
+        case, resolution = materialize_case(case, settings["fixtures"])
+        if not resolution.ok:
+            row = {
+                "case_id": entry.case_id, "title": str(case.get("title") or ""),
+                "verdict": "BLOCKED", "status": "DATA_MISSING",
+                "reason": "缺少数据准备：" + ", ".join(resolution.missing),
+                "risk": str(case.get("risk") or ""),
+                "strict_oracles": 0, "weak_oracles": 0,
+                "execution": {"technical_verdict": "BLOCKED", "actions_replayed": [],
+                              "duration_s": 0, "error": ""},
+                "acceptance": {"verdict": "BLOCKED", "gate": {}, "results": [],
+                               "unresolved": [], "coverage": 0.0},
+                "evidence": {}, "layers": {}, "agent_run_id": "",
+                "report_dir": "",
+                "suite_group": entry.group, "suite_duration_s": 0.0,
+                "case_path": entry.path, "attempt": 1,
+                "data_missing": resolution.missing,
+                "data_refs": resolution.refs,
+                "failure_class": "data",
+            }
+            return {"entry": entry, "result": {"status": "DATA_MISSING"},
+                    "row": row, "run_id": run_id}
     plan = build_plan_from_case(
         case, url=settings["url"], role=settings["role"],
         risk_policy=settings["risk_policy"], allow_write=settings["allow_write"],
@@ -223,6 +254,7 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
     passed = sum(1 for row in rows if str(row.get("status")) == "PASSED")
     failed = sum(1 for row in rows if str(row.get("status")) in
                  {"FAILED", "ENV_ERROR", "BLOCKED", "AUTH_REQUIRED"})
+    data_missing = sum(1 for row in rows if str(row.get("status")) == "DATA_MISSING")
     skipped = len(rows) - passed - failed
     groups: dict[str, dict] = {}
     for row in rows:
@@ -243,6 +275,7 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "status": _status_of(rows),
         "total": len(rows), "pass": passed, "fail": failed, "skip": skipped,
+        "data_missing": data_missing,
         "groups": groups,
         "cases": rows,
         "results": results,
@@ -254,8 +287,13 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
 def _dry_run(entries: list[SuiteCase], settings: dict, suite_meta: dict) -> dict:
     planned = []
     for entry in entries:
+        case = entry.case
+        missing: list[str] = []
+        if settings.get("fixtures"):
+            case, resolution = materialize_case(case, settings["fixtures"])
+            missing = resolution.missing
         plan = build_plan_from_case(
-            entry.case, url=settings["url"], role=settings["role"],
+            case, url=settings["url"], role=settings["role"],
             risk_policy=settings["risk_policy"], allow_write=settings["allow_write"],
             write_scope=settings["write_scope"])
         planned.append({
@@ -267,6 +305,7 @@ def _dry_run(entries: list[SuiteCase], settings: dict, suite_meta: dict) -> dict
             "url": plan.url,
             "actions": plan.actions,
             "oracles": plan.oracles,
+            "data_missing": missing,
         })
     return {"status": "PLANNED", "mode": "dry-run", "suite": suite_meta,
             "total": len(planned), "cases": planned}
@@ -295,6 +334,12 @@ def execute(args) -> dict:
     suite_run_id = args.run_id or (
         f"suite_{manifest.get('suite_id') or 'regression'}_{time.strftime('%Y%m%d_%H%M%S')}")
     report_dir = workspace / "reports" / "case-suites" / suite_run_id
+    fixture_dir = Path(args.fixtures) if getattr(args, "fixtures", None) else \
+        Path(suite_path).parent / "fixtures"
+    if not getattr(args, "fixtures", None) and not fixture_dir.is_dir():
+        # casebook 编译产物在 cases/regression/，数据契约统一放在 cases/fixtures/
+        fixture_dir = ROOT / "cases" / "fixtures"
+    fixtures = apply_overrides(load_fixtures(fixture_dir), env_overrides())
     settings = {
         "workspace": str(workspace),
         "url": args.url or str(manifest.get("base_url") or ""),
@@ -307,6 +352,7 @@ def execute(args) -> dict:
         "headed": args.headed,
         "no_session_refresh": args.no_session_refresh,
         "report_dir": str(report_dir),
+        "fixtures": fixtures,
     }
     suite_meta = {
         "suite_id": str(manifest.get("suite_id") or ""),
@@ -370,6 +416,7 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=30)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
+    parser.add_argument("--fixtures", help="fixture 目录；默认 <suite 目录>/fixtures")
     parser.add_argument("--dry-run", action="store_true", help="只解析与生成计划，不启动浏览器")
     args = parser.parse_args()
     result = execute(args)

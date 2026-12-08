@@ -1,0 +1,52 @@
+{
+  "data_id": "D11",
+  "description": "一次性人工上报风险（删除/关闭用）",
+  "write": true,
+  "one_time": true,
+  "provider": "ui",
+  "status": "ready",
+  "blocked_reason": "",
+  "owner": "QA",
+  "restore": "一次性数据，无需恢复",
+  "page": "https://migou.test.mioffice.cn/purchase/supplier/risk/handling",
+  "values": {
+    "supplier": "自动化测试供应商-P2",
+    "detail": "供应商交付延期三次-自动化造数"
+  },
+  "prepare": [
+    {
+      "action": "click",
+      "target": "风险上报"
+    },
+    {
+      "action": "fill",
+      "target": "供应商名称",
+      "value": "${data.D11.supplier}"
+    },
+    {
+      "action": "select",
+      "target": "风险等级",
+      "value": "橙灯"
+    },
+    {
+      "action": "fill",
+      "target": "风险详情",
+      "value": "${data.D11.detail}"
+    },
+    {
+      "action": "select",
+      "target": "处理状态",
+      "value": "待处理"
+    },
+    {
+      "action": "dialog_click",
+      "target": "确定"
+    },
+    {
+      "action": "wait_for",
+      "target": "${data.D11.supplier}",
+      "timeout_ms": 10000
+    }
+  ],
+  "cleanup": []
+}

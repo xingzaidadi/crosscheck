@@ -198,6 +198,13 @@ def test_data_reference_is_preserved_not_fatal():
     assert set(result.case["x_compile"]["data_refs"]) == {"D10", "F01"}
 
 
+def test_requirement_column_maps_to_traceability_via_extra_columns():
+    """业务列名（需求编号）只在调用方出现，core 通过 extra_columns 映射。"""
+    results, _ = compile_rows([row(用例编号="R-1", 需求编号="REQ-9")], pages=PAGES,
+                              extra_columns={"需求编号": "requirement_ref"})
+    assert results[0].case["traceability"]["requirements"] == ["REQ-9"]
+
+
 def test_coverage_math_and_report_shape():
     rows = [row(用例编号="A"), row(用例编号="B", 步骤="1. 神秘动作"),
             row(用例编号="C", 页面编号="—", 步骤="1. 调用接口\n2. 核对条数",

@@ -1,0 +1,16 @@
+{
+  "data_id": "D18",
+  "description": "权限测试账号（供应商管理组/其他组织/处理人）",
+  "write": false,
+  "one_time": false,
+  "provider": "external",
+  "status": "blocked",
+  "blocked_reason": "依赖供应商管理组/其他组织/处理人三类权限测试账号，需权限管理员配合",
+  "owner": "QA",
+  "restore": "—",
+  "business_status": "缺",
+  "data_state": "缺",
+  "values": {},
+  "prepare": [],
+  "cleanup": []
+}
