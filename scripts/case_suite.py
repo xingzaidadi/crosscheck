@@ -21,6 +21,7 @@ import json
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +44,7 @@ from core.case_transaction import (  # noqa: E402
     transaction_summary,
 )
 from core.case_v2 import validate_v2  # noqa: E402
+from core.workspace import set_workspace  # noqa: E402
 from core.data_fixtures import (  # noqa: E402
     apply_overrides,
     env_overrides,
@@ -50,6 +52,8 @@ from core.data_fixtures import (  # noqa: E402
     materialize_case,
 )
 from scripts.agent_test import run as run_agent_test  # noqa: E402
+from core.config import site_credentials  # noqa: E402
+from core.login import LoginError, ensure_session  # noqa: E402
 from scripts.case_phases import (  # noqa: E402
     case_page,
     cleanup_fixtures,
@@ -170,6 +174,127 @@ def _write_risk(case: dict) -> bool:
     return str(value or "").strip().lower() in {"write", "delete", "true", "1", "yes"}
 
 
+def case_role(entry: SuiteCase, settings: dict) -> str:
+    """用例级 role 优先，其次 CLI/default；空值归 default。"""
+    value = str(entry.case.get("role") or settings.get("role") or "").strip()
+    return value or "default"
+
+
+def session_for_role(role: str, settings: dict) -> tuple[str, str]:
+    """按角色解析登录态，返回 (路径, 来源)。
+
+    优先级: 工作区 ``.auth/<role>.json`` 角色池 → 全局 ``--session`` → 自动发现。
+    角色池优先保证多账号用例各用各的身份；没有角色文件时回退原有显式登录态，
+    完全不猜路径（找不到就交给 agent_test 如实报 AUTH_REQUIRED）。
+    """
+    workspace = str(settings.get("workspace") or "")
+    role_file = Path(workspace) / ".auth" / f"{role}.json" if workspace else None
+    if role_file is not None and role_file.is_file():
+        return str(role_file), "role_pool"
+    explicit = str(settings.get("session") or "")
+    if explicit and Path(explicit).is_file():
+        return explicit, "explicit"
+    return explicit, ("explicit_missing" if explicit else "auto")
+
+
+def _profile_for_settings(settings: dict):
+    from scripts.ui_run import _profile_for_url
+    return _profile_for_url(Path(str(settings.get("workspace") or ".")),
+                            str(settings.get("url") or ""))
+
+
+def preflight_sessions(entries: list[SuiteCase], settings: dict) -> None:
+    """套件级登录预检：每个用到的登录态只判活/刷新一次。
+
+    用例内再各自 ensure_session 会在并发下重复判活（每条都起一次浏览器）并
+    可能并发重写同一份 storage_state。这里先按去重后的文件各刷新一次，然后
+    让用例直接用结果（``no_session_refresh=True``）。找不到任何现成登录态时
+    不强行登录，交给各用例按原逻辑报 AUTH_REQUIRED。
+    """
+    if settings.get("no_session_refresh"):
+        return
+    sessions: dict[str, str] = {}
+    for entry in entries:
+        role = case_role(entry, settings)
+        path, _ = session_for_role(role, settings)
+        if not path or not Path(path).is_file():
+            continue
+        sessions.setdefault(path, role)
+    if not sessions:
+        return
+    # 站点档案按当前工作区解析;套件入口此前没有 set_workspace,预检会误判"无档案"
+    # 而退化回每条用例各自判活。
+    set_workspace(Path(str(settings.get("workspace") or ".")))
+    profile = _profile_for_settings(settings)
+    if profile is None:
+        return
+    creds = site_credentials(profile.credential_site)
+    checked = []
+    for path in sessions:
+        try:
+            ensure_session(profile, creds, session_file=path)
+            checked.append({"session": path, "ok": True})
+        except (LoginError, OSError, ValueError) as exc:
+            checked.append({"session": path, "ok": False, "error": str(exc)[:200]})
+    settings["no_session_refresh"] = True
+    settings["session_preflight"] = checked
+
+
+def _retryable(entry: SuiteCase) -> bool:
+    """只读、无 fixture/阶段动作的用例才允许重跑；写操作重跑可能重复写数据。"""
+    return (not entry.write and not _write_risk(entry.case)
+            and not fixture_ids(entry.case)
+            and not any(parse_phase(entry.case, phase)
+                        for phase in ("setup", "teardown")))
+
+
+def run_case_with_retry(entry: SuiteCase, settings: dict, suite_run_id: str) -> dict:
+    """执行一条用例；只读用例 FAILED 时重跑一次，通过则标 flaky。"""
+    outcome = run_case(entry, settings, suite_run_id)
+    row = outcome.get("row") or {}
+    if str(row.get("status")) != "FAILED" or not _retryable(entry):
+        return outcome
+    retry = run_case(entry, settings, f"{suite_run_id}-retry")
+    retry_row = retry.get("row")
+    if retry_row is None:
+        return outcome
+    retry_row["attempt"] = 2
+    retry_row["first_attempt"] = {
+        "status": "FAILED",
+        "error": str((row.get("execution") or {}).get("error") or "")[:300],
+        "reason": str(row.get("reason") or "")[:300],
+    }
+    if str(retry_row.get("status")) == "PASSED":
+        retry_row["flaky"] = True
+    return retry
+
+
+def run_entries(entries: list[SuiteCase], settings: dict, suite_run_id: str,
+                *, workers: int = 4) -> list[dict]:
+    """按声明顺序执行；连续只读用例并发（上限 workers），写用例串行且不与只读重叠。"""
+    workers = max(1, min(int(workers or 1), 8))
+    outcomes: list[dict | None] = [None] * len(entries)
+    index = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while index < len(entries):
+            entry = entries[index]
+            if _retryable(entry) and workers > 1:
+                batch: list[tuple[int, SuiteCase]] = []
+                while index < len(entries) and _retryable(entries[index]):
+                    batch.append((index, entries[index]))
+                    index += 1
+                futures = {pool.submit(run_case_with_retry, item, settings,
+                                       suite_run_id): position
+                           for position, item in batch}
+                for future, position in futures.items():
+                    outcomes[position] = future.result()
+            else:
+                outcomes[index] = run_case_with_retry(entry, settings,
+                                                      suite_run_id)
+                index += 1
+    return [outcome for outcome in outcomes if outcome is not None]
+
+
 def _request(plan, settings: dict, run_id: str) -> SimpleNamespace:
     return SimpleNamespace(
         url=plan.url or settings["url"],
@@ -235,25 +360,30 @@ def run_case(entry: SuiteCase, settings: dict, suite_run_id: str) -> dict:
     case = entry.case
     safe_id = entry.case_id.replace("/", "-").replace("\\", "-")
     run_id = f"{suite_run_id}-{safe_id}"
+    role = case_role(entry, settings)
+    session, session_source = session_for_role(role, settings)
+    case_settings = dict(settings)
+    case_settings.update({"role": role, "session": session})
     ids = fixture_ids(case)
-    before = snapshot(settings.get("fixtures") or {}, ids)
+    before = snapshot(case_settings.get("fixtures") or {}, ids)
     transaction: dict = {"setup": [], "teardown": [], "data_changes": []}
     row: dict | None = None
     attempted_here: list[str] = []
     try:
         prepared = case
-        if settings.get("fixtures") or "${data." in json.dumps(case, ensure_ascii=False):
+        if case_settings.get("fixtures") or "${data." in json.dumps(case, ensure_ascii=False):
             # ${data.xxx} 展开；缺数据的用例不跑页面，直接记 DATA_MISSING，
             # 报告里归为「数据问题」而不是产品失败。
-            prepared, resolution = materialize_case(case, settings["fixtures"])
+            prepared, resolution = materialize_case(case, case_settings["fixtures"])
             if not resolution.ok:
                 row = _blocked_row(
                     entry, case, "DATA_MISSING",
                     "缺少数据准备：" + ", ".join(resolution.missing),
                     resolution.missing, resolution.refs)
+                row["role"], row["session_source"] = role, session_source
                 return {"entry": entry, "result": {"status": "DATA_MISSING"},
                         "row": row, "run_id": run_id}
-        setup_entries = run_phase_plans(case, "setup", settings=settings, run_id=run_id)
+        setup_entries = run_phase_plans(case, "setup", settings=case_settings, run_id=run_id)
         transaction["setup"].extend(setup_entries)
         attempted_here = [str(item.get("fixture") or "") for item in setup_entries
                           if not item.get("skip")]
@@ -267,40 +397,44 @@ def run_case(entry: SuiteCase, settings: dict, suite_run_id: str) -> dict:
                 entry, case, "DATA_MISSING" if missing else "BLOCKED",
                 ("缺少数据准备：" + ", ".join(missing)) if missing
                 else "setup 失败：" + details, missing)
+            row["role"], row["session_source"] = role, session_source
             return {"entry": entry, "result": {"status": row["status"]},
                     "row": row, "run_id": run_id}
-        if settings.get("fixtures"):
+        if case_settings.get("fixtures"):
             # setup 可能更新了 fixture 状态，重新展开以读到最新数据。
-            prepared, _ = materialize_case(case, settings["fixtures"])
+            prepared, _ = materialize_case(case, case_settings["fixtures"])
         plan = build_plan_from_case(
-            prepared, url=settings["url"], role=settings["role"],
-            risk_policy=settings["risk_policy"], allow_write=settings["allow_write"],
-            write_scope=settings["write_scope"])
+            prepared, url=case_settings["url"], role=role,
+            risk_policy=case_settings["risk_policy"],
+            allow_write=case_settings["allow_write"],
+            write_scope=case_settings["write_scope"])
         started = time.time()
-        result = run_agent_test(_request(plan, settings, run_id))
+        result = run_agent_test(_request(plan, case_settings, run_id))
         duration = round(time.time() - started, 3)
         result.setdefault("case_id", entry.case_id)
         result.setdefault("title", str(prepared.get("title") or ""))
-        case_dir = Path(settings["report_dir"]) / "cases" / safe_id
+        case_dir = Path(case_settings["report_dir"]) / "cases" / safe_id
         trace_rel = _copy_evidence(result, case_dir)
         row = to_report_case(prepared, result, trace_rel=trace_rel)
         row["suite_group"] = entry.group
         row["suite_duration_s"] = duration
         row["case_path"] = entry.path
         row["attempt"] = 1
+        row["role"] = role
+        row["session_source"] = session_source
         return {"entry": entry, "result": result, "row": row, "run_id": run_id}
     finally:
         try:
             if attempted_here:
                 transaction["teardown"].extend(
-                    cleanup_fixtures(attempted_here, settings=settings, run_id=run_id))
+                    cleanup_fixtures(attempted_here, settings=case_settings, run_id=run_id))
             if any("steps" in spec for spec in parse_phase(case, "teardown")):
                 transaction["teardown"].append(run_inline_phase(
-                    case, "teardown", settings=settings,
+                    case, "teardown", settings=case_settings,
                     run_id=f"{run_id}-teardown", page=case_page(case)))
         finally:
             transaction["data_changes"] = diff_snapshots(
-                before, snapshot(settings.get("fixtures") or {}, ids))
+                before, snapshot(case_settings.get("fixtures") or {}, ids))
             transaction["mutations"] = phase_mutations(transaction)
             if row is not None:
                 row["transaction"] = transaction
@@ -324,14 +458,17 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
     failed = sum(1 for row in rows if str(row.get("status")) in
                  {"FAILED", "ENV_ERROR", "BLOCKED", "AUTH_REQUIRED"})
     data_missing = sum(1 for row in rows if str(row.get("status")) == "DATA_MISSING")
+    flaky = sum(1 for row in rows if row.get("flaky"))
     skipped = len(rows) - passed - failed
     groups: dict[str, dict] = {}
     for row in rows:
         group = str(row.get("suite_group") or "default")
         bucket = groups.setdefault(group, {"total": 0, "pass": 0, "fail": 0, "skip": 0,
-                                           "duration_s": 0.0})
+                                           "flaky": 0, "duration_s": 0.0})
         bucket["total"] += 1
         bucket["duration_s"] = round(bucket["duration_s"] + float(row.get("suite_duration_s") or 0), 3)
+        if row.get("flaky"):
+            bucket["flaky"] += 1
         status = str(row.get("status") or "")
         bucket["pass" if status == "PASSED" else
                "fail" if status in {"FAILED", "ENV_ERROR", "BLOCKED", "AUTH_REQUIRED"} else
@@ -345,6 +482,7 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
         "status": _status_of(rows),
         "total": len(rows), "pass": passed, "fail": failed, "skip": skipped,
         "data_missing": data_missing,
+        "flaky": flaky,
         "groups": groups,
         "transaction": transaction_summary(rows),
         "cases": rows,
@@ -450,12 +588,15 @@ def execute(args) -> dict:
     if args.dry_run:
         return _dry_run(entries, settings, suite_meta)
     report_dir.mkdir(parents=True, exist_ok=True)
-    executed = []
+    executed: list[dict] = []
     orphan_cleanup: list[dict] = []
     started = time.time()
     try:
-        for index, entry in enumerate(entries, start=1):
-            executed.append(run_case(entry, settings, suite_run_id))
+        preflight_sessions(entries, settings)
+        suite_meta["session_preflight"] = settings.get("session_preflight") or []
+        workers = max(1, min(int(getattr(args, "workers", 4) or 1), 8))
+        suite_meta["workers"] = workers
+        executed = run_entries(entries, settings, suite_run_id, workers=workers)
     finally:
         # 套件收尾：owner 用例中断时，仍处于 provisioned 的 fixture 兜底清理。
         declared = sorted({fixture_id for entry in entries
@@ -512,6 +653,8 @@ def main() -> int:
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
     parser.add_argument("--max-steps", type=int, default=30)
+    parser.add_argument("--workers", type=int, default=4,
+                        help="只读用例并发数（写用例始终串行），默认 4")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--fixtures", help="fixture 目录；默认 <suite 目录>/fixtures")
