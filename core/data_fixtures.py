@@ -98,8 +98,13 @@ def load_fixtures(directory: str | Path | None) -> dict[str, dict[str, Any]]:
                 continue
             data_id = str(payload.get("data_id") or file.stem)
             fixture = merged.setdefault(data_id, {"data_id": data_id})
+            # 声明值（fixture 文件）与运行态值（state）分开保存，供幂等判定。
+            fixture.setdefault("declared_values", dict(fixture.get("values") or {}))
             fixture.update(payload)
+            fixture["state_values"] = dict(payload.get("values") or {})
             fixture["state_file"] = str(file)
+    for fixture in merged.values():
+        fixture.setdefault("declared_values", dict(fixture.get("values") or {}))
     return merged
 
 

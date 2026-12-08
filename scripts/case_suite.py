@@ -34,6 +34,14 @@ from core.case_execution import (  # noqa: E402
     load_compiled_cases,
     to_report_case,
 )
+from core.case_transaction import (  # noqa: E402
+    diff_snapshots,
+    parse_phase,
+    phase_mutations,
+    plan_phases,
+    snapshot,
+    transaction_summary,
+)
 from core.case_v2 import validate_v2  # noqa: E402
 from core.data_fixtures import (  # noqa: E402
     apply_overrides,
@@ -42,6 +50,14 @@ from core.data_fixtures import (  # noqa: E402
     materialize_case,
 )
 from scripts.agent_test import run as run_agent_test  # noqa: E402
+from scripts.case_phases import (  # noqa: E402
+    case_page,
+    cleanup_fixtures,
+    fixture_ids,
+    run_fixture_phase,
+    run_inline_phase,
+    run_phase_plans,
+)
 
 
 @dataclass
@@ -188,53 +204,106 @@ def _copy_evidence(result: dict, case_dir: Path) -> str:
     return f"{case_dir.parent.name}/{case_dir.name}/trace.json" if trace.is_file() else ""
 
 
+def _blocked_row(entry: SuiteCase, case: dict, status: str, reason: str,
+                 missing: list[str], refs: list[str] | None = None) -> dict:
+    return {
+        "case_id": entry.case_id, "title": str(case.get("title") or ""),
+        "verdict": "BLOCKED", "status": status, "reason": reason,
+        "risk": str(case.get("risk") or ""),
+        "strict_oracles": 0, "weak_oracles": 0,
+        "execution": {"technical_verdict": "BLOCKED", "actions_replayed": [],
+                      "duration_s": 0, "error": ""},
+        "acceptance": {"verdict": "BLOCKED", "gate": {}, "results": [],
+                       "unresolved": [], "coverage": 0.0},
+        "evidence": {}, "layers": {}, "agent_run_id": "",
+        "report_dir": "",
+        "suite_group": entry.group, "suite_duration_s": 0.0,
+        "case_path": entry.path, "attempt": 1,
+        "data_missing": missing,
+        "data_refs": refs or [],
+        "failure_class": "data",
+    }
+
+
 def run_case(entry: SuiteCase, settings: dict, suite_run_id: str) -> dict:
-    """Execute one case and normalise it to the suite report row shape."""
+    """Execute one case and normalise it to the suite report row shape.
+
+    事务语义：setup 失败则不跑主步骤；teardown 在 ``finally`` 执行，
+    只记 ``cleanup_pending``，不翻转主用例结论。fixture 的 setup 被幂等跳过时，
+    本用例不负责清理（数据由真正创建它的用例/套件收尾负责）。
+    """
     case = entry.case
     safe_id = entry.case_id.replace("/", "-").replace("\\", "-")
     run_id = f"{suite_run_id}-{safe_id}"
-    if settings.get("fixtures") or "${data." in json.dumps(case, ensure_ascii=False):
-        # ${data.xxx} 展开；缺数据的用例不跑页面，直接记 DATA_MISSING，
-        # 报告里归为「数据问题」而不是产品失败。
-        case, resolution = materialize_case(case, settings["fixtures"])
-        if not resolution.ok:
-            row = {
-                "case_id": entry.case_id, "title": str(case.get("title") or ""),
-                "verdict": "BLOCKED", "status": "DATA_MISSING",
-                "reason": "缺少数据准备：" + ", ".join(resolution.missing),
-                "risk": str(case.get("risk") or ""),
-                "strict_oracles": 0, "weak_oracles": 0,
-                "execution": {"technical_verdict": "BLOCKED", "actions_replayed": [],
-                              "duration_s": 0, "error": ""},
-                "acceptance": {"verdict": "BLOCKED", "gate": {}, "results": [],
-                               "unresolved": [], "coverage": 0.0},
-                "evidence": {}, "layers": {}, "agent_run_id": "",
-                "report_dir": "",
-                "suite_group": entry.group, "suite_duration_s": 0.0,
-                "case_path": entry.path, "attempt": 1,
-                "data_missing": resolution.missing,
-                "data_refs": resolution.refs,
-                "failure_class": "data",
-            }
-            return {"entry": entry, "result": {"status": "DATA_MISSING"},
+    ids = fixture_ids(case)
+    before = snapshot(settings.get("fixtures") or {}, ids)
+    transaction: dict = {"setup": [], "teardown": [], "data_changes": []}
+    row: dict | None = None
+    attempted_here: list[str] = []
+    try:
+        prepared = case
+        if settings.get("fixtures") or "${data." in json.dumps(case, ensure_ascii=False):
+            # ${data.xxx} 展开；缺数据的用例不跑页面，直接记 DATA_MISSING，
+            # 报告里归为「数据问题」而不是产品失败。
+            prepared, resolution = materialize_case(case, settings["fixtures"])
+            if not resolution.ok:
+                row = _blocked_row(
+                    entry, case, "DATA_MISSING",
+                    "缺少数据准备：" + ", ".join(resolution.missing),
+                    resolution.missing, resolution.refs)
+                return {"entry": entry, "result": {"status": "DATA_MISSING"},
+                        "row": row, "run_id": run_id}
+        setup_entries = run_phase_plans(case, "setup", settings=settings, run_id=run_id)
+        transaction["setup"].extend(setup_entries)
+        attempted_here = [str(item.get("fixture") or "") for item in setup_entries
+                          if not item.get("skip")]
+        failed = [item for item in setup_entries
+                  if not item.get("skip") and not item.get("ok")]
+        if failed:
+            missing = [ref for item in failed for ref in (item.get("missing") or [])]
+            details = "; ".join(str(item.get("error") or item.get("reason") or "setup 失败")
+                                for item in failed)
+            row = _blocked_row(
+                entry, case, "DATA_MISSING" if missing else "BLOCKED",
+                ("缺少数据准备：" + ", ".join(missing)) if missing
+                else "setup 失败：" + details, missing)
+            return {"entry": entry, "result": {"status": row["status"]},
                     "row": row, "run_id": run_id}
-    plan = build_plan_from_case(
-        case, url=settings["url"], role=settings["role"],
-        risk_policy=settings["risk_policy"], allow_write=settings["allow_write"],
-        write_scope=settings["write_scope"])
-    started = time.time()
-    result = run_agent_test(_request(plan, settings, run_id))
-    duration = round(time.time() - started, 3)
-    result.setdefault("case_id", entry.case_id)
-    result.setdefault("title", str(case.get("title") or ""))
-    case_dir = Path(settings["report_dir"]) / "cases" / safe_id
-    trace_rel = _copy_evidence(result, case_dir)
-    row = to_report_case(case, result, trace_rel=trace_rel)
-    row["suite_group"] = entry.group
-    row["suite_duration_s"] = duration
-    row["case_path"] = entry.path
-    row["attempt"] = 1
-    return {"entry": entry, "result": result, "row": row, "run_id": run_id}
+        if settings.get("fixtures"):
+            # setup 可能更新了 fixture 状态，重新展开以读到最新数据。
+            prepared, _ = materialize_case(case, settings["fixtures"])
+        plan = build_plan_from_case(
+            prepared, url=settings["url"], role=settings["role"],
+            risk_policy=settings["risk_policy"], allow_write=settings["allow_write"],
+            write_scope=settings["write_scope"])
+        started = time.time()
+        result = run_agent_test(_request(plan, settings, run_id))
+        duration = round(time.time() - started, 3)
+        result.setdefault("case_id", entry.case_id)
+        result.setdefault("title", str(prepared.get("title") or ""))
+        case_dir = Path(settings["report_dir"]) / "cases" / safe_id
+        trace_rel = _copy_evidence(result, case_dir)
+        row = to_report_case(prepared, result, trace_rel=trace_rel)
+        row["suite_group"] = entry.group
+        row["suite_duration_s"] = duration
+        row["case_path"] = entry.path
+        row["attempt"] = 1
+        return {"entry": entry, "result": result, "row": row, "run_id": run_id}
+    finally:
+        try:
+            if attempted_here:
+                transaction["teardown"].extend(
+                    cleanup_fixtures(attempted_here, settings=settings, run_id=run_id))
+            if any("steps" in spec for spec in parse_phase(case, "teardown")):
+                transaction["teardown"].append(run_inline_phase(
+                    case, "teardown", settings=settings,
+                    run_id=f"{run_id}-teardown", page=case_page(case)))
+        finally:
+            transaction["data_changes"] = diff_snapshots(
+                before, snapshot(settings.get("fixtures") or {}, ids))
+            transaction["mutations"] = phase_mutations(transaction)
+            if row is not None:
+                row["transaction"] = transaction
 
 
 def _status_of(rows: list[dict]) -> str:
@@ -277,6 +346,7 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
         "total": len(rows), "pass": passed, "fail": failed, "skip": skipped,
         "data_missing": data_missing,
         "groups": groups,
+        "transaction": transaction_summary(rows),
         "cases": rows,
         "results": results,
         "coverage": coverage,
@@ -306,6 +376,10 @@ def _dry_run(entries: list[SuiteCase], settings: dict, suite_meta: dict) -> dict
             "actions": plan.actions,
             "oracles": plan.oracles,
             "data_missing": missing,
+            "transaction": {
+                phase: [item.to_dict() for item in
+                        plan_phases(entry.case, phase, settings.get("fixtures") or {})]
+                for phase in ("setup", "teardown")},
         })
     return {"status": "PLANNED", "mode": "dry-run", "suite": suite_meta,
             "total": len(planned), "cases": planned}
@@ -320,7 +394,11 @@ def execute(args) -> dict:
     entries = select_cases(entries, args.groups, args.only)
     if not entries:
         return {"status": "NEEDS_INPUT", "message": "suite 选择后没有可执行用例"}
-    needs_write = any(entry.write or _write_risk(entry.case) for entry in entries)
+    needs_write = any(entry.write or _write_risk(entry.case)
+                      or fixture_ids(entry.case) or any(
+                          parse_phase(entry.case, phase)
+                          for phase in ("setup", "teardown"))
+                      for entry in entries)
     defaults = manifest.get("defaults") or {}
     write_scope = (args.write_scope or defaults.get("write_scope") or "").strip()
     if needs_write and not args.allow_write:
@@ -353,6 +431,7 @@ def execute(args) -> dict:
         "no_session_refresh": args.no_session_refresh,
         "report_dir": str(report_dir),
         "fixtures": fixtures,
+        "fixture_dir": str(fixture_dir),
     }
     suite_meta = {
         "suite_id": str(manifest.get("suite_id") or ""),
@@ -372,11 +451,30 @@ def execute(args) -> dict:
         return _dry_run(entries, settings, suite_meta)
     report_dir.mkdir(parents=True, exist_ok=True)
     executed = []
+    orphan_cleanup: list[dict] = []
     started = time.time()
-    for index, entry in enumerate(entries, start=1):
-        executed.append(run_case(entry, settings, suite_run_id))
+    try:
+        for index, entry in enumerate(entries, start=1):
+            executed.append(run_case(entry, settings, suite_run_id))
+    finally:
+        # 套件收尾：owner 用例中断时，仍处于 provisioned 的 fixture 兜底清理。
+        declared = sorted({fixture_id for entry in entries
+                           for fixture_id in fixture_ids(entry.case)})
+        for fixture_id in declared:
+            fixture = fixtures.get(fixture_id) or {}
+            if str(fixture.get("status") or "") != "provisioned":
+                continue
+            if not fixture.get("cleanup"):
+                orphan_cleanup.append({
+                    "fixture": fixture_id, "ok": False, "status": "NO_CLEANUP",
+                    "reason": "fixture 未定义 cleanup 步骤，需人工清理"})
+                continue
+            orphan_cleanup.append(run_fixture_phase(
+                fixture_dir, fixtures, fixture_id, "teardown",
+                settings=settings, run_id=f"{suite_run_id}-suite-teardown"))
     suite_meta["duration_s"] = round(time.time() - started, 3)
     summary = aggregate(executed, suite_meta=suite_meta)
+    summary["transaction"]["orphan_cleanup"] = orphan_cleanup
     (report_dir / "suite.json").write_text(
         json.dumps(summary["suite"], ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "coverage.json").write_text(

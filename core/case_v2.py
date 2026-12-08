@@ -128,7 +128,31 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
         errors.append("wait timeout_s and interval_s must be positive")
     if "steps" in case:
         errors.extend(_validate_steps(case.get("steps")))
+    for key in ("setup", "teardown", "data_setup", "data_teardown"):
+        if key in case:
+            errors.extend(_validate_phase(case.get(key), key))
     return errors
+
+
+def _validate_phase(value: Any, key: str) -> list[str]:
+    """setup/teardown：fixture 引用（字符串 / {fixture}）或内联步骤列表。"""
+    if value in (None, "", [], {}):
+        return []
+    if isinstance(value, str):
+        return [] if value.strip() else [f"{key} fixture id must not be blank"]
+    if isinstance(value, dict):
+        if value.get("fixture") is not None:
+            if not str(value.get("fixture") or "").strip():
+                return [f"{key} fixture id must not be blank"]
+            if "force" in value and not isinstance(value["force"], bool):
+                return [f"{key} force must be a boolean"]
+            return []
+        if isinstance(value.get("steps"), list):
+            return _validate_steps(value["steps"])
+        return [f"{key} must reference a fixture or provide steps"]
+    if isinstance(value, list):
+        return _validate_steps(value)
+    return [f"{key} must be a fixture id, object or step list"]
 
 
 def _validate_steps(steps: Any) -> list[str]:

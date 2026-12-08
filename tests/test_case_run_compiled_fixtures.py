@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import yaml
 
+import scripts.case_phases as case_phases
 import scripts.case_run as case_run
 
 
@@ -86,3 +87,59 @@ def test_compiled_case_missing_data_skips_browser(tmp_path, monkeypatch):
     row = summary["cases"][0]
     assert row["status"] == "DATA_MISSING" and row["failure_class"] == "data"
     assert row["data_missing"] == ["D99.id"]
+
+
+def test_compiled_case_runs_setup_and_cleanup_transaction(tmp_path, monkeypatch):
+    case_dir = tmp_path / "cases"
+    fixtures_dir = tmp_path / "fixtures"
+    write_fixture(fixtures_dir, "D10", org="自动化测试部-P3", record_id="REQ-1")
+    write_case(case_dir, {
+        "case_id": "T-3", "title": "事务用例", "schema_version": 2,
+        "setup": {"fixture": "D10"},
+        "steps": [{"action": "page", "target": "https://x.test/list"},
+                  {"action": "click", "target": "查询"}],
+        "oracles": [{"id": "O1", "operator": "equals", "expected": True,
+                     "proof": "ui", "exec": {"kind": "visibility", "value": "列表"}}],
+    })
+    order = []
+    fixture_file = fixtures_dir / "D10.json"
+    payload = json.loads(fixture_file.read_text(encoding="utf-8"))
+    payload.update({"page": "https://x.test/list",
+                    "prepare": [{"action": "click", "target": "新增"},
+                                {"action": "fill", "target": "组织",
+                                 "value": "${data.D10.org}"}],
+                    "cleanup": [{"action": "row_click", "target": "删除",
+                                 "row_text": "${data.D10.org}"}]})
+    fixture_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    def fake_phase(fixture_dir, fixtures, fixture_id, phase, **kwargs):
+        order.append(phase)
+        fixtures[fixture_id]["status"] = (
+            "provisioned" if phase == "setup" else "cleaned")
+        fixtures[fixture_id]["state_values"] = dict(
+            fixtures[fixture_id].get("values") or {})
+        return {"phase": phase, "fixture": fixture_id, "skip": False, "ok": True,
+                "status": "INCONCLUSIVE", "actions": ["click"],
+                "actions_ok": True, "missing": [], "report_dir": ""}
+    monkeypatch.setattr(case_phases, "run_fixture_phase", fake_phase)
+
+    def fake_run(request):
+        order.append("main")
+        return {"status": "PASSED", "execution": {
+            "status": "PASSED", "actions": [{"action": "click", "ok": True}],
+            "duration_s": 0.1}, "layers": {}, "report_dir": ""}
+    monkeypatch.setattr(case_run, "run_agent_test", fake_run)
+    report_dir = tmp_path / "out"
+    report_dir.mkdir()
+    case_run._execute_compiled(
+        args_for(tmp_path, case_dir, fixtures_dir), tmp_path, report_dir)
+    summary = json.loads((report_dir / "summary.json").read_text(encoding="utf-8"))
+    row = summary["cases"][0]
+    assert order == ["setup", "main", "teardown"]
+    assert [item["phase"] for item in row["transaction"]["setup"]] == ["setup"]
+    assert [item["phase"] for item in row["transaction"]["teardown"]] == ["teardown"]
+    assert summary["transaction"]["setup"]["executed"] == 1
+    assert summary["transaction"]["teardown"]["executed"] == 1
+    assert [m["phase"] for m in summary["transaction"]["mutations"]] == [
+        "setup", "teardown"]
+    assert summary["transaction"]["mutations"][0]["fixture"] == "D10"

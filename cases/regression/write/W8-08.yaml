@@ -1,0 +1,36 @@
+schema_version: 2
+case_id: W8-08
+title: PG01 事务化造数-列表可见并自动清理
+traceability:
+  requirements: [R-SR-W8-08]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理员配置事务化造数与自动清理
+preconditions: []
+action:
+  capability: ui.handler-config
+write_risk: write
+setup:
+  fixture: D10
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config
+- action: wait_for
+  target: 自动化测试部-P2
+  timeout_ms: 10000
+oracles:
+- id: O1
+  subject: 事务化造数后列表出现自动化测试部-P2
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 自动化测试部-P2
+    exact: false
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-08
+x_notes: setup 引用 D10 造数；teardown 未显式声明，由执行器按归属自动清理（D10.cleanup）。

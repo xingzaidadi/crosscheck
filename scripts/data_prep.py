@@ -19,19 +19,12 @@ import json
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.case_execution import build_plan_from_case  # noqa: E402
-from core.data_fixtures import (  # noqa: E402
-    apply_overrides,
-    env_overrides,
-    load_fixtures,
-    materialize_case,
-)
-from scripts.agent_test import run as run_agent_test  # noqa: E402
+from core.data_fixtures import apply_overrides, env_overrides, load_fixtures  # noqa: E402
+from scripts.case_phases import run_fixture_phase, write_state  # noqa: E402
 
 WRITE_SCOPE = ("测试环境 migou.test.mioffice.cn：仅创建/修改/删除自动化专用测试数据，"
                "运行后清理")
@@ -42,11 +35,14 @@ def _state_path(fixtures_dir: Path, data_id: str) -> Path:
 
 
 def _write_state(fixtures_dir: Path, data_id: str, payload: dict) -> Path:
-    path = _state_path(fixtures_dir, data_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8")
-    return path
+    return write_state(
+        fixtures_dir, data_id,
+        status=str(payload.get("status") or ""),
+        last_run_id=str(payload.get("last_run_id") or ""),
+        last_status=str(payload.get("last_status") or ""),
+        actions_ok=bool(payload.get("actions_ok")),
+        last_error=str(payload.get("last_error") or ""),
+        values=payload.get("values") or {})
 
 
 def list_fixtures(fixtures: dict[str, dict]) -> dict:
@@ -72,26 +68,13 @@ def list_fixtures(fixtures: dict[str, dict]) -> dict:
 
 
 def _fixture_case(fixture: dict, *, phase: str) -> dict:
-    page = str(fixture.get("page") or "")
-    steps = [dict(item) for item in (fixture.get(phase) or [])]
-    if page and not any(step.get("action") == "page" for step in steps):
-        steps.insert(0, {"action": "page", "target": page})
-    return {"case_id": f"{fixture.get('data_id')}-{phase}",
-            "title": str(fixture.get("description") or ""),
-            "schema_version": 2, "steps": steps, "oracles": [],
-            "write_risk": "write" if phase == "prepare" else "delete"}
+    """保留的兼容构造：供外部脚本按 fixture 生成阶段用例。"""
+    from scripts.case_phases import build_phase_case
 
-
-def _request(plan, args, run_id: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        url=plan.url, instruction=plan.source_instruction,
-        workspace=str(Path(args.workspace).resolve()), role=args.role,
-        session=args.session, risk_policy="authorized_write", allow_write=True,
-        write_scope=WRITE_SCOPE, run_id=run_id, max_steps=args.max_steps,
-        headed=args.headed, no_persist=True,
-        no_session_refresh=args.no_session_refresh, interactive_login=False,
-        plan=plan,
-    )
+    return build_phase_case(fixture.get(phase) or [],
+                            page=str(fixture.get("page") or ""),
+                            data_id=str(fixture.get("data_id") or ""),
+                            phase="prepare" if phase == "prepare" else "cleanup")
 
 
 def run_phase(args, fixtures: dict, phase: str) -> dict:
@@ -99,66 +82,63 @@ def run_phase(args, fixtures: dict, phase: str) -> dict:
     fixture = fixtures.get(data_id)
     if fixture is None:
         return {"status": "NEEDS_INPUT", "message": f"fixture 不存在: {data_id}"}
-    actions = fixture.get(phase) or []
-    if not actions:
+    if not (fixture.get(phase) or []):
         return {"status": "NEEDS_INPUT",
                 "message": f"{data_id} 未定义 {phase} 步骤"
                            + (f"（{fixture.get('blocked_reason')}）"
                               if fixture.get("blocked_reason") else ""),
                 "fixture": {k: fixture.get(k) for k in
                             ("data_id", "status", "provider", "blocked_reason")}}
-    # --set 在解析前并入 values，造数步骤里的 ${data.D10.org} 才能展开。
     set_values = {}
     for pair in args.set or []:
         if "=" in pair:
             key, value = pair.split("=", 1)
             set_values[key.strip()] = value.strip()
-    if set_values:
-        fixture = dict(fixture)
-        fixture["values"] = {**(fixture.get("values") or {}), **set_values}
-    # --set 必须同时作用于 ${data.D10.xxx} 的解析视图，否则计划里仍是旧值。
-    effective_fixtures = {**fixtures, data_id: fixture}
-    case = _fixture_case(fixture, phase=phase)
-    case, resolution = materialize_case(case, effective_fixtures)
-    if not resolution.ok:
-        return {"status": "DATA_MISSING",
-                "message": "造数步骤缺少数据：" + ", ".join(resolution.missing),
-                "missing": resolution.missing}
-    plan = build_plan_from_case(case, risk_policy="authorized_write",
-                                allow_write=True, write_scope=WRITE_SCOPE)
+    settings = {
+        "workspace": str(Path(args.workspace).resolve()),
+        "session": getattr(args, "session", None),
+        "role": args.role,
+        "max_steps": args.max_steps,
+        "headed": args.headed,
+        "no_session_refresh": args.no_session_refresh,
+        "write_scope": WRITE_SCOPE,
+        "fixtures": fixtures,
+    }
     run_id = f"data_{phase}_{data_id}_{time.strftime('%Y%m%d_%H%M%S')}"
-    result = run_agent_test(_request(plan, args, run_id))
-    status = str(result.get("status") or "")
-    execution = result.get("execution") or {}
-    replayed = [item for item in execution.get("actions") or []]
-    # 造数/清理没有断言，执行器会给出 INCONCLUSIVE；以"所有动作都成功"作为
-    # 造数成功的判定，同时保留原始技术状态。
-    actions_ok = bool(replayed) and all(
-        item.get("ok") and not item.get("error") for item in replayed)
-    succeeded = status == "PASSED" or (status == "INCONCLUSIVE" and actions_ok)
-    if not succeeded and not status:
-        status = "FAILED"
+    entry = run_fixture_phase(
+        Path(args.fixtures or "cases/fixtures"), fixtures, data_id, phase,
+        settings=settings, run_id=run_id, values=set_values or None,
+        force=bool(getattr(args, "force", False)))
+    if entry.get("status") == "DATA_MISSING":
+        return {"status": "DATA_MISSING", "success": False,
+                "message": "造数步骤缺少数据：" + ", ".join(entry.get("missing") or []),
+                "missing": entry.get("missing") or []}
+    updated = fixtures.get(data_id) or {}
+    merged_values = dict(updated.get("state_values") or updated.get("values") or {})
+    if entry.get("skip"):
+        final_status = str(updated.get("status") or "skipped")
+    elif entry.get("ok"):
+        final_status = "provisioned" if phase == "prepare" else "cleaned"
+    else:
+        final_status = f"{phase}_failed"
     state = {
         "data_id": data_id,
-        "status": ("provisioned" if phase == "prepare" else "cleaned")
-        if succeeded else f"{phase}_failed",
+        "status": final_status,
         "last_run_id": run_id,
-        "last_status": status,
-        "actions_ok": actions_ok,
-        "last_error": str(result.get("error") or ""),
+        "last_status": str(entry.get("status") or ""),
+        "actions_ok": bool(entry.get("actions_ok")),
+        "last_error": str(entry.get("error") or entry.get("reason") or ""),
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "values": dict(fixture.get("values") or {}),
+        "values": merged_values,
     }
-    for pair in args.set or []:
-        if "=" in pair:
-            key, value = pair.split("=", 1)
-            state["values"][key.strip()] = value.strip()
-    fixture_dir = Path(args.fixtures or "cases/fixtures")
-    if succeeded:
-        _write_state(fixture_dir, data_id, state)
-    return {"status": status, "success": succeeded, "data_id": data_id, "phase": phase,
-            "state": state, "report_dir": result.get("report_dir"),
-            "actions": [item.get("action") for item in replayed]}
+    return {"status": str(entry.get("status") or ("SKIPPED" if entry.get("skip")
+                                                  else "FAILED")),
+            "success": bool(entry.get("ok")),
+            "skipped": bool(entry.get("skip")),
+            "data_id": data_id, "phase": phase, "state": state,
+            "report_dir": entry.get("report_dir"),
+            "actions": entry.get("actions") or [],
+            "reason": entry.get("reason") or ""}
 
 
 def main() -> int:
@@ -174,6 +154,8 @@ def main() -> int:
     parser.add_argument("--max-steps", type=int, default=30)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
+    parser.add_argument("--force", action="store_true",
+                        help="忽略幂等判定，强制执行该阶段")
     args = parser.parse_args()
     fixture_dir = args.fixtures or str(Path(__file__).resolve().parent.parent
                                        / "cases" / "fixtures")
