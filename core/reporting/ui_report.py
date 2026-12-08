@@ -5,11 +5,104 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 from pathlib import Path
 
 from core.interfaces import CaseResult, Verdict
+from core.reporting.failure_buckets import (
+    BUCKET_LABELS,
+    BUCKET_ORDER,
+    bucket_from_canonical,
+    classify_row,
+)
+from core.reporting.suite_history import load_history, summarize_history
 from core.run_report import render
+
+_BUCKET_COLORS = {"data": "#9a6700", "env": "#bc4c00", "product": "#cf222e",
+                  "tool": "#6e7781"}
+
+
+def _esc(value) -> str:
+    return html.escape("" if value is None else str(value))
+
+
+def _bucket_of(item: dict, *, trust_hint: bool = True) -> str | None:
+    value = str(item.get("failure_class") or "").strip()
+    if trust_hint and value in BUCKET_LABELS:
+        return value
+    mapped = bucket_from_canonical(value)
+    if mapped:
+        return mapped
+    return classify_row(item, trust_hint=trust_hint)
+
+
+def _failure_counts(summary: dict) -> dict[str, int]:
+    raw = summary.get("failure_classes") or {}
+    if isinstance(raw, dict) and raw:
+        return {bucket: int(raw.get(bucket) or 0) for bucket in BUCKET_ORDER}
+    counts = {bucket: 0 for bucket in BUCKET_ORDER}
+    for item in summary.get("cases") or []:
+        if not isinstance(item, dict):
+            continue
+        # 旧 summary 的 failure_class 可能是旧版硬编码，按原始证据重算。
+        bucket = _bucket_of(item, trust_hint=False)
+        if bucket:
+            counts[bucket] += 1
+    return counts
+
+
+def _failure_text(counts: dict[str, int]) -> str:
+    return ("数据 {data} · 环境 {env} · 产品 {product} · 工具 {tool}"
+            .format(**counts))
+
+
+def _case_chips(item: dict, bucket: str | None) -> list[dict]:
+    chips: list[dict] = []
+    if bucket:
+        chips.append({"label": BUCKET_LABELS[bucket],
+                      "color": _BUCKET_COLORS.get(bucket, "#57606a"),
+                      "title": "失败四分类"})
+    try:
+        attempt = int(item.get("attempt") or 1)
+    except (TypeError, ValueError):
+        attempt = 1
+    if item.get("flaky"):
+        first = item.get("first_attempt") or {}
+        chips.append({"label": "flaky·重跑通过", "color": "#8250df",
+                      "title": str(first.get("error") or first.get("reason") or "")})
+    elif attempt > 1:
+        chips.append({"label": f"第 {attempt} 次尝试", "color": "#8250df"})
+    if item.get("role"):
+        chips.append({"label": f"角色 {item['role']}", "color": "#57606a"})
+    if item.get("session_source"):
+        chips.append({"label": f"登录态 {item['session_source']}", "color": "#57606a"})
+    return chips
+
+
+def _case_notes(item: dict) -> list[dict]:
+    if not item.get("flaky"):
+        return []
+    first = item.get("first_attempt") or {}
+    text = str(first.get("error") or first.get("reason") or "首轮失败，未记录错误")
+    return [{"title": "首轮失败（重跑通过）", "text": text}]
+
+
+def _history_block(run_dir: Path) -> str:
+    entries = load_history(run_dir.parent, limit=50)
+    if len(entries) < 2:
+        return ""
+    trend = summarize_history(entries)
+    rates = " → ".join(f"{rate:.0f}%" for rate in trend["pass_rate_series"][-5:])
+    previous = entries[-2]
+    return (
+        "<div class=hist><b>历史趋势</b>"
+        f"<div>共 {trend['runs']} 次运行 · 近 {trend['window']} 次通过率（老→新）：{_esc(rates)}</div>"
+        f"<div>上一次 {_esc(previous['run_id'])}：通过率 {previous['pass_rate']:.0f}%"
+        f" · 平均墙钟 {trend['duration_avg_s']:.1f}s"
+        f" · flaky {trend['flaky_total']} · 数据缺失 {trend['data_missing_total']}"
+        f" · 失败分类：{_failure_text(trend['failure_classes_total'])}</div></div>"
+    )
 
 
 def _layer_outcome(verdict: str | None) -> tuple[bool | None, str | None]:
@@ -91,6 +184,7 @@ def render_summary(run_dir: str | Path) -> Path:
     mapping = {"PASS": Verdict.PASS, "FAIL": Verdict.FAIL, "INCONCLUSIVE": Verdict.PARTIAL,
                "BLOCKED": Verdict.BLOCKED, "ENV_ERROR": Verdict.ENV_ERROR, "DEFERRED": Verdict.SKIP}
     results = []
+    legacy_classes = not bool(summary.get("failure_classes"))
     for item in summary.get("cases", []):
         execution = item.get("execution") or {}
         acceptance = item.get("acceptance") or {}
@@ -141,6 +235,7 @@ def render_summary(run_dir: str | Path) -> Path:
                        + (f"；{detail}" if detail else ""))
         for index, row in enumerate(assertion_rows, start=1):
             row["id"] = row.get("id") or f"assertion-{index}"
+        bucket = _bucket_of(item, trust_hint=not legacy_classes)
         results.append(CaseResult(
             case_id=str(item.get("case_id") or ""), title=str(item.get("title") or ""),
             verdict=mapping.get(str(item.get("verdict") or ""), Verdict.SKIP),
@@ -169,10 +264,16 @@ def render_summary(run_dir: str | Path) -> Path:
                 "ui_diagnostics": diagnostics,
                 "technical_execution": execution,
                 "business_acceptance": acceptance,
+                "chips": _case_chips(item, bucket),
+                "notes": _case_notes(item),
             },
         ))
+    counts = _failure_counts(summary)
+    header_html = _history_block(run_dir)
+    if any(counts.values()):
+        header_html += f"<div class=hist><b>失败分类：{_failure_text(counts)}</b></div>"
     return render(str(summary.get("run_id") or run_dir.name), results, run_dir,
-                  write_summary=False)
+                  write_summary=False, header_html=header_html)
 
 
 def main() -> int:

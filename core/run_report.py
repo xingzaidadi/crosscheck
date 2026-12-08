@@ -204,8 +204,16 @@ def _missing_evidence(report: dict, run_dir: Path) -> list[str]:
     return list(dict.fromkeys(missing))
 
 
+def _num(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError) as exc:
+        observe_swallowed("run_report._num", exc)
+        return 0.0
+
+
 def render(run_id: str, results: list[CaseResult], run_dir: Path, *,
-           write_summary: bool = True) -> Path:
+           write_summary: bool = True, header_html: str = "") -> Path:
     # 必备证据未到位:PASS 自动降级 PARTIAL(证据不足不得算通过)。
     evidence_errors: dict[str, list[str]] = {}
     for r in results:
@@ -247,14 +255,26 @@ def render(run_id: str, results: list[CaseResult], run_dir: Path, *,
             score_chip = f"<span class=badge style='background:{gcolor}' title='走单对账保真度'>走单 {sc}/100 {_esc(g)}{av}</span>"
         else:
             score_chip = ""
+        chips_html = "".join(
+            f"<span class=badge style='background:{_esc(str(chip.get('color') or '#57606a'))}'"
+            f" title='{_esc(str(chip.get('title') or ''))}'>{_esc(str(chip.get('label')))}</span>"
+            for chip in (rep.get("chips") or [])
+            if isinstance(chip, dict) and chip.get("label"))
+        notes_html = "".join(
+            f"<div class=note><b>{_esc(str(note.get('title') or ''))}</b>："
+            f"{_esc(str(note.get('text') or ''))}</div>"
+            for note in (rep.get("notes") or [])
+            if isinstance(note, dict) and (note.get("title") or note.get("text")))
         cards.append(f"""
 <section class=case>
   <h2><span class=badge style='background:{color}'>{label}</span>
       {score_chip}
+      {chips_html}
       {_esc(r.case_id)} <span class=title>{_esc(r.title)}</span>
       <span class=meta>{_esc(r.kind)}/{_esc(r.mode)} · {r.duration_s}s</span></h2>
   {'<div class=source><b>用例原文</b>'+source_html+'</div>' if source_html else ''}
   {'<div class=did><b>做了什么</b><ol>'+did+'</ol></div>' if did else ''}
+  {notes_html}
   {layers}
   {evi}
   {diagnostics_html}
@@ -293,13 +313,16 @@ table.dt th,table.dt td{{border:1px solid #d9dee3;padding:4px 8px;text-align:lef
 table.dt th{{background:#f0f3f6}}
 .evi{{margin-top:10px}} .evi>div{{margin:8px 0}} .evi.empty{{color:#8c959f}}
 .diag{{margin-top:10px;color:#57606a}}
+.hist{{background:#fff;border:1px solid #d0d7de;border-radius:10px;padding:12px 16px;
+      margin:0 0 16px;font-size:13px}}
+.hist>div{{margin-top:4px;color:#57606a}}
 </style></head><body>
 <header><div style='font-size:18px;font-weight:600'>测试报告</div>
 <div class=s>运行 {run_id} · 共 {n} · <b style='color:#7ee787'>通过 {npass}</b>
  · <b style='color:#ff7b72'>失败 {nfail}</b> · 部分 {npartial} · 阻塞 {nblocked}
  · 规格错 {ninvalid} · 环境错 {nenv} · 未运行 {nskip} · 清理失败 {ncleanup}
  · 生成 {time.strftime('%Y-%m-%d %H:%M:%S')}</div></header>
-<main>{''.join(cards)}</main></body></html>"""
+<main>{header_html}{''.join(cards)}</main></body></html>"""
     out = run_dir / "report.html"
     out.write_text(doc, encoding="utf-8")
     # 机器可读小结:供跨运行总览(render_index)聚合
@@ -342,11 +365,17 @@ def render_index(runs_root: Path) -> Path | None:
         tot, pz, fl = s.get("total", 0), s.get("pass", 0), s.get("fail", 0)
         rate = (pz / tot * 100) if tot else 0
         pts.append(rate)
+        suite = s.get("suite") if isinstance(s.get("suite"), dict) else {}
+        duration = _num(s.get("duration_s") if s.get("duration_s") not in (None, "")
+                        else suite.get("duration_s"))
+        flaky = s.get("flaky", 0)
+        data_missing = s.get("data_missing", 0)
         rows.append(
             f"<tr><td><a href='{_esc(d.name)}/report.html'>{_esc(d.name)}</a></td>"
             f"<td>{_esc(s.get('generated_at',''))}</td><td>{tot}</td>"
             f"<td class=p>{pz}</td><td class=f>{fl}</td><td>{s.get('skip',0)}</td>"
-            f"<td><b>{rate:.0f}%</b></td></tr>")
+            f"<td>{_esc(data_missing)}</td><td>{_esc(flaky)}</td>"
+            f"<td>{duration:.1f}s</td><td><b>{rate:.0f}%</b></td></tr>")
     if not rows:
         return None
     # 通过率趋势(老→新)做个极简 sparkline 条
@@ -368,7 +397,7 @@ th{{background:#f0f3f6}} td.p{{color:#1a7f37;font-weight:600}} td.f{{color:#cf22
 <div style='font-size:13px;color:#c9d1d9;margin-top:6px'>共 {len(rows)} 次运行 · 生成 {time.strftime('%Y-%m-%d %H:%M:%S')}</div></header>
 <main>
 <div class=spark><b>通过率趋势</b>(老 → 新)<div style='margin-top:8px;height:44px'>{spark}</div></div>
-<table><thead><tr><th>运行</th><th>时间</th><th>共</th><th>通过</th><th>失败</th><th>跳过</th><th>通过率</th></tr></thead>
+<table><thead><tr><th>运行</th><th>时间</th><th>共</th><th>通过</th><th>失败</th><th>跳过</th><th>数据缺失</th><th>flaky</th><th>耗时</th><th>通过率</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>
 </main></body></html>"""
     out = runs_root / "index.html"

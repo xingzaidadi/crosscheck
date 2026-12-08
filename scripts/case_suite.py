@@ -44,6 +44,8 @@ from core.case_transaction import (  # noqa: E402
     transaction_summary,
 )
 from core.case_v2 import validate_v2  # noqa: E402
+from core.observability import observe_swallowed  # noqa: E402
+from core.reporting.failure_buckets import annotate_failure_classes  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
 from core.data_fixtures import (  # noqa: E402
     apply_overrides,
@@ -346,7 +348,8 @@ def _blocked_row(entry: SuiteCase, case: dict, status: str, reason: str,
         "case_path": entry.path, "attempt": 1,
         "data_missing": missing,
         "data_refs": refs or [],
-        "failure_class": "data",
+        # 只有确认为缺数据时才预置分类；其余受阻交由 aggregate 统一归类。
+        "failure_class": "data" if (missing or status == "DATA_MISSING") else "",
     }
 
 
@@ -453,6 +456,7 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
     rows = [item["row"] for item in executed]
     cases = [item["entry"].case for item in executed]
     results = [item["result"] for item in executed]
+    failure_classes = annotate_failure_classes(rows)
     coverage = compiled_coverage(cases, results)
     passed = sum(1 for row in rows if str(row.get("status")) == "PASSED")
     failed = sum(1 for row in rows if str(row.get("status")) in
@@ -483,6 +487,8 @@ def aggregate(executed: list[dict], *, suite_meta: dict) -> dict:
         "total": len(rows), "pass": passed, "fail": failed, "skip": skipped,
         "data_missing": data_missing,
         "flaky": flaky,
+        "duration_s": round(float(suite_meta.get("duration_s") or 0), 3),
+        "failure_classes": failure_classes,
         "groups": groups,
         "transaction": transaction_summary(rows),
         "cases": rows,
@@ -620,6 +626,17 @@ def execute(args) -> dict:
         json.dumps(summary["suite"], ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "coverage.json").write_text(
         json.dumps(summary["coverage"], ensure_ascii=False, indent=2), encoding="utf-8")
+    (report_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    # P7 历史索引/趋势：history.json + 总览 index.html；失败不影响执行结论。
+    try:
+        from core.reporting.suite_history import publish_history
+        published = publish_history(report_dir)
+        summary["history_file"] = published.get("history") or ""
+        summary["history_index"] = published.get("index") or ""
+    except Exception as exc:  # noqa: BLE001  历史索引失败不推翻执行结果
+        observe_swallowed("case_suite.publish_history", exc)
+        summary["history_error"] = str(exc)
     (report_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     report_path = ""
