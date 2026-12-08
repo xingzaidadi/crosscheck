@@ -44,11 +44,28 @@ def _mk_suite(d: Path) -> Path:
     return suite
 
 
+def _mk_workspace(root: Path) -> Path:
+    """自包含 workspace:oracle_patterns 是业务侧规则(不入库),这里给最小确定性
+    规则(code/version/requestStatus 键=值),让管线测试不依赖本机 workspace/config。"""
+    ws = root / "ws"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config" / "oracle_patterns.yaml").write_text(yaml.safe_dump({"patterns": [
+        {"match": r"code=(\d+)", "layer": "api", "operator": "equals",
+         "subject_hint": "code,data.code", "expected_from": "group1"},
+        {"match": r"version=(\d+)", "layer": "api", "operator": "equals",
+         "subject_hint": "version,data.version", "expected_from": "group1"},
+        {"match": r"requestStatus=([A-Za-z_]+)", "layer": "api", "operator": "equals",
+         "subject_hint": "requestStatus,data.requestStatus", "expected_from": "group1"},
+    ]}, allow_unicode=True), encoding="utf-8")
+    return ws
+
+
 def test_deterministic_extract_and_promote():
     with tempfile.TemporaryDirectory() as tmp:
         suite = _mk_suite(Path(tmp))
-        # 用仓库真实规则(workspace/config/oracle_patterns.yaml)跑确定性抽取
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False, promote=["TC01"])
+        # 用最小确定性规则(code/version/requestStatus)跑抽取与晋级
+        rep = run(str(suite), workspace=str(_mk_workspace(Path(tmp))),
+                  use_llm=False, promote=["TC01"])
 
         # ① 确定性只抽中 TC01(宁缺毋滥:TC02 纯散文抽不出)
         assert rep["det_hit"] == 1, rep["det_hit"]
@@ -73,7 +90,8 @@ def test_ladder_b_degrades_without_plugin():
     # 档位B 开但无 oracle_extractor 插件 → 自动降级档位A,不崩、不编数
     with tempfile.TemporaryDirectory() as tmp:
         suite = _mk_suite(Path(tmp))
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=True, promote=[])
+        rep = run(str(suite), workspace=str(_mk_workspace(Path(tmp))),
+                  use_llm=True, promote=[])
         assert rep["llm_hit"] == 0, "无插件时档位B 不产出"
         assert rep["det_hit"] == 1, "降级档位A 仍确定性抽中 TC01"
     print("  ✓ 档位B 无插件自动降级档位A(默认关、不阻塞、不编数)")
@@ -99,7 +117,8 @@ def test_snapshot_promote_is_reproducible():
             ],
         }
         # 从快照晋级 TC02(确定性抽不出的用例,靠快照写回)
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False,
+        ws = _mk_workspace(Path(tmp))
+        rep = run(str(suite), workspace=str(ws), use_llm=False,
                   promote=["TC02"], snapshot=snapshot)
         assert rep["mode"] == "snapshot", rep["mode"]
         assert "mini/TC02" in rep["promoted"], rep["promoted"]
@@ -113,7 +132,7 @@ def test_snapshot_promote_is_reproducible():
         assert tc02["approval"]["status"] == "draft"
 
         # 幂等:再从同一快照晋级一次,结果逐位一致(可复现铁律)
-        rep2 = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False,
+        rep2 = run(str(suite), workspace=str(ws), use_llm=False,
                    promote=["TC02"], snapshot=snapshot)
         tc02b = yaml.safe_load((suite / "cases" / "TC02.yaml").read_text(encoding="utf-8"))
         assert tc02b["assertions"]["ui"] == ui, "同一快照重跑结果必须逐位一致"

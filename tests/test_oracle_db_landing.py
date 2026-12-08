@@ -2,12 +2,13 @@
 
 core.oracle_autogen 新增 subject_from: group<N>——subject 直接取预期文本的正则捕获组
 (命名表/字段名就在文本里,不必依赖抓包样本),是 expected_from 的对称机制。
-配合 workspace/config/oracle_patterns.yaml 的两条 db 落库模式,验证:
+用与业务侧同构的最小规则(见 _db_landing_rules)验证:
   - 「写入分配记录 assign_action=INITIAL_ASSIGN」→ db equals(subject=assign_action, expected=INITIAL_ASSIGN)
   - 「落库 amount=50.00」→ db equals(subject=amount, expected=50.00)
   - 「记录提交快照 demand_request_snapshot」→ db exists(subject=命名表)
   - 「数据按请求落库」「字段与落库一致」「自动带出需求部门」→ 一律不抽(宁缺毋滥红线)
 
+业务规则文件在 workspace/config(不入库),测试不依赖本机配置,规则内联自包含。
 跑:python tests/test_oracle_db_landing.py
 """
 from __future__ import annotations
@@ -22,15 +23,19 @@ except Exception:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import yaml  # noqa: E402
-
 from core.oracle_autogen import generate  # noqa: E402
 
 
-def _real_rules():
-    path = os.path.join(ROOT, "workspace", "config", "oracle_patterns.yaml")
-    with open(path, encoding="utf-8") as fh:
-        return yaml.safe_load(fh) or {"patterns": []}
+def _db_landing_rules() -> dict:
+    """与业务侧同构的最小规则:写入/落库 键=值 → db equals;快照命名表 → db exists。"""
+    return {"patterns": [
+        {"match": r"(?:写入|落库)\s*[^\n]*?([a-z_][a-z0-9_]*)=([0-9A-Za-z_.-]+)",
+         "layer": "db", "operator": "equals",
+         "subject_from": "group1", "expected_from": "group2"},
+        {"match": r"记录提交快照\s*([a-z_][a-z0-9_]*)",
+         "layer": "db", "operator": "exists",
+         "subject_from": "group1", "expected_from": "none"},
+    ]}
 
 
 def _db(text, rules):
@@ -39,7 +44,7 @@ def _db(text, rules):
 
 def main():
     print("oracle db 落库抽取(subject_from 捕获组)验证:\n")
-    rules = _real_rules()
+    rules = _db_landing_rules()
 
     # subject_from=group1:subject 直接来自文本捕获组,expected 来自 group2
     c = _db("2. 写入分配记录 assign_action=INITIAL_ASSIGN", rules)

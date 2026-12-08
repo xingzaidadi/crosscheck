@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import workspace  # noqa: E402
@@ -142,15 +144,28 @@ def test_permission_wall_is_not_logged_in():
 
 
 def test_cost_url_resolves_to_migou_profile():
+    # 自包含:profile 是业务侧数据(不入库),用临时 workspace 构造同 host 多系统,
+    # 验证按 url_paths 最长前缀区分 migou / ebuy,而不是依赖本机 workspace/profiles。
     from scripts.ui_run import _profile_for_url
 
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "profiles").mkdir()
+
+    def _write(name: str, url_paths: list[str]) -> None:
+        (tmp / "profiles" / f"{name}.yaml").write_text(yaml.safe_dump({
+            "site": name,
+            "base_url": "https://migou.test.mioffice.cn",
+            "defaults": {"url_paths": url_paths},
+        }), encoding="utf-8")
+
+    _write("migou", ["/cost", "/purchase"])
+    _write("ebuy", ["/v2"])
     old = workspace.workspace_root()
-    repo = Path(__file__).resolve().parent.parent / "workspace"
-    workspace.set_workspace(repo)
+    workspace.set_workspace(tmp)
     try:
-        profile = _profile_for_url(repo, "https://migou.test.mioffice.cn/cost/baseline?tab=manual")
+        profile = _profile_for_url(tmp, "https://migou.test.mioffice.cn/cost/baseline?tab=manual")
         assert profile is not None and profile.site == "migou", profile
-        ebuy = _profile_for_url(repo, "https://migou.test.mioffice.cn/v2/#/")
+        ebuy = _profile_for_url(tmp, "https://migou.test.mioffice.cn/v2/#/")
         assert ebuy is not None and ebuy.site == "ebuy", ebuy
     finally:
         workspace.set_workspace(old)
