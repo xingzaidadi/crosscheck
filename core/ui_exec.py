@@ -294,7 +294,10 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
                   for label in oracle.get("fields") or []}
         ok = all(actual.values())
     elif oracle["kind"] == "visibility":
-        actual = _visible_text_matches(page, oracle.get("value"), exact=True)
+        # exec.exact 默认 True(保持历史整段文本匹配);列表单元格常把多级路径拼成
+        # 一段文本,用例可显式 exact:false 做包含匹配。
+        actual = _visible_text_matches(page, oracle.get("value"),
+                                       exact=bool(oracle.get("exact", True)))
         ok = None if actual is None else (actual is bool(oracle.get("expected", True)))
     elif oracle["kind"] == "field_value_equals":
         label = str(oracle.get("value") or "")

@@ -10,6 +10,8 @@ WRITE_TERMS = (
 )
 READ_INPUT_TERMS = ("搜索", "查询", "筛选", "过滤", "search", "query", "filter")
 DESTRUCTIVE_TERMS = ("删除", "作废", "delete", "destroy", "drop")
+# 行内/弹框点击里明确只读的按钮：查看、履历等不当作写。
+READ_CLICK_NAMES = ("查看", "详情", "履历", "查询", "搜索")
 # HTTP 方法里天然不可逆/破坏性的一类:DELETE 直接抹数据,无 text 关键词也必须拦。
 # 这正是放过误删的那条缝 —— spec 驱动的 {"method":"DELETE"} 不含"删除"二字,
 # 仍要在唯一 gate 里判定为 destructive。
@@ -58,20 +60,30 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
     action_name = str(action.get("action") or "").lower()
     method = str(action.get("method") or "").lower()
     is_read_input = any(term in text for term in READ_INPUT_TERMS)
+    click_name = str(action.get("name") or action.get("text") or "")
+    read_click = action_name in {"row_click", "dialog_click"} and any(
+        term in click_name for term in READ_CLICK_NAMES)
     # 携带 HTTP 方法的动作(action=="api" 或直接给了 method):
     #   - 安全方法只读,放行;其余方法一律视为写。
     method_is_write = bool(method) and method not in SAFE_METHODS
-    is_write = (action_name in {"save", "submit", "delete", "upload"}
+    is_write = (action_name in {"save", "submit", "delete", "upload", "radio", "search_select"}
                 or (action_name in {"fill", "text", "select"} and not is_read_input)
+                or (action_name in {"row_click", "dialog_click"} and not read_click)
                 or method_is_write
                 or any(term in text for term in WRITE_TERMS))
     destructive = (action_name == "delete"
                    or method_is_irreversible(method)
                    or any(term in text for term in DESTRUCTIVE_TERMS))
+    authorized = policy == "authorized_write" and allow_write and bool(write_scope.strip())
     if destructive:
+        # 删除/作废这类 UI 动作在显式授权测试范围内放行(用户已授权测试环境写操作);
+        # HTTP DELETE 仍一律拦截:接口级不可逆操作不交给页面自动化。
+        if authorized and not method and action_name != "api":
+            return RiskDecision(True, "authorized_write",
+                                "destructive UI action covered by explicit scope")
         return RiskDecision(False, "destructive", "destructive actions require explicit external approval")
     if not is_write:
         return RiskDecision(True, "read_only", "safe autonomous action")
-    if policy == "authorized_write" and allow_write and write_scope.strip():
+    if authorized:
         return RiskDecision(True, "authorized_write", "write action covered by explicit scope")
     return RiskDecision(False, "write", "write action blocked by the active risk policy")

@@ -46,7 +46,10 @@ def _is_clickable_nav(control: dict[str, Any]) -> bool:
 WEAK_GATEWAY_CONFIDENCE = 0.6
 
 # 按结构直接执行的动作:没有可语义匹配的目标文字,planner 不参与解析。
-STRUCTURED_ACTIONS = {"check_row", "row_menu", "reload", "back"}
+STRUCTURED_ACTIONS = {"check_row", "row_menu", "reload", "back",
+                      # 写链路的结构性动作：按记录文本定位行内按钮、在可见弹框内确认、
+                      # 单选/搜索选择/导出/等待提示均已由步骤本身完整指定。
+                      "radio", "search_select", "row_click", "dialog_click", "download", "wait_for"}
 
 
 def _tokens(value: str) -> list[str]:

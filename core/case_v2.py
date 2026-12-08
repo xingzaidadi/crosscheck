@@ -17,10 +17,13 @@ STEP_ACTIONS = {"page", "click", "fill", "select", "date", "press", "switch_tabs
                 "go_to_page", "select_first_row", "open_first_record",
                 "prepare_filter", "check", "uncheck", "hover", "frame_click",
                 # 列表/表格与导航类确定性动作:不需要语义定位,按结构直接执行。
-                "check_row", "row_menu", "reload", "back"}
-STEP_VALUE_ACTIONS = {"fill", "select", "date", "press"}
+                "check_row", "row_menu", "reload", "back",
+                # 写链路:单选、搜索选择、行内按钮、弹框确认、导出、等待提示。
+                "radio", "search_select", "row_click", "dialog_click", "download", "wait_for"}
+STEP_VALUE_ACTIONS = {"fill", "select", "date", "press", "radio", "search_select"}
 STEP_TARGET_ACTIONS = {"click", "fill", "select", "date", "check", "uncheck", "hover", "frame_click",
-                       "row_menu"}
+                       "row_menu", "radio", "search_select", "row_click", "dialog_click",
+                       "download", "wait_for"}
 # v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;
 # db/event 仍需要 connector 给出具体执行目标(proof=db_assertion 等)。
 NATIVE_ORACLE_PROOFS = {"ui", "api", "manual"}
@@ -152,6 +155,8 @@ def _validate_steps(steps: Any) -> list[str]:
             row_no = step.get("row", 0)
             if not isinstance(row_no, int) or isinstance(row_no, bool) or row_no < 0:
                 errors.append(f"step {action} requires non-negative integer row")
+        if action == "row_click" and not str(step.get("row_text") or "").strip():
+            errors.append("step row_click requires row_text")
     return errors
 
 

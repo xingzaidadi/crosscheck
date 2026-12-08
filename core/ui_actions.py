@@ -17,6 +17,7 @@ page_model(存 workspace/knowledge_base/page_model/<feature>.json):一串语义�
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -61,18 +62,32 @@ def _search_select(page, a, ui) -> None:
     label = a.get("label", "")
     value = a.get("value")
     idx = int(a.get("index", 0) or 0)
-    # 定位触发点:优先 placeholder 含 label,退回当前可见业务项；同页可能有隐藏/虚拟表单副本。
-    trig = page.locator(f'[placeholder*="{label}"]')
+    # 定位触发点:优先可见表单项里的 picker/mock-input；同页可能有隐藏/虚拟表单副本。
     candidates = []
+    items = page.locator(ui["form_item"]).filter(has_text=label)
+    for index in range(items.count()):
+        item = items.nth(index)
+        try:
+            if not item.is_visible():
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        mock = item.locator("[role=mock-input]")
+        if mock.count():
+            candidates.append(mock.first)
+        picker = item.locator("[role=picker]")
+        if picker.count():
+            candidates.append(picker.first)
+        candidates.append(item.locator('[class*="picker"],[class*="select"],input,button'))
+        candidates.append(item)
+    trig = page.locator(f'[placeholder*="{label}"]')
     if trig.count():
-        candidates.append(trig)
-    try:
-        item = _item(page, label, ui)
-        if item.count():
-            candidates.append(item.locator('[class*="picker"],[class*="select"],input,button:visible'))
-            candidates.append(item)
-    except Exception as exc:
-        observe_swallowed("ui_actions._search_select", exc)
+        candidates.insert(0, trig)
+    # 弹框内的 search-select 常把提示文案渲染成 mock-input 里的 span 而不是
+    # input.placeholder,用例 target 直接写提示文案时按该文案找触发点。
+    mock_by_text = page.locator(f'[role=mock-input]:has-text("{label}")')
+    if mock_by_text.count():
+        candidates.insert(0, mock_by_text)
     # HiUI editable grids render the field label in a line-summary cell rather
     # than a form-item; use the nearest visible cell as a last deterministic fallback.
     text_label = page.get_by_text(str(label), exact=True)
@@ -162,6 +177,108 @@ def _grid_cell(page, column, value, ui, row: int = 0) -> None:
         page.locator("input:focus, textarea:focus").first.fill(str(value), timeout=3000)
 
 
+def _radio(page, label, value, ui) -> None:
+    """单选组：在目标表单项内按可见文案点选，避免全局同名字符串误点。
+    页面可能保留隐藏的表单副本，逐个筛可见容器。"""
+    items = page.locator(ui["form_item"]).filter(has_text=label)
+    for index in range(items.count()):
+        item = items.nth(index)
+        try:
+            if not item.is_visible():
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        options = item.get_by_text(str(value), exact=True)
+        for opt_index in range(options.count()):
+            option = options.nth(opt_index)
+            if option.is_visible():
+                option.click(timeout=3000)
+                return
+    options = page.get_by_text(str(value), exact=True)
+    for index in range(options.count()):
+        option = options.nth(index)
+        try:
+            if option.is_visible():
+                option.click(timeout=3000)
+                return
+        except Exception:  # noqa: BLE001
+            continue
+    raise RuntimeError(f"找不到单选『{label}={value}』")
+
+
+def _row_click(page, a) -> None:
+    """数据行内按钮：按行内文本定位记录，再点该行的按钮（删除/转移/处理等）。"""
+    row_text = str(a.get("row_text") or "")
+    name = str(a.get("name") or a.get("text") or "")
+    rows = page.locator("table tbody tr").filter(has_text=row_text) if row_text \
+        else page.locator("table tbody tr")
+    row = rows.first
+    row.wait_for(state="visible", timeout=5000)
+    button = row.locator("button, a, [role=button]").filter(has_text=name).first
+    button.wait_for(state="visible", timeout=4000)
+    button.scroll_into_view_if_needed(timeout=1500)
+    button.click(timeout=3000)
+
+
+def _dialog_click(page, name: str) -> None:
+    """在最后一个可见弹框内点确定/取消，避免命中页面同名的顶部按钮。"""
+    dialogs = page.locator(
+        "[role=dialog]:visible, .hi-v5-modal__wrapper:visible, .hi-v5-modal:not([class*='footer']):visible")
+    scope = dialogs.last if dialogs.count() else page.locator("body")
+    button = scope.get_by_role("button", name=str(name), exact=True)
+    if not button.count():
+        button = scope.locator("button, [role=button]").filter(has_text=str(name))
+    button.first.click(timeout=4000)
+
+
+def json_asset_url(payload: Any) -> str:
+    """导出接口常返回 ``{code:200,data:'https://...xlsx'}``，取出预签名地址。"""
+    if not isinstance(payload, dict):
+        return ""
+    if str(payload.get("code")) != "200":
+        return ""
+    data = payload.get("data")
+    return data if isinstance(data, str) and data.startswith(("http://", "https://")) else ""
+
+
+def _download(page, a, ui) -> dict:
+    output_dir = Path(str(a.get("output_dir") or ".")).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with page.expect_download(timeout=int(a.get("timeout_ms") or 15000)) as info:
+        _click(page, a, ui)
+    download = info.value
+    suggested = download.suggested_filename
+    target_path = output_dir / str(a.get("filename") or suggested)
+    download.save_as(str(target_path))
+    if a.get("expected_name") and str(a["expected_name"]) != suggested:
+        raise AssertionError(f"download filename: {suggested!r}")
+    minimum_size = int(a.get("min_size") or 1)
+    if target_path.stat().st_size < minimum_size:
+        raise AssertionError(f"download size below {minimum_size}")
+    expected_hash = str(a.get("sha256") or "")
+    actual_hash = hashlib.sha256(target_path.read_bytes()).hexdigest()
+    if expected_hash and expected_hash != actual_hash:
+        raise AssertionError("download sha256 mismatch")
+    extra = {"file": str(target_path), "sha256": actual_hash, "size": target_path.stat().st_size}
+    if a.get("follow_json_url"):
+        payload = json.loads(target_path.read_text(encoding="utf-8"))
+        url = json_asset_url(payload)
+        if not url:
+            raise AssertionError(f"download json has no asset url: code={payload.get('code') if isinstance(payload, dict) else '?'}")
+        response = page.request.get(url, timeout=int(a.get("asset_timeout_ms") or 30000))
+        if not response.ok:
+            raise AssertionError(f"asset fetch status {response.status}")
+        asset_name = str(a.get("asset_filename") or (target_path.stem + "_asset.xlsx"))
+        asset_path = output_dir / asset_name
+        asset_path.write_bytes(response.body())
+        head = asset_path.read_bytes()[:2]
+        if head != b"PK":
+            raise AssertionError(f"asset is not xlsx: head={head!r}")
+        extra.update({"asset_file": str(asset_path), "asset_size": asset_path.stat().st_size,
+                      "asset_url": url.split("?")[0]})
+    return extra
+
+
 def _click(page, step, ui) -> None:
     """按 role+name 或 text 点击;组件库按钮(图标/嵌套 span/空格文案)常让 role/exact 匹配落空,
     故依次自愈:role+name → text 精确 → text 模糊 → `:has-text` 第一个可见可点元素。"""
@@ -216,6 +333,12 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 strat = _text(page, a["label"], a.get("value", ""), ui, llm_resolver)
             elif act == "select":
                 _select(page, a["label"], a.get("value", ""), ui)
+            elif act == "radio":
+                _radio(page, a["label"], a.get("value", ""), ui)
+            elif act == "row_click":
+                _row_click(page, a)
+            elif act == "dialog_click":
+                _dialog_click(page, a.get("name") or a.get("text") or "")
             elif act == "search_select":
                 _search_select(page, a, ui)
             elif act == "cascader":
@@ -247,25 +370,7 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 row_extra = {"file": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                              "size": source.stat().st_size}
             elif act == "download":
-                output_dir = Path(str(a.get("output_dir") or ".")).resolve()
-                output_dir.mkdir(parents=True, exist_ok=True)
-                with page.expect_download(timeout=int(a.get("timeout_ms") or 15000)) as info:
-                    _click(page, a, ui)
-                download = info.value
-                suggested = download.suggested_filename
-                target_path = output_dir / str(a.get("filename") or suggested)
-                download.save_as(str(target_path))
-                if a.get("expected_name") and str(a["expected_name"]) != suggested:
-                    raise AssertionError(f"download filename: {suggested!r}")
-                minimum_size = int(a.get("min_size") or 1)
-                if target_path.stat().st_size < minimum_size:
-                    raise AssertionError(f"download size below {minimum_size}")
-                expected_hash = str(a.get("sha256") or "")
-                actual_hash = hashlib.sha256(target_path.read_bytes()).hexdigest()
-                if expected_hash and expected_hash != actual_hash:
-                    raise AssertionError("download sha256 mismatch")
-                row_extra = {"file": str(target_path), "sha256": actual_hash,
-                             "size": target_path.stat().st_size}
+                row_extra = _download(page, a, ui)
             elif act == "frame_click":
                 frame = page.frame_locator(str(a["frame"]))
                 name = str(a.get("name") or a.get("text") or "")

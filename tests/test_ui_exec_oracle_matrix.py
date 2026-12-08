@@ -141,6 +141,19 @@ def test_visibility_ignores_whitespace_and_fullwidth():
         assert _passes(page, {"kind": "visibility", "value": "成本测算ID无效", "expected": True}) is False
 
 
+def test_visibility_exact_can_be_relaxed_for_composite_cells():
+    # 真实站点单元格会把组织路径拼成一段文本;exact:false 允许包含匹配,
+    # 默认仍保持整段精确匹配,避免放宽后误判。
+    with _page("<td>自动化测试部/财经数字化部/财务研发部/自动化测试组</td>") as page:
+        assert _passes(page, {"kind": "visibility", "value": "自动化测试部",
+                              "expected": True}) is False
+        assert _passes(page, {"kind": "visibility", "value": "自动化测试部",
+                              "exact": False, "expected": True}) is True
+    with _page("<td>别的部门</td>") as page:
+        assert _passes(page, {"kind": "visibility", "value": "自动化测试部",
+                              "exact": False, "expected": True}) is False
+
+
 def test_field_equals_ignores_whitespace_and_fullwidth():
     with _page("<div><span>金额</span><input value=' ５０ '></div>") as page:
         assert _passes(page, {"kind": "field_value_equals", "value": "金额", "expected": "50"}) is True

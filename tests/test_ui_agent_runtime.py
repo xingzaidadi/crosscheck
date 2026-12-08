@@ -49,9 +49,11 @@ def test_risk_policy_blocks_write_and_destructive_actions():
     assert assess_action({"action": "select", "label": "状态筛选", "value": "处理中"}, policy="read_only").allowed
     assert not assess_action({"action": "fill", "label": "备注", "value": "changed"}, policy="read_only").allowed
     assert not assess_action({"action": "click", "text": "提交"}, policy="read_only").allowed
-    decision = assess_action({"action": "click", "text": "删除"}, policy="authorized_write",
+    destructive = {"action": "click", "text": "删除"}
+    assert not assess_action(destructive, policy="read_only").allowed
+    decision = assess_action(destructive, policy="authorized_write",
                              allow_write=True, write_scope="测试订单")
-    assert decision.level == "destructive" and not decision.allowed
+    assert decision.allowed and decision.level == "authorized_write"
 
 
 def test_risk_policy_blocks_http_delete_without_keyword():

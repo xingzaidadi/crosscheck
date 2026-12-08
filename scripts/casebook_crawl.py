@@ -127,6 +127,79 @@ JS_DIALOG = r"""
 """
 
 
+JS_HEADERS = r"""
+() => {
+  const txt = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const out = {};
+  Array.from(document.querySelectorAll('thead th')).forEach(th => {
+    if (th.closest('[role=dialog]')) return;
+    const r = th.getBoundingClientRect(); const s = getComputedStyle(th);
+    if (!(r.width > 0 && r.height > 0) || s.visibility === 'hidden' || s.display === 'none') return;
+    const t = txt(th).replace(/^[\s*＊]+/, '');
+    if (t) out[th.cellIndex] = t;
+  });
+  return out;
+}
+"""
+
+JS_HSCROLL = r"""
+() => {
+  const th = document.querySelector('thead th');
+  if (!th) return {found: false};
+  let el = th.parentElement;
+  while (el) {
+    const s = getComputedStyle(el);
+    if ((s.overflowX === 'auto' || s.overflowX === 'scroll') &&
+        el.scrollWidth > el.clientWidth + 20 && el.clientWidth > 200) {
+      el.setAttribute('data-vta-hscroll', '1');
+      el.scrollLeft = 0;
+      return {found: true, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth};
+    }
+    el = el.parentElement;
+  }
+  return {found: false};
+}
+"""
+
+
+def _merge_indexed_headers(parts):
+    """按列序号合并多次横向滚动看到的表头,固定列重复出现只保留一份。"""
+    merged = {}
+    for part in parts or []:
+        for key, value in (part or {}).items():
+            try:
+                index = int(key)
+            except (TypeError, ValueError):
+                continue
+            text = str(value or "").strip()
+            if text and index not in merged:
+                merged[index] = text
+    return [merged[index] for index in sorted(merged)]
+
+
+def _scan_headers(page):
+    """横向滚动表格容器,补齐虚拟滚动只渲染首屏列的问题。"""
+    scroll = page.evaluate(JS_HSCROLL)
+    parts = [page.evaluate(JS_HEADERS)]
+    if scroll.get("found"):
+        step = max(200, int(scroll["clientWidth"]) - 80)
+        position = 0
+        while position < int(scroll["scrollWidth"]):
+            position = min(position + step, int(scroll["scrollWidth"]))
+            page.evaluate(
+                "(pos) => { const el = document.querySelector('[data-vta-hscroll=\"1\"]');"
+                " if (el) el.scrollLeft = pos; }", position)
+            pause(page, WAIT.settle)
+            parts.append(page.evaluate(JS_HEADERS))
+        page.evaluate(
+            "() => { const el = document.querySelector('[data-vta-hscroll=\"1\"]');"
+            " if (el) el.scrollLeft = 0; }")
+        page.evaluate(
+            "() => { const el = document.querySelector('[data-vta-hscroll=\"1\"]');"
+            " if (el) el.removeAttribute('data-vta-hscroll'); }")
+    return _merge_indexed_headers(parts)
+
+
 def _check_base(base: str):
     host = urlparse(base).hostname or ""
     if not host.endswith(".test.mioffice.cn"):
@@ -161,6 +234,7 @@ def crawl(urls, auth, base, headed=False):
                 page.goto(full, wait_until="domcontentloaded")
                 pause(page, WAIT.crawl_boot)
                 data = page.evaluate(JS_PAGE)
+                data["headers"] = _scan_headers(page)
                 info.update(data)
                 info["kind"] = "detail" if ("detail" in full or "编辑" in name or "详情" in name) else "list"
                 info["kind"] = "detail" if "/detail" in full else ("edit" if "/edit" in full else "list")

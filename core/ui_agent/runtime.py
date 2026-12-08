@@ -282,7 +282,8 @@ class AgentRuntime:
                         row["error"] = recovery.get("error")
                 elif action.get("action") in {"text", "number", "textarea", "select", "search_select",
                                                "cascader", "date", "grid_cell", "hover", "check", "uncheck",
-                                               "press", "fill", "upload", "download", "frame_click", "frame_fill"}:
+                                               "press", "fill", "upload", "download", "frame_click", "frame_fill",
+                                               "radio", "row_click", "dialog_click", "wait_for"}:
                     runtime_action = dict(action)
                     if runtime_action.get("action") == "download":
                         runtime_action.setdefault("output_dir", str(output / "downloads"))

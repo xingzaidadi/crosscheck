@@ -32,6 +32,10 @@ STEP_ACTION_MAP = {
                        "value": str(s.get("value") or "")},
     "select": lambda s: {"action": "select", "label": str(s.get("target") or ""),
                          "value": str(s.get("value") or "")},
+    "radio": lambda s: {"action": "radio", "label": str(s.get("target") or ""),
+                        "value": str(s.get("value") or "")},
+    "search_select": lambda s: {"action": "search_select", "label": str(s.get("target") or ""),
+                                "value": str(s.get("value") or "")},
     "date": lambda s: {"action": "date", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
     "press": lambda s: {"action": "press", "key": str(s.get("value") or "")},
@@ -53,6 +57,20 @@ STEP_ACTION_MAP = {
                            "text": str(s.get("target") or "")},
     "reload": lambda s: {"action": "reload"},
     "back": lambda s: {"action": "back"},
+    # 写链路：按记录文本定位行内按钮、在可见弹框内确认、导出并跟进预签名地址。
+    "row_click": lambda s: {"action": "row_click", "name": str(s.get("target") or ""),
+                            "row_text": str(s.get("row_text") or "")},
+    "dialog_click": lambda s: {"action": "dialog_click", "name": str(s.get("target") or "")},
+    "download": lambda s: {"action": "download", "text": str(s.get("target") or ""),
+                           **({"filename": str(s["filename"])} if s.get("filename") else {}),
+                           **({"output_dir": str(s["output_dir"])} if s.get("output_dir") else {}),
+                           **({"follow_json_url": True} if s.get("follow_json_url") else {}),
+                           **({"min_size": int(s["min_size"])} if s.get("min_size") else {}),
+                           **({"asset_filename": str(s["asset_filename"])}
+                              if s.get("asset_filename") else {})},
+    "wait_for": lambda s: {"action": "wait_for", "text": str(s.get("target") or ""),
+                           **({"state": str(s["state"])} if s.get("state") else {}),
+                           "timeout_ms": int(s.get("timeout_ms") or 10000)},
 }
 
 
