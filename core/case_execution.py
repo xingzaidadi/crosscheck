@@ -55,8 +55,14 @@ STEP_ACTION_MAP = {
     "check_row": lambda s: {"action": "check_row", "row": int(s.get("row") or 0)},
     "row_menu": lambda s: {"action": "row_menu", "row": int(s.get("row") or 0),
                            "text": str(s.get("target") or "")},
+    # 行内命名按钮(处理/删除/转移):按行号定位行,再点该行内指定文字按钮。
+    "row_button": lambda s: {"action": "row_button", "row": int(s.get("row") or 0),
+                             "name": str(s.get("target") or "")},
     "reload": lambda s: {"action": "reload"},
     "back": lambda s: {"action": "back"},
+    "upload": lambda s: {"action": "upload",
+                         **({"label": str(s["target"])} if s.get("target") else {}),
+                         "path": str(s.get("value") or "")},
     # 写链路：按记录文本定位行内按钮、在可见弹框内确认、导出并跟进预签名地址。
     "row_click": lambda s: {"action": "row_click", "name": str(s.get("target") or ""),
                             "row_text": str(s.get("row_text") or "")},

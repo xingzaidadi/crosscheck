@@ -17,12 +17,12 @@ STEP_ACTIONS = {"page", "click", "fill", "select", "date", "press", "switch_tabs
                 "go_to_page", "select_first_row", "open_first_record",
                 "prepare_filter", "check", "uncheck", "hover", "frame_click",
                 # 列表/表格与导航类确定性动作:不需要语义定位,按结构直接执行。
-                "check_row", "row_menu", "reload", "back",
-                # 写链路:单选、搜索选择、行内按钮、弹框确认、导出、等待提示。
-                "radio", "search_select", "row_click", "dialog_click", "download", "wait_for"}
-STEP_VALUE_ACTIONS = {"fill", "select", "date", "press", "radio", "search_select"}
+                "check_row", "row_menu", "row_button", "reload", "back",
+                # 写链路:单选、搜索选择、行内按钮、弹框确认、导出、上传、等待提示。
+                "radio", "search_select", "row_click", "dialog_click", "download", "upload", "wait_for"}
+STEP_VALUE_ACTIONS = {"fill", "select", "date", "press", "radio", "search_select", "upload"}
 STEP_TARGET_ACTIONS = {"click", "fill", "select", "date", "check", "uncheck", "hover", "frame_click",
-                       "row_menu", "radio", "search_select", "row_click", "dialog_click",
+                       "row_menu", "row_button", "radio", "search_select", "row_click", "dialog_click",
                        "download", "wait_for"}
 # v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;
 # db/event 仍需要 connector 给出具体执行目标(proof=db_assertion 等)。

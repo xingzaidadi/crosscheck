@@ -637,6 +637,21 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             box.click(timeout=3000)
             return {"action": kind, "target": action, "ok": True,
                     "row": int(action.get("row") or 0), "error": ""}
+        if kind == "row_button":
+            row_index = int(action.get("row") or 0)
+            name = str(action.get("name") or action.get("text") or "")
+            row = _table_row(page, row_index)
+            if row is None:
+                return {"action": kind, "target": action, "ok": False,
+                        "error": f"表格中没有第 {row_index + 1} 行"}
+            button = row.locator("button, a, [role=button]").filter(has_text=name).first
+            if not button.count():
+                return {"action": kind, "target": action, "ok": False,
+                        "error": f"第 {row_index + 1} 行没有按钮『{name}』"}
+            button.scroll_into_view_if_needed(timeout=2000)
+            button.click(timeout=3000)
+            return {"action": kind, "target": action, "ok": True,
+                    "row": row_index, "error": ""}
         if kind == "row_menu":
             row_index = int(action.get("row") or 0)
             text = str(action.get("text") or "")
