@@ -12,6 +12,7 @@ from core.reporting.failure_buckets import (
 )
 from core.reporting.suite_history import (
     load_history,
+    prune_runs,
     publish_history,
     summarize_history,
     write_history,
@@ -299,3 +300,161 @@ def test_render_index_shows_suite_metrics_with_legacy_compatibility(tmp_path):
     assert "legacy/report.html" in html and "suite-run/report.html" in html
     assert "耗时" in html and "flaky" in html and "数据缺失" in html
     assert "56.8" in html
+
+
+# ── 按套件过滤 ─────────────────────────────────────────────────────
+def test_load_history_filters_by_suite_id(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "a", {"run_id": "a", "generated_at": "2026-12-01T10:00:00",
+                          "suite": {"suite_id": "bench25"}, "total": 1,
+                          "pass": 1, "fail": 0, "skip": 0})
+    _summary(root / "b", {"run_id": "b", "generated_at": "2026-12-02T10:00:00",
+                          "suite": {"suite_id": "regression"}, "total": 1,
+                          "pass": 1, "fail": 0, "skip": 0})
+    _summary(root / "c", {"run_id": "c", "generated_at": "2026-12-03T10:00:00",
+                          "total": 1, "pass": 1, "fail": 0, "skip": 0})
+    assert [e["run_id"] for e in load_history(root)] == ["a", "b", "c"]
+    assert [e["run_id"] for e in load_history(root, suite_id="regression")] == ["b"]
+    assert load_history(root, suite_id="bench25", limit=1)[0]["run_id"] == "a"
+    # 空过滤值等价于不过滤；旧运行缺套件标识，不应被算进特定套件
+    assert len(load_history(root, suite_id="  ")) == 3
+    assert load_history(root, suite_id="missing") == []
+
+
+def test_write_history_filters_by_suite_and_names_file(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "a", {"run_id": "a", "generated_at": "2026-12-01T10:00:00",
+                          "suite": {"suite_id": "bench25"}, "total": 1, "pass": 1})
+    _summary(root / "b", {"run_id": "b", "generated_at": "2026-12-02T10:00:00",
+                          "suite": {"suite_id": "regression"}, "total": 1, "pass": 1})
+    filtered = write_history(root, suite_id="regression")
+    assert filtered.name == "history-regression.json"
+    payload = json.loads(filtered.read_text(encoding="utf-8"))
+    assert payload["suite_id"] == "regression"
+    assert [run["run_id"] for run in payload["runs"]] == ["b"]
+    assert payload["trend"]["runs"] == 1
+    global_path = write_history(root)
+    assert global_path.name == "history.json"
+    whole = json.loads(global_path.read_text(encoding="utf-8"))
+    assert whole["suite_id"] == "" and len(whole["runs"]) == 2
+
+
+def test_publish_history_writes_global_and_suite_history(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "old", {"run_id": "old", "generated_at": "2026-12-01T10:00:00",
+                            "suite": {"suite_id": "regression"}, "total": 1,
+                            "pass": 1, "fail": 0, "skip": 0})
+    run_dir = root / "new"
+    _summary(run_dir, {"run_id": "new", "generated_at": "2026-12-02T10:00:00",
+                       "suite": {"suite_id": "regression"}, "total": 1,
+                       "pass": 1, "fail": 0, "skip": 0})
+    published = publish_history(run_dir)
+    assert Path(published["history"]).name == "history.json"
+    assert Path(published["suite_history"]).name == "history-regression.json"
+    assert published["pruned"]["removed"] == []
+    scoped = json.loads(Path(published["suite_history"]).read_text(encoding="utf-8"))
+    assert [run["run_id"] for run in scoped["runs"]] == ["old", "new"]
+    assert "old/report.html" in Path(published["index"]).read_text(encoding="utf-8")
+    # 无套件标识的运行不生成专属历史文件
+    plain = root / "plain"
+    _summary(plain, {"run_id": "plain", "generated_at": "2026-12-03T10:00:00",
+                     "total": 1, "pass": 1})
+    assert publish_history(plain)["suite_history"] == ""
+
+
+# ── 保留窗口清理 ───────────────────────────────────────────────────
+def test_prune_runs_keeps_latest_window_and_exclude(tmp_path):
+    root = tmp_path / "case-suites"
+    for index in range(6):
+        _summary(root / f"r{index}", {
+            "run_id": f"r{index}",
+            "generated_at": f"2026-12-0{index + 1}T10:00:00",
+            "total": 1, "pass": 1, "fail": 0, "skip": 0})
+    (root / "notes.txt").write_text("keep", encoding="utf-8")
+    (root / "not-a-run").mkdir()
+    (root / "broken").mkdir()
+    (root / "broken" / "summary.json").write_text("{bad", encoding="utf-8")
+    dry = prune_runs(root, keep=3, dry_run=True)
+    assert dry["removed"] == ["r0", "r1", "r2"]
+    assert all((root / f"r{i}").is_dir() for i in range(6))
+    # exclude 保护当前运行：即使它落在窗口外也不删
+    result = prune_runs(root, keep=3, exclude=("r0",))
+    assert result["removed"] == ["r1", "r2"]
+    assert result["kept"] == 4 and result["errors"] == []
+    remaining = {path.name for path in root.iterdir() if path.is_dir()}
+    assert remaining == {"r0", "r3", "r4", "r5", "not-a-run", "broken"}
+    assert (root / "notes.txt").is_file()
+
+
+def test_prune_runs_disabled_or_missing_root(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "only", {"run_id": "only",
+                             "generated_at": "2026-12-01T10:00:00",
+                             "total": 1, "pass": 1})
+    assert prune_runs(root, keep=0)["removed"] == []
+    assert (root / "only").is_dir()
+    assert prune_runs(tmp_path / "absent", keep=3) == {
+        "removed": [], "kept": 0, "errors": [], "dry_run": False}
+
+
+def test_publish_history_prunes_old_runs_but_keeps_current(tmp_path):
+    root = tmp_path / "case-suites"
+    for index in range(4):
+        _summary(root / f"r{index}", {
+            "run_id": f"r{index}",
+            "generated_at": f"2026-12-0{index + 1}T10:00:00",
+            "suite": {"suite_id": "regression"},
+            "total": 1, "pass": 1, "fail": 0, "skip": 0})
+    published = publish_history(root / "r3", keep=2)
+    assert published["pruned"]["removed"] == ["r0", "r1"]
+    assert (root / "r3").is_dir() and not (root / "r0").exists()
+    whole = json.loads(Path(published["history"]).read_text(encoding="utf-8"))
+    assert [run["run_id"] for run in whole["runs"]] == ["r2", "r3"]
+
+
+# ── 报告历史块按套件过滤 ───────────────────────────────────────────
+def test_render_summary_history_block_prefers_same_suite(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "bench-old", {
+        "run_id": "bench-old", "generated_at": "2026-12-01T10:00:00",
+        "suite": {"suite_id": "bench25", "duration_s": 65.0},
+        "total": 25, "pass": 25, "fail": 0, "skip": 0})
+    _summary(root / "reg-old", {
+        "run_id": "reg-old", "generated_at": "2026-12-02T10:00:00",
+        "suite": {"suite_id": "regression", "duration_s": 20.0},
+        "total": 5, "pass": 5, "fail": 0, "skip": 0})
+    run_dir = root / "reg-current"
+    _summary(run_dir, {
+        "run_id": "reg-current", "generated_at": "2026-12-03T10:00:00",
+        "suite": {"suite_id": "regression", "duration_s": 21.0},
+        "total": 5, "pass": 5, "fail": 0, "skip": 0,
+        "cases": [{"case_id": "R1", "title": "ok", "verdict": "PASS",
+                   "status": "PASSED", "execution": {}, "acceptance": {},
+                   "evidence": {}}],
+    })
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+    assert "套件 regression" in report
+    assert "共 2 次运行" in report
+    assert "reg-old" in report and "bench-old" not in report
+
+
+def test_render_summary_history_block_falls_back_to_global(tmp_path):
+    root = tmp_path / "case-suites"
+    _summary(root / "bench-old", {
+        "run_id": "bench-old", "generated_at": "2026-12-01T10:00:00",
+        "suite": {"suite_id": "bench25"}, "total": 25, "pass": 25,
+        "fail": 0, "skip": 0})
+    run_dir = root / "solo"
+    _summary(run_dir, {
+        "run_id": "solo", "generated_at": "2026-12-02T10:00:00",
+        "suite": {"suite_id": "brandnew"}, "total": 2, "pass": 2,
+        "fail": 0, "skip": 0,
+        "cases": [{"case_id": "S1", "title": "ok", "verdict": "PASS",
+                   "status": "PASSED", "execution": {}, "acceptance": {},
+                   "evidence": {}}],
+    })
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+    assert "历史趋势" in report
+    # 同套件历史不足 2 次时回退全局，且不标注套件名
+    assert "套件 brandnew" not in report
+    assert "bench-old" in report

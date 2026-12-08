@@ -88,16 +88,23 @@ def _case_notes(item: dict) -> list[dict]:
     return [{"title": "首轮失败（重跑通过）", "text": text}]
 
 
-def _history_block(run_dir: Path) -> str:
-    entries = load_history(run_dir.parent, limit=50)
+def _history_block(run_dir: Path, suite_id: str = "") -> str:
+    """同套件历史优先；同套件不足 2 次时回退全局，避免首跑空块。"""
+    scoped = bool(suite_id)
+    entries = load_history(run_dir.parent, limit=50,
+                           suite_id=suite_id or None)
+    if scoped and len(entries) < 2:
+        entries = load_history(run_dir.parent, limit=50)
+        scoped = False
     if len(entries) < 2:
         return ""
     trend = summarize_history(entries)
     rates = " → ".join(f"{rate:.0f}%" for rate in trend["pass_rate_series"][-5:])
     previous = entries[-2]
+    scope = f"套件 {_esc(suite_id)} · " if scoped else ""
     return (
         "<div class=hist><b>历史趋势</b>"
-        f"<div>共 {trend['runs']} 次运行 · 近 {trend['window']} 次通过率（老→新）：{_esc(rates)}</div>"
+        f"<div>{scope}共 {trend['runs']} 次运行 · 近 {trend['window']} 次通过率（老→新）：{_esc(rates)}</div>"
         f"<div>上一次 {_esc(previous['run_id'])}：通过率 {previous['pass_rate']:.0f}%"
         f" · 平均墙钟 {trend['duration_avg_s']:.1f}s"
         f" · flaky {trend['flaky_total']} · 数据缺失 {trend['data_missing_total']}"
@@ -269,7 +276,8 @@ def render_summary(run_dir: str | Path) -> Path:
             },
         ))
     counts = _failure_counts(summary)
-    header_html = _history_block(run_dir)
+    suite_meta = summary.get("suite") if isinstance(summary.get("suite"), dict) else {}
+    header_html = _history_block(run_dir, str(suite_meta.get("suite_id") or ""))
     if any(counts.values()):
         header_html += f"<div class=hist><b>失败分类：{_failure_text(counts)}</b></div>"
     return render(str(summary.get("run_id") or run_dir.name), results, run_dir,

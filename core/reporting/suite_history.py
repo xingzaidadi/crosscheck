@@ -3,15 +3,25 @@
 summary.json 是跨运行唯一事实源；历史索引只做聚合，不复制执行结论。
 旧运行缺 flaky/data_missing/failure_classes 时按 0 兼容，failure_classes
 缺字段时从 cases 行回填，避免趋势因为 schema 演进断档。
+
+两个运营缺口在此收口：
+- 按套件过滤：全局 history.json 之外，每次运行还刷新
+  history-<suite_id>.json，报告历史块只对比同套件运行；
+- 保留窗口清理：prune_runs 只删除窗口外、带 summary.json 的运行目录，
+  当前运行与无法解析的目录一律不动。
 """
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import time
 from pathlib import Path
 
 from core.observability import observe_swallowed
 from core.reporting.failure_buckets import BUCKET_ORDER, classify_row
+
+DEFAULT_KEEP = 50
 
 
 def _load_summary(path: Path) -> dict | None:
@@ -35,6 +45,18 @@ def _count(value) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _norm_suite(suite_id) -> str:
+    return str(suite_id or "").strip()
+
+
+def _history_filename(suite_id: str) -> str:
+    """全局用 history.json，套件专属用 history-<slug>.json（slug 限长60）。"""
+    if not suite_id:
+        return "history.json"
+    slug = re.sub(r"[^0-9A-Za-z._-]+", "-", suite_id).strip("-._")[:60]
+    return f"history-{slug or 'suite'}.json"
 
 
 def _failure_classes(summary: dict) -> dict[str, int]:
@@ -76,17 +98,26 @@ def _history_entry(summary: dict, dirname: str) -> dict:
     }
 
 
-def load_history(runs_root: str | Path, *, limit: int | None = None) -> list[dict]:
-    """按生成时间从老到新返回历史运行；limit 只保留最近 N 次。"""
+def load_history(runs_root: str | Path, *, limit: int | None = None,
+                 suite_id: str | None = None) -> list[dict]:
+    """按生成时间从老到新返回历史运行；limit 只保留最近 N 次。
+
+    suite_id 非空时只返回该套件的运行；旧运行没有套件标识（空串），
+    不会被匹配进任何指定套件。空值/空白等价于不过滤。
+    """
     root = Path(runs_root)
     if not root.is_dir():
         return []
+    wanted = _norm_suite(suite_id)
     entries: list[dict] = []
     for summary_path in root.glob("*/summary.json"):
         summary = _load_summary(summary_path)
         if summary is None:
             continue
-        entries.append(_history_entry(summary, summary_path.parent.name))
+        entry = _history_entry(summary, summary_path.parent.name)
+        if wanted and entry["suite_id"] != wanted:
+            continue
+        entries.append(entry)
     entries.sort(key=lambda entry: (entry["generated_at"], entry["run_id"]))
     return entries[-limit:] if limit and limit > 0 else entries
 
@@ -115,29 +146,97 @@ def summarize_history(entries: list[dict], *, window: int = 10) -> dict:
     }
 
 
-def write_history(runs_root: str | Path, *, limit: int | None = None) -> Path:
-    """落 history.json（机器可读）；index.html 由 render_index 负责。"""
+def write_history(runs_root: str | Path, *, limit: int | None = None,
+                  suite_id: str | None = None) -> Path:
+    """落 history.json（全局）或 history-<suite>.json（按套件过滤）。
+
+    index.html 统一由 render_index 负责，两者都只读 summary.json。
+    """
     root = Path(runs_root)
     root.mkdir(parents=True, exist_ok=True)
-    entries = load_history(root, limit=limit)
+    wanted = _norm_suite(suite_id)
+    entries = load_history(root, limit=limit, suite_id=wanted or None)
     payload = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "suite_id": wanted,
         "trend": summarize_history(entries),
         "runs": entries,
     }
-    path = root / "history.json"
+    path = root / _history_filename(wanted)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
-def publish_history(run_dir: str | Path) -> dict:
-    """运行收尾用：在 run_dir 的父目录刷新 history.json 与总览 index.html。"""
+def prune_runs(runs_root: str | Path, *, keep: int = DEFAULT_KEEP,
+               exclude=(), dry_run: bool = False) -> dict:
+    """保留最近 keep 次运行，删除更旧的运行目录。
+
+    安全边界：只处理直接包含可解析 summary.json 的子目录；exclude（通常是
+    当前运行目录名）即使落在窗口外也保留；keep<=0 关闭清理；dry_run 只
+    报告不删除。删除失败记录到 errors，不影响其余目录与历史索引。
+    """
+    root = Path(runs_root)
+    result = {"removed": [], "kept": 0, "errors": [], "dry_run": bool(dry_run)}
+    try:
+        keep = int(keep)
+    except (TypeError, ValueError):
+        keep = DEFAULT_KEEP
+    if keep <= 0 or not root.is_dir():
+        return result
+    protected = {str(name) for name in exclude}
+    entries: list[tuple[Path, dict]] = []
+    for summary_path in root.glob("*/summary.json"):
+        summary = _load_summary(summary_path)
+        if summary is None:
+            continue
+        entries.append((summary_path.parent,
+                        _history_entry(summary, summary_path.parent.name)))
+    entries.sort(key=lambda pair: (pair[1]["generated_at"], pair[1]["run_id"]))
+    if len(entries) <= keep:
+        result["kept"] = len(entries)
+        return result
+    window = {directory.name for directory, _ in entries[-keep:]}
+    removed: list[str] = []
+    for directory, _ in entries:
+        name = directory.name
+        if name in window or name in protected:
+            continue
+        if not dry_run:
+            try:
+                shutil.rmtree(directory)
+            except OSError as exc:
+                observe_swallowed("suite_history.prune_runs", exc)
+                result["errors"].append({"run_id": name, "error": str(exc)})
+                continue
+        removed.append(name)
+    result["removed"] = removed
+    result["kept"] = len(entries) - len(removed)
+    return result
+
+
+def publish_history(run_dir: str | Path, *, keep: int = DEFAULT_KEEP,
+                    suite_id: str | None = None) -> dict:
+    """运行收尾用：先按窗口清理旧运行，再刷新全局/套件 history 与总览。
+
+    suite_id 缺省时从 run_dir/summary.json 的 suite 元数据读取；无套件
+    标识的运行只刷新全局 history.json。
+    """
     run_dir = Path(run_dir)
     root = run_dir.parent
+    if suite_id is None:
+        summary = _load_summary(run_dir / "summary.json") or {}
+        suite_meta = summary.get("suite")
+        suite_id = (_norm_suite(suite_meta.get("suite_id"))
+                    if isinstance(suite_meta, dict) else "")
+    sid = _norm_suite(suite_id)
+    pruned = prune_runs(root, keep=keep, exclude=(run_dir.name,))
     history_path = write_history(root)
+    suite_path = write_history(root, suite_id=sid) if sid else None
     from core.run_report import render_index
     index_path = render_index(root)
     return {
         "history": str(history_path),
+        "suite_history": str(suite_path) if suite_path is not None else "",
         "index": str(index_path) if index_path is not None else "",
+        "pruned": pruned,
     }

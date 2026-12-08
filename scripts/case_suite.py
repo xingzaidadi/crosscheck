@@ -628,12 +628,17 @@ def execute(args) -> dict:
         json.dumps(summary["coverage"], ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    # P7 历史索引/趋势：history.json + 总览 index.html；失败不影响执行结论。
+    # P7 历史索引/趋势：history.json + 套件专属 history + 总览 index.html；
+    # 顺带按保留窗口清理旧运行目录；失败不影响执行结论。
     try:
         from core.reporting.suite_history import publish_history
-        published = publish_history(report_dir)
+        keep = getattr(args, "history_keep", None)
+        keep = 50 if keep is None else int(keep)
+        published = publish_history(report_dir, keep=keep)
         summary["history_file"] = published.get("history") or ""
+        summary["suite_history_file"] = published.get("suite_history") or ""
         summary["history_index"] = published.get("index") or ""
+        summary["history_pruned"] = (published.get("pruned") or {}).get("removed") or []
     except Exception as exc:  # noqa: BLE001  历史索引失败不推翻执行结果
         observe_swallowed("case_suite.publish_history", exc)
         summary["history_error"] = str(exc)
@@ -675,6 +680,8 @@ def main() -> int:
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--fixtures", help="fixture 目录；默认 <suite 目录>/fixtures")
+    parser.add_argument("--history-keep", type=int, default=50,
+                        help="保留最近 N 次运行目录并清理更旧的，<=0 关闭清理（默认 50）")
     parser.add_argument("--dry-run", action="store_true", help="只解析与生成计划，不启动浏览器")
     args = parser.parse_args()
     result = execute(args)
