@@ -1,0 +1,40 @@
+schema_version: 2
+case_id: V2-SR-055
+title: 风险平台查询条件10项
+traceability:
+  requirements:
+  - R-SR-055
+  rules: []
+  risks: []
+intent:
+  under_test: 风险平台查询条件10项
+preconditions: []
+action:
+  capability: ui.platform
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/platform?handlerName=&pageNum=1&pageSize=10&riskReview=&supplierKeyword=
+oracles:
+- id: O1
+  subject: 风险更新时间
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 风险更新时间
+    expected: true
+- id: O2
+  subject: 处理人
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 处理人
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: SR-055
+x_notes: ''

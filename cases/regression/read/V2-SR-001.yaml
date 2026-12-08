@@ -1,0 +1,42 @@
+schema_version: 2
+case_id: V2-SR-001
+title: 风险处理员配置列表展示已配置组织
+traceability:
+  requirements:
+  - R-SR-001
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理员配置列表展示已配置组织
+preconditions: []
+action:
+  capability: ui.handler-config
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config
+oracles:
+- id: O1
+  subject: 风险处理员配置
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 风险处理员配置
+    expected: true
+- id: O2
+  subject: 列表列
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visible_fields
+    fields:
+    - 组织
+    - 处理员
+    - 操作
+wait: {}
+open_questions: []
+x_source_case: SR-001
+x_notes: ''

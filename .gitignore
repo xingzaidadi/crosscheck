@@ -6,7 +6,9 @@
 /profiles/
 /knowledge_base/
 /actions/
-/cases/
+/cases/*
+# 固化的回归用例是代码资产，随仓库提交；其余 cases/ 运行数据仍然忽略。
+!/cases/regression/
 /captures/
 /artifacts/
 /.auth/

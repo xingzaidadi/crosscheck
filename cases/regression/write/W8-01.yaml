@@ -1,0 +1,56 @@
+schema_version: 2
+case_id: W8-01
+title: PG01 新增风险管理员（手动组织+处理员）
+traceability:
+  requirements: [R-SR-W8-01]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理员配置新增
+preconditions: []
+action:
+  capability: ui.handler-config
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config
+- action: click
+  target: 新增
+- action: radio
+  target: 关联HR组织结构
+  value: 否
+- action: fill
+  target: 一级组织
+  value: 自动化测试部
+- action: fill
+  target: 二级组织
+  value: 财经数字化部
+- action: fill
+  target: 三级组织
+  value: 财务研发部
+- action: fill
+  target: 四级组织
+  value: 自动化测试组
+- action: search_select
+  target: 处理员
+  value: 刘四星
+- action: dialog_click
+  target: 确定
+- action: wait_for
+  target: 自动化测试部
+  timeout_ms: 10000
+oracles:
+- id: O1
+  subject: 新增后列表出现自动化测试部
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 自动化测试部
+    exact: false
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-01
+x_notes: 测试数据唯一标识「自动化测试部」，由 W8-02 清理。

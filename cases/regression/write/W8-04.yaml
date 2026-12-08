@@ -1,0 +1,42 @@
+schema_version: 2
+case_id: W8-04
+title: PG03 风险处理转移（选择转移人并确认）
+traceability:
+  requirements: [R-SR-W8-04]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理转移
+preconditions: []
+action:
+  capability: ui.risk-handling
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: row_click
+  target: 转移
+  row_text: 国家开发银行
+- action: search_select
+  target: 请输入员工姓名进行搜索
+  value: 刘四星
+- action: dialog_click
+  target: 确定
+- action: wait_for
+  target: 风险处理转移
+  state: hidden
+  timeout_ms: 15000
+oracles:
+- id: O1
+  subject: 转移完成后仍停留在风险评估列表
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: page_health
+    value: 风险处理
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-04
+x_notes: 转移对象为 国家开发银行 的风险事件，转移人选择 刘四星(liusixing)。

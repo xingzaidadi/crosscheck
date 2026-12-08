@@ -1,0 +1,40 @@
+schema_version: 2
+case_id: V2-SR-054
+title: 考核应用查询条件12项
+traceability:
+  requirements:
+  - R-SR-054
+  rules: []
+  risks: []
+intent:
+  under_test: 考核应用查询条件12项
+preconditions: []
+action:
+  capability: ui.application
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/assessment/application?categoryCodes=%255B%255D&pageNum=1&pageSize=10
+oracles:
+- id: O1
+  subject: 亮灯类型
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 亮灯类型
+    expected: true
+- id: O2
+  subject: 管控举措
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 管控举措
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: SR-054
+x_notes: ''

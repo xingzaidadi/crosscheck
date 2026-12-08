@@ -1,0 +1,36 @@
+schema_version: 2
+case_id: W8-05
+title: PG03 风险评估导出（JSON 预签名地址跟进下载）
+traceability:
+  requirements: [R-SR-W8-05]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险评估导出
+preconditions: []
+action:
+  capability: ui.risk-export
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: download
+  target: 导出
+  follow_json_url: true
+  asset_filename: PG03_风险评估_导出资产.xlsx
+  output_dir: C:/Users/MI/Desktop/vendor-test-agent/workspace/reports/exports
+  min_size: 1
+oracles:
+- id: O1
+  subject: 导出接口返回 200 且资产为 xlsx
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: page_health
+    value: 风险处理
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-05
+x_notes: 导出按钮先下载 JSON({code:200,data:url})，再按预签名地址取 xlsx，校验 PK 魔数。

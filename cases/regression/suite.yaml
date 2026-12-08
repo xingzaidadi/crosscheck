@@ -1,0 +1,23 @@
+schema_version: 1
+suite_id: regression
+title: 供应商风险模块回归集（12 条已实测通过用例）
+base_url: https://migou.test.mioffice.cn
+defaults:
+  role: default
+  risk_policy: authorized_write
+  write_scope: "测试环境 migou.test.mioffice.cn：仅创建/修改/删除自动化专用测试数据，运行后清理"
+groups:
+  read:
+    title: 只读回归（列表/查询条件渲染）
+    match:
+      - read/*.yaml
+    write: false
+    order: 10
+  write:
+    title: 写操作回归（新增/删除/提交/导出）
+    match:
+      - write/*.yaml
+    write: true
+    order: 20
+    # 写操作组按声明顺序串行执行，避免同一单据互相干扰。
+    serial: true

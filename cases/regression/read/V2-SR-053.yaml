@@ -1,0 +1,40 @@
+schema_version: 2
+case_id: V2-SR-053
+title: 风险评估查询条件12项
+traceability:
+  requirements:
+  - R-SR-053
+  rules: []
+  risks: []
+intent:
+  under_test: 风险评估查询条件12项
+preconditions: []
+action:
+  capability: ui.handling
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+oracles:
+- id: O1
+  subject: 处理状态
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 处理状态
+    expected: true
+- id: O2
+  subject: 复核状态
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: 复核状态
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: SR-053
+x_notes: ''

@@ -1,0 +1,59 @@
+schema_version: 2
+case_id: W8-03
+title: PG03 风险处理提交（风险状态+复核+处理说明）
+traceability:
+  requirements: [R-SR-W8-03]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理提交
+preconditions: []
+action:
+  capability: ui.risk-handling
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling/detail?id=180&mode=edit
+# 幂等前置：记录可能已被历史运行置为「风险关闭」，此时复核单选项被禁用。
+# 先切回「风险监控」解锁复核选项，再走正常关闭流转，保证每次运行状态路径一致。
+- action: radio
+  target: 风险状态
+  value: 风险监控
+- action: radio
+  target: 风险复核
+  value: 中风险
+- action: radio
+  target: 风险状态
+  value: 风险关闭
+- action: fill
+  target: 采购处理说明
+  value: 自动化测试处理说明-20261208-LSX
+- action: click
+  target: 确定
+# 提交后停留在详情页，基础信息区回显「处理状态=风险关闭」；用它做状态落地的等待锚点。
+- action: wait_for
+  target: 处理状态
+  timeout_ms: 15000
+oracles:
+- id: O1
+  subject: 提交后详情基础信息回显处理状态为风险关闭
+  operator: matches
+  expected: 处理状态[\s\S]{0,80}?风险关闭
+  proof: ui
+  exec:
+    kind: text_matches
+    value: 处理状态[\s\S]{0,80}?风险关闭
+- id: O2
+  subject: 提交后页面保留本次处理说明
+  operator: contains
+  expected: 自动化测试处理说明-20261208-LSX
+  proof: ui
+  exec:
+    kind: visibility
+    value: 自动化测试处理说明-20261208-LSX
+    exact: false
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-03
+x_notes: 测试记录 中铁建工集团有限公司（id=180，VC202612012354）；将风险状态置为风险关闭并写入处理说明。

@@ -1,0 +1,38 @@
+schema_version: 2
+case_id: W8-07
+title: PG02 删除法务接口人测试数据
+traceability:
+  requirements: [R-SR-W8-07]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险接口人配置删除
+preconditions: []
+action:
+  capability: ui.risk-contact
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config
+- action: row_click
+  target: 删除
+  row_text: liusixing
+- action: dialog_click
+  target: 删除
+- action: wait_for
+  target: 删除成功
+  timeout_ms: 10000
+oracles:
+- id: O1
+  subject: 删除后仍停留在接口人配置列表
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: page_health
+    value: 接口人配置
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-07
+x_notes: 仅删除 W8-06 创建的 liusixing 法务对接人记录。

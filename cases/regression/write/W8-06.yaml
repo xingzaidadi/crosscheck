@@ -1,0 +1,44 @@
+schema_version: 2
+case_id: W8-06
+title: PG02 新增法务接口人（账号搜索）
+traceability:
+  requirements: [R-SR-W8-06]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险接口人配置新增
+preconditions: []
+action:
+  capability: ui.risk-contact
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config
+- action: click
+  target: 新增
+- action: radio
+  target: 对接人类型
+  value: 法务对接人
+- action: search_select
+  target: 请选择接口人
+  value: 刘四星
+- action: dialog_click
+  target: 确定
+- action: wait_for
+  target: liusixing
+  timeout_ms: 10000
+oracles:
+- id: O1
+  subject: 新增后列表出现 liusixing 账号
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: visibility
+    value: liusixing
+    exact: false
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-06
+x_notes: 测试数据为 法务对接人/刘四星(liusixing)，由 W8-07 删除。

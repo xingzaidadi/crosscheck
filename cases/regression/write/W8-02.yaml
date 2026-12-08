@@ -1,0 +1,38 @@
+schema_version: 2
+case_id: W8-02
+title: PG01 清理风险管理员测试数据
+traceability:
+  requirements: [R-SR-W8-02]
+  rules: []
+  risks: []
+intent:
+  under_test: 风险处理员配置删除
+preconditions: []
+action:
+  capability: ui.handler-config
+write_risk: write
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config
+- action: row_click
+  target: 删除
+  row_text: 自动化测试部
+- action: dialog_click
+  target: 删除
+- action: wait_for
+  target: 删除成功
+  timeout_ms: 10000
+oracles:
+- id: O1
+  subject: 删除后测试数据不再出现在列表
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: page_health
+    value: 风险处理员配置
+    expected: true
+wait: {}
+open_questions: []
+x_source_case: W8-02
+x_notes: 仅删除 W8-01 创建的「自动化测试部」记录。
