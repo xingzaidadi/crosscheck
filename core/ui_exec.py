@@ -161,7 +161,85 @@ def resolve_click_label(label: Any, page_text: Any) -> str | None:
     return None
 
 
-def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
+# 空态占位行不是数据行,统计/匹配时排除;只认常见的几种文案,避免误伤真实数据。
+_EMPTY_ROW_TEXTS = {"暂无数据", "暂无内容", "无数据", "没有数据", "nodata",
+                    "nodataavailable", "empty"}
+
+
+def _table_elements(page):
+    """页面上全部标准 table(组件库最终都渲染成 table 或 div 网格,后者不在此列)。"""
+    tables = page.locator("table")
+    return [tables.nth(index) for index in range(tables.count())]
+
+
+def _table_data_rows(table) -> list[tuple[Any, str]]:
+    """返回 (行 locator, 归一文本) 列表;跳过表头行与空态占位行。"""
+    rows = table.locator("tbody tr")
+    if not rows.count():
+        rows = table.locator("tr")
+    out: list[tuple[Any, str]] = []
+    for index in range(rows.count()):
+        row = rows.nth(index)
+        try:
+            if row.locator("th").count() and not row.locator("td").count():
+                continue
+            text = _norm_text(row.inner_text(timeout=1500))
+        except Exception as exc:  # noqa: BLE001  单行读取失败不算数据行
+            observe_swallowed("ui_exec._table_data_rows", exc)
+            continue
+        if not text or text.lower() in _EMPTY_ROW_TEXTS:
+            continue
+        out.append((row, text))
+    return out
+
+
+def _table_headers(table) -> list[str]:
+    """表头文本(归一);优先 thead th,其次首行 th。"""
+    cells = table.locator("thead th")
+    if not cells.count():
+        cells = table.locator("tr").first.locator("th")
+    headers = []
+    for index in range(cells.count()):
+        try:
+            headers.append(_norm_text(cells.nth(index).inner_text(timeout=800)))
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_exec._table_headers", exc)
+            headers.append("")
+    return headers
+
+
+def _row_cells(row) -> list[str]:
+    cells = row.locator("td")
+    texts = []
+    for index in range(cells.count()):
+        try:
+            texts.append(_norm_text(cells.nth(index).inner_text(timeout=800)))
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_exec._row_cells", exc)
+            texts.append("")
+    return texts
+
+
+# 弱断言:能证明"页面上出现过某字样",但不足以证明业务结果正确。
+# 用于报告标注,不改变 gating(门禁仍由算子严格性决定)。
+_WEAK_KINDS = {"validation_message", "api_observed", "text_matches", "api_status"}
+
+
+def _oracle_strength(oracle: dict[str, Any]) -> str:
+    declared = str(oracle.get("strength") or "")
+    if declared in {"weak", "strict"}:
+        return declared
+    kind = str(oracle.get("kind") or "")
+    if kind in _WEAK_KINDS:
+        return "weak"
+    if kind == "visibility" and not oracle.get("exact", True):
+        # 包含匹配容易命中别处文本,只作为弱证据;严格门禁仍看算子。
+        return "weak"
+    return "strict"
+
+
+def _evaluate_oracle(page, oracle: dict[str, Any],
+                     artifacts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if oracle["kind"] == "page_health":
         body = page.locator("body")
         body_text = body.inner_text(timeout=3000) if body.count() else ""
@@ -339,6 +417,117 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         else:
             # 归一化只放宽空白/全半角(「I D」≈「ID」),等值语义保持不变。
             ok = _norm_text(actual) == _norm_text(expected)
+    elif oracle["kind"] == "field_readonly":
+        # 字段只读:先按 label 找 form-item 内的控件,再退最近的 label/td/div 祖先。
+        # 定位不到字段控件 → INCONCLUSIVE,不能因为全页没有可编辑控件就判只读。
+        label = str(oracle.get("value") or "")
+        expected = bool(oracle.get("expected", True))
+        control = None
+        label_locator = _label_locator(page, label)
+        if label_locator.count():
+            form_item = label_locator.locator(
+                "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), '-form-item ')"
+                " or contains(concat(' ', normalize-space(@class), ' '), ' form-item ')][1]")
+            candidates = []
+            if form_item.count():
+                candidates.append(form_item.first.locator(
+                    "input:not([type=hidden]), textarea, select").first)
+            scope = label_locator.locator(
+                "xpath=ancestor-or-self::*[self::label or self::td or self::th or self::div][1]")
+            if scope.count():
+                candidates.append(scope.locator(
+                    "input:not([type=hidden]), textarea, select").first)
+            for candidate in candidates:
+                if candidate.count():
+                    control = candidate
+                    break
+        if control is None:
+            actual = None
+            ok = None
+        else:
+            try:
+                disabled = control.is_disabled()
+            except Exception:  # noqa: BLE001  属性读取失败不影响其余信号
+                disabled = False
+            readonly = control.get_attribute("readonly") is not None
+            aria = str(control.get_attribute("aria-readonly") or "").lower() == "true"
+            actual = bool(readonly or disabled or aria)
+            ok = actual is expected
+    elif oracle["kind"] == "table_row":
+        # 表格行存在性/列值:多片段必须落在同一行;columns 先按表头定位列再精确比对。
+        row_text = _norm_text(oracle.get("row_text"))
+        all_of = [_norm_text(item) for item in oracle.get("all_of") or [] if _norm_text(item)]
+        columns = {_norm_text(name): _norm_text(value)
+                   for name, value in (oracle.get("columns") or {}).items()}
+        present = bool(oracle.get("present", True))
+        tables = _table_elements(page)
+        if not tables:
+            actual = None
+            ok = None
+        else:
+            found = False
+            matched_rows: list[str] = []
+            for table in tables:
+                headers = _table_headers(table)
+                for row, text in _table_data_rows(table):
+                    if row_text and row_text not in text:
+                        continue
+                    if any(fragment not in text for fragment in all_of):
+                        continue
+                    cells: list[str] | None = None
+                    row_ok = True
+                    for name, value in columns.items():
+                        if name not in headers:
+                            row_ok = False
+                            break
+                        if cells is None:
+                            cells = _row_cells(row)
+                        index = headers.index(name)
+                        if index >= len(cells) or cells[index] != value:
+                            row_ok = False
+                            break
+                    if row_ok:
+                        found = True
+                        matched_rows.append(text[:120])
+                        break
+                if found:
+                    break
+            actual = {"found": found, "matched_rows": matched_rows[:3],
+                      "row_text": row_text, "all_of": all_of, "columns": columns}
+            ok = found is present
+    elif oracle["kind"] == "table_row_count":
+        # 行数统计:空 row_text 统计全部数据行;无 table 页 → INCONCLUSIVE。
+        row_text = _norm_text(oracle.get("row_text"))
+        expected = int(oracle.get("expected") or 0)
+        operator = str(oracle.get("operator") or "equals")
+        tables = _table_elements(page)
+        if not tables:
+            actual = None
+            ok = None
+        else:
+            matched = 0
+            total = 0
+            for table in tables:
+                for _row, text in _table_data_rows(table):
+                    total += 1
+                    if not row_text or row_text in text:
+                        matched += 1
+            actual = {"matched": matched, "total": total, "row_text": row_text}
+            if operator in {"gte", ">="}:
+                ok = matched >= expected
+            elif operator in {"lte", "<="}:
+                ok = matched <= expected
+            else:
+                ok = matched == expected
+    elif oracle["kind"] == "xlsx_content":
+        # 下载产物内容断言:文件来自下载/资产通道或显式 file;缺证据 → INCONCLUSIVE。
+        from core import xlsx_content
+        outcome = xlsx_content.evaluate(oracle, artifacts)
+        actual = outcome["actual"]
+        ok = outcome["ok"]
+        if outcome.get("reason") and ok is not True:
+            actual = {"detail": actual, "reason": outcome["reason"]} if actual else \
+                {"reason": outcome["reason"]}
     elif oracle["kind"] == "formula_equals":
         from core.formula_oracle import (
             compare_numeric, evaluate_formula, formula_identifiers, numeric_value)
@@ -458,7 +647,8 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         visible = _visible_text_matches(page, oracle.get("value"), exact=False)
         actual = visible
         ok = None if visible is None else (visible is bool(oracle.get("expected", True)))
-    return {**oracle, "actual": actual, "passed": ok}
+    return {**oracle, "actual": actual, "passed": ok,
+            "strength": _oracle_strength(oracle)}
 
 
 def _table_row(page, index: int):

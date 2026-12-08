@@ -245,6 +245,25 @@ def parse_expect(line: str, ordinal: int) -> tuple[dict | None, dict | None]:
                      "expected": int(match.group("count"))},
         }, None
 
+    match = re.fullmatch(r"表格中\s*" + QUOTED.format(name="row") + r"\s*行(?P<neg>不)?存在", text)
+    if match:
+        present = not match.group("neg")
+        return {
+            "id": "", "subject": text, "operator": "equals", "expected": present,
+            "proof": "ui",
+            "exec": {"kind": "table_row", "row_text": match.group("row"),
+                     "present": present},
+        }, None
+
+    match = re.fullmatch(r"导出文件包含\s*" + QUOTED.format(name="value"), text)
+    if match:
+        return {
+            "id": "", "subject": text, "operator": "contains",
+            "expected": match.group("value"),
+            "proof": "ui",
+            "exec": {"kind": "xlsx_content", "contains": [match.group("value")]},
+        }, None
+
     match = re.fullmatch(r"状态为\s*" + QUOTED.format(name="value"), text)
     if match:
         return _visible_oracle(text, match.group("value")), None

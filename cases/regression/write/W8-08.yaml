@@ -30,6 +30,14 @@ oracles:
     value: 自动化测试部-P2
     exact: false
     expected: true
+- id: O2
+  subject: 列表表格中存在自动化测试部-P2 行
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: table_row
+    row_text: 自动化测试部-P2
 wait: {}
 open_questions: []
 x_source_case: W8-08

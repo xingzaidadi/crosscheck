@@ -361,7 +361,8 @@ class AgentRuntime:
                 result.page_maps.append(semantic_map(current_observation))
             except Exception as exc:
                 result.error = result.error or f"final observation failed: {exc}"
-            result.assertions = verify(page, plan.oracles, plan.source_instruction)
+            result.assertions = verify(page, plan.oracles, plan.source_instruction,
+                                       actions=result.actions)
             result.accessibility = accessibility_audit(page)
             result.quality = browser_quality(
                 page, console_errors=console_errors, page_errors=page_errors,

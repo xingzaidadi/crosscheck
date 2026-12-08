@@ -11,10 +11,11 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from core.ui_agent.capabilities import extract_scalar
 
@@ -64,6 +65,36 @@ def _deep_match(payload: Any, expected: Any) -> bool:
     if isinstance(payload, list):
         return any(_deep_match(value, expected) for value in payload)
     return _matches(payload, expected)
+
+
+def _subset_match(payload: Any, expected: Any) -> bool:
+    """递归子集匹配:dict 只要求列出的键存在且值匹配,list 逐项在载荷中找。"""
+    if isinstance(expected, dict):
+        if not isinstance(payload, dict):
+            return False
+        return all(key in payload and _subset_match(payload[key], value)
+                   for key, value in expected.items())
+    if isinstance(expected, list):
+        if not isinstance(payload, list):
+            return False
+        return all(any(_subset_match(item, candidate) for item in payload)
+                   for candidate in expected)
+    return _matches(payload, expected)
+
+
+def _request_bodies(events: list[dict]) -> list[tuple[dict, str]]:
+    """收集请求体文本;表单 URL 编码先解码,便于直接搜业务值。"""
+    out: list[tuple[dict, str]] = []
+    for event in events:
+        raw = event.get("request_body")
+        if isinstance(raw, (dict, list)):
+            raw = json.dumps(raw, ensure_ascii=False)
+        payload = event.get("request_body_json")
+        if payload is not None:
+            raw = f"{raw or ''} {json.dumps(payload, ensure_ascii=False)}"
+        if raw:
+            out.append((event, unquote(str(raw))))
+    return out
 
 
 def _bodies(events: list[dict]) -> list[tuple[dict, Any]]:
@@ -205,6 +236,54 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         if wrong:
             return {**row, "status": "FAILED", "message": f"request params mismatch: {wrong}"}
         return {**row, "status": "PASSED", "message": "request params matched"}
+
+    if kind == "api_request_field":
+        needle = shape.get("value") if shape.get("value") is not None else oracle.get("expected")
+        needle = str(needle or "").strip()
+        if not needle:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": "api_request_field missing expected value"}
+        if not events:
+            return {**row, "status": "INCONCLUSIVE", "message": "no XHR/fetch traffic captured"}
+        candidates = _filtered(events, method=method, path=path) if (method or path) else events
+        bodies = _request_bodies(candidates)
+        row["evidence"] = [_event_id(item[0]) for item in bodies]
+        if not bodies:
+            return {**row, "status": "INCONCLUSIVE",
+                    "message": "no request body captured for the scoped endpoints"}
+        hits = [event for event, body in bodies if needle in body]
+        if hits:
+            return {**row, "status": "PASSED",
+                    "message": f"request body contains expected value ({len(hits)} request(s))"}
+        row["actual"] = [body[:200] for _, body in bodies[:5]]
+        return {**row, "status": "FAILED", "message": "expected value not found in request body"}
+
+    if kind == "api_json":
+        expected_json = shape.get("json")
+        if expected_json is None:
+            expected_json = oracle.get("json") or oracle.get("expected")
+        if not isinstance(expected_json, dict) or not expected_json:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": "api_json missing expected JSON subset"}
+        if not events:
+            return {**row, "status": "INCONCLUSIVE", "message": "no XHR/fetch traffic captured"}
+        candidates = _filtered(events, method=method, path=path) if (method or path) else events
+        if not candidates:
+            row["actual"] = [item.get("url") for item in events[:20]]
+            return {**row, "status": "INCONCLUSIVE",
+                    "message": f"no {method or '*'} {path or '*'} response captured"}
+        bodies = _bodies(candidates)
+        if not bodies:
+            return {**row, "status": "INCONCLUSIVE",
+                    "message": "no JSON response body to inspect"}
+        matched = [(event, body) for event, body in bodies
+                   if _subset_match(body, expected_json)]
+        row["evidence"] = [_event_id(item[0]) for item in matched]
+        if matched:
+            return {**row, "status": "PASSED",
+                    "message": f"expected JSON subset observed ({len(matched)} response(s))"}
+        row["actual"] = [body for _, body in bodies[:3]]
+        return {**row, "status": "FAILED", "message": "expected JSON subset not found"}
 
     if kind == "api_absent":
         if not path and not method:

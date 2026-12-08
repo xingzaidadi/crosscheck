@@ -30,6 +30,15 @@ oracles:
     kind: page_health
     value: 风险处理
     expected: true
+- id: O2
+  subject: 导出资产可解析且为风险事件表
+  operator: equals
+  expected: true
+  proof: ui
+  exec:
+    kind: xlsx_content
+    sheet: 风险事件
+    min_total_rows: 1
 wait: {}
 open_questions: []
 x_source_case: W8-05

@@ -29,6 +29,25 @@ def _is_ui_oracle(item: dict) -> bool:
     return proof == "ui" and not kind.startswith(("api_", "db_"))
 
 
-def verify(page, oracles: list[dict], instruction: str) -> list[dict[str, Any]]:
+def _artifacts(actions: list[dict] | None) -> list[dict[str, Any]]:
+    """把动作记录里的下载产物整理成断言可用的资产清单(后者覆盖前者)。"""
+    out: list[dict[str, Any]] = []
+    for action in actions or []:
+        if not isinstance(action, dict):
+            continue
+        for key in ("asset_file", "file"):
+            path = action.get(key)
+            if path:
+                out.append({"path": str(path), "key": key,
+                            "action": str((action.get("action") or {}).get("action")
+                                          if isinstance(action.get("action"), dict)
+                                          else action.get("action") or "")})
+    return out
+
+
+def verify(page, oracles: list[dict], instruction: str,
+           actions: list[dict] | None = None) -> list[dict[str, Any]]:
     ui_oracles = [item for item in oracles if _is_ui_oracle(item)]
-    return [_evaluate_oracle(page, item) for item in enrich_oracles(ui_oracles, instruction)]
+    artifacts = _artifacts(actions)
+    return [_evaluate_oracle(page, item, artifacts=artifacts)
+            for item in enrich_oracles(ui_oracles, instruction)]
