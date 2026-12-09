@@ -757,8 +757,27 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             target.click(timeout=5000)
             return {"action": kind, "target": action, "ok": True, "error": ""}
         if kind == "select_first_row":
-            row = page.locator("table tbody tr").first
-            row.locator("input[type=checkbox], [role=checkbox]").first.click(timeout=3000)
+            # 组件库表格首行常是 aria-hidden 的 0 高占位行(虚拟滚动),直接取
+            # `table tbody tr` 会点到无复选框的占位行而超时。有可见弹框时在弹框内找,
+            # 并跳过不可见/无复选框的行,取第一条真正的数据行。
+            scope = page
+            dialog = page.locator("[role=dialog]").last
+            if dialog.count() and dialog.is_visible():
+                scope = dialog
+            rows = scope.locator("table tbody tr")
+            target_box = None
+            for index in range(min(rows.count(), 30)):
+                row = rows.nth(index)
+                if not row.is_visible():
+                    continue
+                box = row.locator("input[type=checkbox], [role=checkbox]").first
+                if box.count():
+                    target_box = box
+                    break
+            if target_box is None:
+                raise RuntimeError("表格中没有可勾选的数据行")
+            target_box.scroll_into_view_if_needed(timeout=3000)
+            target_box.click(timeout=3000)
             return {"action": kind, "target": action, "ok": True, "error": ""}
         if kind == "go_to_page":
             page_number = str(action.get("page") or 2)
