@@ -348,3 +348,26 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ── v2 复杂控件:cascader / check_cascader / grid_cell ────────────────
+def test_cascader_grid_step_mapping_and_validation():
+    steps = [
+        {"action": "cascader", "target": "类目", "path": ["一级", "二级"]},
+        {"action": "check_cascader", "target": "地区", "path": ["浙江", "杭州"]},
+        {"action": "grid_cell", "target": "单价", "value": "25", "row": 1},
+    ]
+    actions = steps_to_actions(steps)
+    assert actions == [
+        {"action": "cascader", "label": "类目", "path": ["一级", "二级"]},
+        {"action": "check_cascader", "label": "地区", "path": ["浙江", "杭州"]},
+        {"action": "grid_cell", "column": "单价", "value": "25", "row": 1},
+    ]
+    assert validate_v2(minimal_case(steps=steps)) == [], validate_v2(minimal_case(steps=steps))
+
+
+def test_v2_cascader_requires_path_and_grid_requires_value():
+    case = minimal_case(steps=[{"action": "cascader", "target": "类目"}])
+    assert any("requires non-empty path" in e for e in validate_v2(case)), validate_v2(case)
+    case = minimal_case(steps=[{"action": "grid_cell", "target": "单价"}])
+    assert any("step grid_cell requires value" in e for e in validate_v2(case)), validate_v2(case)

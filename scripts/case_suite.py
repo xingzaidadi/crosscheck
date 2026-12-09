@@ -577,6 +577,10 @@ def execute(args) -> dict:
         "fixtures": fixtures,
         "fixture_dir": str(fixture_dir),
     }
+    if settings["allow_write"] and settings["risk_policy"] != "authorized_write":
+        return {"status": "INVALID", "issues": [{
+            "field": "risk_policy",
+            "message": "--allow-write 需要 --risk-policy authorized_write，否则写操作仍会被拦截"}]}
     suite_meta = {
         "suite_id": str(manifest.get("suite_id") or ""),
         "title": str(manifest.get("title") or ""),

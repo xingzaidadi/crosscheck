@@ -26,6 +26,7 @@ from core.ui_agent.capabilities import (  # noqa: E402
 )
 from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
+from core.write_policy import validate_write_cli  # noqa: E402
 from scripts.ui_run import _profile_for_url  # noqa: E402
 
 
@@ -378,6 +379,9 @@ def main() -> int:
     parser.add_argument("--interactive-login", action="store_true", default=True,
                         help="遇到复杂登录时允许一次人工接管，完成后自动继续")
     args = parser.parse_args()
+    write_error = validate_write_cli(args.risk_policy, args.allow_write, args.write_scope)
+    if write_error:
+        parser.error(write_error)
     args.no_persist = not args.save_regression
     report = run(args)
     print(json.dumps(report, ensure_ascii=False, indent=2))

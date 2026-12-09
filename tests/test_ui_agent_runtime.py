@@ -223,3 +223,35 @@ def test_filter_input_followed_by_dialog_confirm_is_still_write():
         action, policy="read_only",
         following_actions=[{"action": "click", "text": "确定"}])
     assert not decision.allowed, decision
+
+
+# ── 写判定按动作/目标语义,不再扫整句 ──────────────────────────────
+def test_open_new_risk_page_click_is_read_only():
+    """「打开新建风险评估页面」是导航,不是写。"""
+    assert assess_action({"action": "click", "text": "打开新建风险评估页面"},
+                         policy="read_only").allowed
+
+
+def test_view_submission_history_is_read_only():
+    """「查看提交记录」里的"提交"是记录名,不是写动作。"""
+    decision = assess_action({"action": "click", "text": "查看提交记录"}, policy="read_only")
+    assert decision.allowed and decision.level == "read_only", decision
+
+
+def test_new_risk_button_is_still_gated_as_write():
+    decision = assess_action({"action": "click", "text": "新建风险评估"}, policy="read_only")
+    assert not decision.allowed and decision.level == "write", decision
+    allowed = assess_action({"action": "click", "text": "新建风险评估"},
+                            policy="authorized_write", allow_write=True, write_scope="测试环境")
+    assert allowed.allowed and allowed.level == "authorized_write"
+
+
+def test_view_and_submit_is_still_write():
+    decision = assess_action({"action": "click", "text": "查看并提交"}, policy="read_only")
+    assert not decision.allowed and decision.level == "write", decision
+
+
+def test_dialog_cancel_is_read_only_but_confirm_is_write():
+    assert assess_action({"action": "dialog_click", "name": "取消"}, policy="read_only").allowed
+    assert not assess_action({"action": "dialog_click", "name": "确定"},
+                             policy="read_only").allowed

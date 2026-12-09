@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from core.ui_test_intake import _normalize_quotes, build_ui_intent
+from core.ui_test_intake import _normalize_quotes, build_ui_intent, is_negative_input_line
 
 HTTP = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s，。；]+)", re.I)
 API_HINT = re.compile(
@@ -97,6 +97,15 @@ def _step_from_action(action: dict) -> dict | None:
         return {"action": "prepare_filter"}
     if kind == "frame_click":
         return {"action": "frame_click", "target": action.get("frame", "")}
+    if kind in {"cascader", "check_cascader"}:
+        return {"action": kind, "target": action.get("label", ""),
+                "path": [str(seg) for seg in action.get("path") or []]}
+    if kind == "grid_cell":
+        step = {"action": "grid_cell", "target": action.get("column", ""),
+                "value": action.get("value", "")}
+        if action.get("row"):
+            step["row"] = int(action["row"])
+        return step
     return None
 
 
@@ -274,7 +283,8 @@ def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
 
     filled = set(getattr(intent, "filled_inputs", []) or [])
     for line in _lines(steps_text):
-        if INPUT_HINT.search(line) and not HAS_VALUE.search(line) and line not in filled:
+        if (INPUT_HINT.search(line) and not HAS_VALUE.search(line)
+                and line not in filled and not is_negative_input_line(line)):
             issues.append(_issue("NEEDS_VALUE", "输入/选择没有给具体值", line))
         if len(COMPOUND.findall(line)) >= 1 and len(line) > 24:
             issues.append(_issue("COMPOUND_STEP", "一行里有多个动作，建议拆行", line))

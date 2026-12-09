@@ -14,6 +14,17 @@ READ_TRIGGER_TERMS = READ_INPUT_TERMS + ("重置", "清除", "reset", "clear")
 DESTRUCTIVE_TERMS = ("删除", "作废", "delete", "destroy", "drop")
 # 行内/弹框点击里明确只读的按钮：查看、履历等不当作写。
 READ_CLICK_NAMES = ("查看", "详情", "履历", "查询", "搜索")
+# 点击目标的语义前缀:读动作与页面导航不落业务数据,不按写拦截。
+# 「查看提交记录」里的"提交"只是记录名,不能因为整句含写词就判写。
+READ_TARGET_PREFIXES = ("查看", "详情", "履历", "查询", "搜索", "返回", "取消", "关闭")
+NAV_TARGET_PREFIXES = ("打开", "进入", "前往", "跳转")
+# 「新建/创建」按钮只打开表单,但属于写入口:自主模式仍按写拦截,需显式授权。
+CLICK_WRITE_TERMS = WRITE_TERMS + ("新建", "创建", "新增")
+# 页面级导航动作永远只读:加载页面本身不改数据。
+PAGE_ACTIONS = {"page", "go_to_page", "reload", "back", "switch_tabs", "wait_for",
+                "hover", "scroll", "observe", "wait_ms", "press", "prepare_filter",
+                "select_first_row", "open_first_record"}
+CLICK_ACTIONS = {"click", "row_click", "dialog_click"}
 # 会改字段值的输入类动作:除显式查询语义外一律按写处理。
 INPUT_ACTIONS = {"fill", "text", "select", "search_select", "number",
                  "textarea", "date", "cascader", "grid_cell"}
@@ -83,6 +94,21 @@ def _filter_input_flow(action: dict, following_actions: list[dict] | None) -> bo
     return False
 
 
+def _click_target_write(name: str) -> bool:
+    """点击目标是否写动作:先看读/导航前缀,再看写词。避免"查看提交记录"误判。"""
+    text = str(name or "").strip().lower()
+    if not text:
+        return False
+    # 「查看并提交」这类连写短语仍是写:读前缀后面直接接了写动作。
+    if any(conn in text for conn in ("并提交", "后提交", "再提交", "并保存", "后保存", "确认提交")):
+        return True
+    if text.startswith(tuple(prefix.lower() for prefix in READ_TARGET_PREFIXES)):
+        return False
+    if text.startswith(tuple(prefix.lower() for prefix in NAV_TARGET_PREFIXES)) or text.endswith("页面"):
+        return False
+    return any(term.lower() in text for term in CLICK_WRITE_TERMS)
+
+
 def assess_action(action: dict, *, policy: str, allow_write: bool = False,
                   write_scope: str = "",
                   following_actions: list[dict] | None = None) -> RiskDecision:
@@ -92,16 +118,19 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
     is_read_input = any(term in text for term in READ_INPUT_TERMS)
     filter_flow = _filter_input_flow(action, following_actions)
     click_name = str(action.get("name") or action.get("text") or "")
-    read_click = action_name in {"row_click", "dialog_click"} and any(
-        term in click_name for term in READ_CLICK_NAMES)
+    read_click = action_name in CLICK_ACTIONS and (not click_name or any(
+        term in click_name for term in READ_TARGET_PREFIXES))
     # 携带 HTTP 方法的动作(action=="api" 或直接给了 method):
     #   - 安全方法只读,放行;其余方法一律视为写。
     method_is_write = bool(method) and method not in SAFE_METHODS
     is_write = (action_name in {"save", "submit", "delete", "upload", "radio"}
                 or (action_name in INPUT_ACTIONS and not is_read_input and not filter_flow)
-                or (action_name in {"row_click", "dialog_click"} and not read_click)
-                or method_is_write
-                or (not filter_flow and any(term in text for term in WRITE_TERMS)))
+                # 弹框确认(确定/提交…)默认按写;点击按钮按目标语义判,不再扫整句
+                or (action_name == "dialog_click" and not read_click)
+                or (action_name == "click" and _click_target_write(click_name))
+                or (action_name == "row_click" and not read_click
+                    and not any(term in click_name for term in READ_TARGET_PREFIXES))
+                or method_is_write)
     destructive = (action_name == "delete"
                    or method_is_irreversible(method)
                    or any(term in text for term in DESTRUCTIVE_TERMS))

@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from core import ui_scope
+from core import ui_readback, ui_scope
 from core.observability import observe_swallowed
 from core.discovery.fields import DEFAULT_UI
 from core.ui_heal import resolve_input
@@ -327,6 +327,55 @@ def _click(page, step, ui) -> None:
     raise RuntimeError(f"点击失败(所有定位策略落空): {name!r} · {str(last)[:80]}")
 
 
+def _check_cascader(page, a, ui) -> str:
+    """级联复选(hi-v5 等):逐级展开,末级优先勾 li 内 checkbox;返回回读状态。
+
+    与 cascader(只点文本)不同,这里明确要把末级勾上,并回读 checked:
+    勾中 → verified;节点存在但未勾中 → 抛 AssertionError(判失败);
+    找不到可判定 checked 的载体 → unverifiable(诚实标记)。
+    """
+    label = str(a.get("label") or "")
+    path = [str(seg) for seg in (a.get("path") or [])]
+    if not path:
+        raise RuntimeError("check_cascader 缺少 path")
+    _item(page, label, ui).click(timeout=3000)
+    pause(page, WAIT.tick)
+    node = None
+    for depth, seg in enumerate(path):
+        scope = ui_scope.dropdown(page) or page
+        node = scope.locator('[class*="option"], li, [role=menuitem], [role=treeitem]') \
+            .filter(has_text=seg).first
+        if not node.count():
+            node = scope.get_by_text(seg, exact=True).first
+        if not node.count():
+            raise RuntimeError(f"级联『{label}』第 {depth + 1} 级找不到选项『{seg}』")
+        try:
+            node.scroll_into_view_if_needed(timeout=1000)
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_actions._check_cascader", exc)
+        if depth == len(path) - 1:
+            box = node.locator('input[type="checkbox"]')
+            if box.count():
+                box.first.check(timeout=3000)
+            else:
+                node.click(timeout=3000)
+        else:
+            node.click(timeout=3000)
+        pause(page, WAIT.micro)
+    # 回读末级节点勾选态(弹层此时可能尚未收起)
+    if node is None:
+        return "unverifiable"
+    box = node.locator('input[type="checkbox"]')
+    if box.count():
+        if not box.first.is_checked():
+            raise AssertionError(f"级联『{label}』末级『{path[-1]}』未勾选")
+        return "verified"
+    checked = node.locator('[aria-checked="true"], [class*="checked"]')
+    if checked.count():
+        return "verified"
+    return "unverifiable"
+
+
 def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None) -> list[dict]:
     """按 page_model 回放一串语义动作,返回每步 {action, target, ok, error}。失败不中断,留给自愈/记账。
     llm_resolver 可选:确定性定位失败时交 LLM 重解析(由 skill 的会话 LLM 注入),命中记 heal=llm。"""
@@ -349,6 +398,10 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 _dialog_click(page, a.get("name") or a.get("text") or "")
             elif act == "search_select":
                 _search_select(page, a, ui)
+            elif act == "check_cascader":
+                rb = _check_cascader(page, a, ui)
+                if rb == "unverifiable":
+                    row_extra = {"readback": "unverifiable"}
             elif act == "cascader":
                 _cascader(page, a["label"], a.get("path") or [], ui)
             elif act == "date":
@@ -426,6 +479,14 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
             if "row_extra" in locals():
                 row.update(row_extra)
                 del row_extra
+            # 输入类动作统一回读:控件最终值不一致 → 判失败,不能再「点了就绿」
+            if act in ui_readback.READBACK_ACTIONS:
+                status, got = ui_readback.readback(page, a, ui, llm_resolver)
+                row["readback"] = status
+                if status == ui_readback.MISMATCH:
+                    row["ok"] = False
+                    row["error"] = (f"readback mismatch: expected "
+                                    f"{ui_readback.describe(a)!r}, got {str(got)[:80]!r}")[:120]
             if strat and strat != "form-item":   # 走了备用策略 = 发生自愈,标出来供回写知识待审
                 row["heal"] = strat
             results.append(row)

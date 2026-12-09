@@ -232,3 +232,44 @@ def test_annotation_suffix_is_stripped_from_control_label():
     texts = [str(item["text"]) for item in intent.actions if item["action"] == "click"]
     assert "状态(多选)" not in texts
     assert "状态" in texts
+
+
+def test_open_new_risk_page_is_read_only():
+    """「打开新建风险评估页面」是导航语义,不能因为含"新建"判写。"""
+    intent = build_ui_intent(raw(steps_text="打开新建风险评估页面"), "https://test.example")
+    assert not intent.write_risk
+
+
+def test_view_submission_history_is_read_only():
+    intent = build_ui_intent(raw(steps_text="点击查看提交记录"), "https://test.example")
+    assert not intent.write_risk
+
+
+def test_real_write_verb_still_flagged():
+    intent = build_ui_intent(raw(steps_text="对单据执行审批"), "https://test.example")
+    assert intent.write_risk
+
+
+def test_view_then_submit_clause_stays_write():
+    intent = build_ui_intent(raw(steps_text="查看并提交"), "https://test.example")
+    assert intent.write_risk
+
+
+def test_field_before_select_value_compiles_to_select_not_click():
+    """「风险类型选择工商风险」→ select 风险类型=工商风险,且不重复生成点击。"""
+    intent = build_ui_intent(raw(steps_text="风险类型选择工商风险"), "https://test.example")
+    assert {"action": "select", "label": "风险类型", "value": "工商风险"} in intent.actions
+    assert {"action": "click", "text": "工商风险"} not in intent.actions
+
+
+def test_negated_fill_becomes_precondition_not_missing_input():
+    intent = build_ui_intent(raw(steps_text="不填写任何必填项，点击提交"), "https://test.example")
+    assert intent.missing_inputs == []
+    assert any("不填写" in line for line in intent.derived_preconditions)
+    assert {"action": "click", "text": "提交"} in intent.actions
+
+
+def test_leave_empty_becomes_precondition():
+    intent = build_ui_intent(raw(steps_text="备注留空，点击提交"), "https://test.example")
+    assert intent.missing_inputs == []
+    assert any("留空" in line for line in intent.derived_preconditions)

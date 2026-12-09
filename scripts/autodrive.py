@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 from core.autodrive import autodrive  # noqa: E402
 from core.autodrive_batch import autodrive_batch  # noqa: E402
 from core.agent_test_intake import AgentTestRequest, build_agent_plan  # noqa: E402
+from core.write_policy import validate_write_cli  # noqa: E402
 
 
 def _emit(payload: dict) -> None:
@@ -34,6 +35,10 @@ def main() -> int:
     parser.add_argument("--batch", help="批量模式：一个 JSON 文件，内容为 [{url,instruction,id?}, ...]")
     parser.add_argument("--role", default="default")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
+    parser.add_argument("--allow-write", action="store_true",
+                        help="放开写动作；需同时给 --risk-policy authorized_write 与 --write-scope")
+    parser.add_argument("--write-scope",
+                        help="写测试范围（环境/数据标记/允许动作/清理策略）")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", default=True,
                       help="只规划不跑浏览器（默认）")
@@ -44,6 +49,9 @@ def main() -> int:
     parser.add_argument("--session", default="",
                         help="真跑时注入 Playwright storage_state 登录态 JSON（只读验证用）")
     args = parser.parse_args()
+    write_error = validate_write_cli(args.risk_policy, args.allow_write, args.write_scope)
+    if write_error:
+        parser.error(write_error)
 
     # 批量模式：吃一个 JSON 清单，逐条 autodrive，输出聚合就绪度总表（离线、不跑浏览器）。
     if args.batch:
@@ -61,7 +69,9 @@ def main() -> int:
         parser.error("单条模式必须同时给 --url 与 --instruction（或改用 --batch）")
 
     request = AgentTestRequest(url=args.url, instruction=args.instruction,
-                               role=args.role, risk_policy=args.risk_policy)
+                               role=args.role, risk_policy=args.risk_policy,
+                               allow_write=args.allow_write,
+                               write_scope=args.write_scope or "")
     report = autodrive(request)
     payload = report.to_dict()
 
@@ -80,8 +90,9 @@ def main() -> int:
         storage_state = args.session or None
         from core.browser_session import SessionOptions, open_session
         with open_session(SessionOptions(headless=True, storage_state=storage_state)) as session:
-            result = AgentRuntime(policy=request.risk_policy, max_steps=args.max_steps).run(
-                session.page, plan, evidence_dir)
+            result = AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
+                                  write_scope=request.write_scope,
+                                  max_steps=args.max_steps).run(session.page, plan, evidence_dir)
         payload["execution"] = {"status": result.status, "error": result.error,
                                 "actions": len(result.actions),
                                 "planner_decisions": len(result.planner_decisions)}

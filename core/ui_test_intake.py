@@ -39,6 +39,28 @@ def _normalize_quotes(text: str) -> str:
 def _write_scan_text(text: str) -> str:
     """“编辑页/可编辑”是页面或状态名,不是写动作;先剔除再判写风险。"""
     return _EDIT_PAGE_PHRASES.sub(" ", str(text or ""))
+
+
+# 读/导航引导的分句:「打开新建风险评估页面」「查看提交记录」描述的是进入或浏览,
+# 其中的"新建/提交"是页面或记录名,不能按整句词表判成写动作。
+_READ_CLAUSE = re.compile(r"(?:查看|详情|查询|搜索|返回|打开|进入|前往|跳转)[^，。；\n]{0,40}")
+# 但分句里若还有「并/后/再/确认/点击/执行/进行/批量 + 写动词」,那是真正的写,保留。
+_WRITE_KEEP = re.compile(
+    r"(?:并|后|再|确认|点击|执行|进行|批量)\s*(?:"
+    + "|".join(map(re.escape, _WRITE_TERMS)) + r")")
+
+
+def _strip_read_clauses(text: str) -> str:
+    def _keep(match: re.Match) -> str:
+        clause = match.group(0)
+        return clause if _WRITE_KEEP.search(clause) else " "
+    return _READ_CLAUSE.sub(_keep, text)
+
+
+def _write_risk(text: str) -> bool:
+    """按「可执行的动作子句」判写风险,而不是扫整段原文。"""
+    scan = _strip_read_clauses(_write_scan_text(text))
+    return bool(WRITE_ACTION.search(scan))
 VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "恢复为", "回到", "处于", "激活",
                     "show", "visible", "display")
 ABSENCE_WORDS = ("不显示", "不可见", "不存在", "隐藏", "not visible", "hidden", "absent")
@@ -104,6 +126,7 @@ class UiIntent:
     unresolved_expectations: list[str] = field(default_factory=list)
     missing_inputs: list[str] = field(default_factory=list)
     filled_inputs: list[str] = field(default_factory=list)
+    derived_preconditions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -218,6 +241,23 @@ def _structured_actions(value: str) -> list[dict]:
     ):
         actions.append({"action": "select", "label": match.group(1).strip(),
                         "value": match.group(2).strip()})
+    # 「字段直接选择值」(无"为/成"):风险类型选择工商风险 → select 风险类型=工商风险。
+    # 过去只认「选择X为Y」,这种写法退化成点击选项文本,执行时点开即关。
+    for match in re.finditer(
+        r"([一-龥A-Za-z0-9_]{1,20})\s*(?:字段)?\s*(?:选择|选取)\s*"
+        r"[“‘\"《【]?([^”’\"》】\s，,。；;]{1,80}?)(?=[，,。；;\s]|后|并|再|然后|$)",
+        text,
+    ):
+        label, value = match.group(1).strip(), match.group(2).strip()
+        if not label or not value:
+            continue
+        if any(word in label for word in ("点击", "打开", "进入", "并", "后", "再", "然后")):
+            continue
+        if label.endswith(("页面", "页", "列表")):
+            continue
+        candidate = {"action": "select", "label": label, "value": value}
+        if candidate not in actions:
+            actions.append(candidate)
     for match in re.finditer(
         r"(?:日期|时间)字段?\s*[“‘\"《【]?([^”’\"》】：:，,\s]{1,40})[”’\"》】]?\s*(?:为|成|:|：)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,40})",
         text,
@@ -297,10 +337,27 @@ def _bind_test_data(intent: UiIntent, test_data: dict[str, str], steps_text: str
     intent.missing_inputs = [line for line in intent.missing_inputs if line in missing]
 
 
+NEGATED_INPUT = re.compile(
+    r"(?:不|无需|不要|未|勿)\s*(?:填写|填|输入|录入|选择|选取|选中|勾选)")
+EMPTY_INPUT = re.compile(r"留空|置空|清空|保持为空|不填(?:写)?")
+
+
+def is_negative_input_line(line: str) -> bool:
+    """「不填写/留空」是"前置留空"的构造,不是缺值:不能让上层判 NEEDS_INPUT。"""
+    text = str(line or "")
+    return bool(NEGATED_INPUT.search(text) or EMPTY_INPUT.search(text))
+
+
+def _negated_lines(text: str) -> list[str]:
+    return [line for line in _lines(text) if is_negative_input_line(line)]
+
+
 def _missing_inputs(text: str) -> list[str]:
     """挑出"要求输入/填写却未给值"的步骤行,交给上层判 NEEDS_INPUT。"""
     missing = []
     for line in _lines(text):
+        if is_negative_input_line(line):
+            continue        # 否定/留空是刻意构造的前置,不算缺输入
         if not INPUT_VERB.search(line):
             continue
         if BOUND_VALUE.search(line) or QUOTED_VALUE_AFTER_VERB.search(line):
@@ -350,13 +407,19 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         source_expected=expected,
         source_preconditions=str(raw_case.preconditions or ""),
         source_module=str(raw_case.module or ""),
-        write_risk=bool(WRITE_ACTION.search(_write_scan_text(steps))),
+        write_risk=_write_risk(steps),
         missing_inputs=_missing_inputs(steps),
+        derived_preconditions=_negated_lines(steps),
     )
     intent.actions.extend(_structured_actions(steps))
+    consumed_values = {str(item.get("value")) for item in intent.actions
+                       if item.get("action") in {"select", "text", "date", "radio", "search_select"}
+                       and item.get("value")}
     for label in _action_labels(steps):
         if label in {"搜索", "查询"} and re.search(r"搜索框|查询框|输入框", steps):
             continue
+        if label in consumed_values:
+            continue        # 已作为下拉/输入值消费,不再重复生成点击
         if any(token in label for token in ("与", "以及", "并且")):
             continue
         candidate = {"action": "click", "text": label}

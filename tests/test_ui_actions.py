@@ -35,7 +35,8 @@ HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
 <script>
   document.getElementById('fi-cat').onclick=function(){document.getElementById('catPanel').style.display='block';};
   document.querySelectorAll('#catPanel .opt').forEach(function(o){
-    o.onclick=function(){document.getElementById('catResult').innerText += o.innerText + ',';};});
+    o.onclick=function(){document.getElementById('catResult').innerText += o.innerText + ',';
+      document.querySelector('#fi-cat .trigger').innerText += o.innerText;};});
 </script></body></html>"""
 
 

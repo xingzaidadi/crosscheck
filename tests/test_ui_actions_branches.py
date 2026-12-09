@@ -90,7 +90,8 @@ def test_check_and_uncheck():
 def test_select_custom_dropdown_and_missing_label():
     html = ("<div class='form-item' id=fi onclick=\"document.getElementById('menu').style.display='block'\">"
             "<span class='label'>状态</span><span id=trigger>请选择</span></div>"
-            "<div id=menu style='display:none'><div onclick=\"document.getElementById('picked').innerText='通过'\">通过</div></div>"
+            "<div id=menu style='display:none'><div onclick=\"document.getElementById('picked').innerText='通过';"
+            "document.getElementById('trigger').innerText='通过'\">通过</div></div>"
             "<div id=picked></div>")
     with _page(html) as page:
         ok = replay(page, [{"action": "select", "label": "状态", "value": "通过"}])[0]

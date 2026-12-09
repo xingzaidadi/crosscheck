@@ -64,3 +64,20 @@ def test_provider_object_with_plan_method_is_supported():
     ], "fields": []})
     assert decision.kind == "explore"
     assert decision.action["text"] == "订单中心"
+
+
+# ── planner 白名单:复杂控件可提议,upload/download 仍不开放 ─────────
+def test_planner_can_propose_cascader_and_grid_cell():
+    from core.ui_agent.provider import normalize_proposal
+    assert normalize_proposal({"action": {"action": "cascader", "label": "类目",
+                                          "path": ["一级", "二级"]}})
+    grid = normalize_proposal({"action": {"action": "grid_cell", "column": "单价",
+                                          "value": "25", "row": 1}})
+    assert grid["action"] == {"action": "grid_cell", "column": "单价", "value": "25", "row": 1}
+
+
+def test_planner_whitelist_still_excludes_upload_and_download():
+    from core.ui_agent.provider import SAFE_PROVIDER_ACTIONS
+    assert {"cascader", "grid_cell"} <= SAFE_PROVIDER_ACTIONS
+    assert "upload" not in SAFE_PROVIDER_ACTIONS
+    assert "download" not in SAFE_PROVIDER_ACTIONS

@@ -48,6 +48,24 @@ def parse_write_scope(value: str | dict[str, Any] | None) -> WritePolicy | None:
                        actor=str(data.get("actor") or "").strip())
 
 
+def validate_write_cli(risk_policy: str, allow_write: bool,
+                       write_scope: str | dict[str, Any] | None) -> str:
+    """CLI 口径纠错:单给 --allow-write 不生效时,明确告诉用户还缺什么。
+
+    返回空串表示配置自洽;否则返回一条可直接展示的中文报错(调用方用 parser.error 退出 2)。
+    """
+    if not allow_write:
+        return ""
+    if str(risk_policy or "") != "authorized_write":
+        return ("--allow-write 无效:必须同时指定 --risk-policy authorized_write"
+                f"(当前为 {risk_policy or 'read_only'}),否则写操作仍会被拦截")
+    scope = write_scope if isinstance(write_scope, (str, dict)) else ""
+    if not str(scope or "").strip():
+        return ("--allow-write 需要同时提供 --write-scope(环境/数据标记/允许动作/清理策略),"
+                "否则写操作仍会被拦截")
+    return ""
+
+
 def validate_write_policy(value: str | dict[str, Any] | None) -> list[dict[str, str]]:
     policy = parse_write_scope(value)
     if policy is None:

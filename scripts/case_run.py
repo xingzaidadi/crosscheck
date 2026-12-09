@@ -39,6 +39,7 @@ from core.data_fixtures import (  # noqa: E402
     materialize_case,
 )
 from core.manual_confirmations import load_confirmations  # noqa: E402
+from core.write_policy import validate_write_cli  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 from scripts.case_phases import (  # noqa: E402
     case_page,
@@ -322,6 +323,9 @@ def main() -> int:
     parser.add_argument("--confirmations",
                         help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
     args = parser.parse_args()
+    write_error = validate_write_cli(args.risk_policy, args.allow_write, args.write_scope)
+    if write_error:
+        parser.error(write_error)
     result = execute(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] in {"PASSED", "PLANNED", "COMPLETED"} else 1

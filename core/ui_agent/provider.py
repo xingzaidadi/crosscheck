@@ -7,11 +7,15 @@ from core.registry import get
 SAFE_PROVIDER_ACTIONS = {
     "click", "text", "number", "textarea", "select", "search_select", "date",
     "press", "hover", "open_first_record", "go_to_page", "observe",
+    # 复杂控件可由 planner 提议;upload/download 仍只走确定性用例,不开放给自主规划。
+    "cascader", "grid_cell",
 }
 
 SAFE_ACTION_FIELDS = {
     "action", "text", "label", "value", "purpose", "page", "key", "target",
     "confidence", "reason", "exploration",
+    # cascader 的路径与 grid_cell 的列/行需要随动作透传到执行层。
+    "path", "column", "row",
 }
 
 
