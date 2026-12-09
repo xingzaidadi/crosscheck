@@ -249,6 +249,9 @@ def _structured_actions(value: str) -> list[dict]:
         text,
     ):
         label, value = match.group(1).strip(), match.group(2).strip()
+        # 「在状态字段选择通过」:去掉介词前缀与尾随"字段",还原成可定位的字段名
+        label = re.sub(r"^(?:在|把|将|对|给|向|从)", "", label)
+        label = re.sub(r"字段$", "", label).strip()
         if not label or not value:
             continue
         if any(word in label for word in ("点击", "打开", "进入", "并", "后", "再", "然后")):

@@ -262,6 +262,15 @@ def test_field_before_select_value_compiles_to_select_not_click():
     assert {"action": "click", "text": "工商风险"} not in intent.actions
 
 
+def test_select_label_strips_preposition_and_field_suffix():
+    """「在状态字段选择通过」→ select label 应清洗成「状态」,可直接定位表单。"""
+    intent = build_ui_intent(
+        raw(steps_text="在状态字段选择通过，点击查询"), "https://test.example")
+    assert {"action": "select", "label": "状态", "value": "通过"} in intent.actions
+    assert all(item["label"] != "在状态字段" for item in intent.actions
+               if item["action"] == "select")
+
+
 def test_negated_fill_becomes_precondition_not_missing_input():
     intent = build_ui_intent(raw(steps_text="不填写任何必填项，点击提交"), "https://test.example")
     assert intent.missing_inputs == []
