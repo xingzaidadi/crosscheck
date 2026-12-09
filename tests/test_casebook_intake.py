@@ -178,3 +178,43 @@ def test_intake_accepts_chinese_keys_and_whitespace_differences(tmp_path):
     intake.write_text(json.dumps({"pages": [], "datas": [], "points": points}), encoding="utf-8")
     res = build_casebook_from_intake(doc, intake, tmp_path / "cb.xlsx")
     assert res.summary["points"] == 1
+
+
+# ── .docx 直接接入(真实 PRD 常见格式)─────────────────────────────────
+def _write_docx(tmp_path, paragraphs):
+    import zipfile
+    body = "".join(
+        '<w:p><w:r><w:t xml:space="preserve">' + text + "</w:t></w:r></w:p>"
+        for text in paragraphs)
+    xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+           'wordprocessingml/2006/main"><w:body>' + body + "</w:body></w:document>")
+    p = tmp_path / "prd.docx"
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("word/document.xml", xml)
+    return p
+
+
+def test_build_casebook_from_docx(tmp_path):
+    """PRD 原文是 .docx 时应直接入库,不要求先人工转 md。"""
+    doc = _write_docx(tmp_path, [line for line in DOC.splitlines() if line.strip()])
+    intake = tmp_path / "intake.json"
+    intake.write_text(json.dumps(_payload(), ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "casebook.xlsx"
+
+    res = build_casebook_from_intake(doc, intake, out)
+
+    assert out.exists()
+    assert res.summary["points"] == 3
+    assert load_casebook(str(out)).datas["D01"]["数据状态"] == "缺"
+
+
+def test_docx_without_document_xml_is_rejected(tmp_path):
+    import zipfile
+    bad = tmp_path / "bad.docx"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("word/other.xml", "<x/>")
+    intake = tmp_path / "intake.json"
+    intake.write_text(json.dumps(_payload(), ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(IntakeError):
+        build_casebook_from_intake(bad, intake, tmp_path / "casebook.xlsx")

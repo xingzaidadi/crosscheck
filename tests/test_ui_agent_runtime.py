@@ -156,3 +156,70 @@ def test_blocked_runtime_still_captures_final_quality_evidence(tmp_path):
     assert result.accessibility
     assert result.quality
     assert (tmp_path / "evidence" / "after.png").is_file()
+
+
+# ── 筛选输入 lookahead:输入后紧跟查询/重置 = 只读交互 ─────────────────
+def test_filter_input_followed_by_query_is_read_only():
+    action = {"action": "text", "label": "成本测算编号", "value": "CREQ2026120800010"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "查询"}])
+    assert decision.allowed and decision.level == "read_only", decision
+
+
+def test_filter_input_followed_by_reset_is_read_only():
+    action = {"action": "fill", "label": "采购品类", "value": "IT服务"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "重置"}])
+    assert decision.allowed, decision
+
+
+def test_consecutive_filter_inputs_then_query_is_read_only():
+    action = {"action": "text", "label": "名称", "value": "x"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "select", "label": "状态", "value": "草稿"},
+                           {"action": "click", "text": "搜索"}])
+    assert decision.allowed, decision
+
+
+def test_filter_input_then_submit_is_still_write():
+    action = {"action": "fill", "label": "名称", "value": "x"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "保存"}])
+    assert not decision.allowed and decision.level == "write", decision
+
+
+def test_filter_input_without_following_action_is_still_write():
+    action = {"action": "fill", "label": "名称", "value": "x"}
+    decision = assess_action(action, policy="read_only")
+    assert not decision.allowed, decision
+
+
+def test_filter_input_before_query_then_save_still_allows_input_only():
+    """输入→查询→保存:输入本身是筛选;保存动作会在自己的 gate 上被拦。"""
+    action = {"action": "fill", "label": "名称", "value": "x"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "查询"},
+                           {"action": "click", "text": "保存"}])
+    assert decision.allowed, decision
+
+
+def test_submitter_named_filter_input_is_read_only():
+    """标签含「提交人」不应被 WRITE_TERMS 误判为写;后面是查询即只读。"""
+    action = {"action": "text", "label": "提交人", "value": "张三"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "查询"}])
+    assert decision.allowed and decision.level == "read_only", decision
+
+
+def test_filter_input_followed_by_dialog_confirm_is_still_write():
+    action = {"action": "text", "label": "成本测算编号", "value": "CREQ1"}
+    decision = assess_action(
+        action, policy="read_only",
+        following_actions=[{"action": "click", "text": "确定"}])
+    assert not decision.allowed, decision

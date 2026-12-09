@@ -404,11 +404,30 @@ def _evaluate_oracle(page, oracle: dict[str, Any],
                 if text:
                     actual = text
                     located = True
-        if not located:
-            sibling = label_locator.locator("xpath=following::*[1]")
-            if label_locator.count() and sibling.count():
-                actual = sibling.inner_text().strip()
-                located = True
+        if not located and label_locator.count():
+            # 兜底只允许「同一视觉容器内的相邻值」,且必须是表头以外的元素:
+            # following::*[1] 会把列表表头「成本测算编号」绑到相邻表头「状态」,
+            # 值单元格会跨行绑到下一行首格,都是假取值。定位不到 → INCONCLUSIVE。
+            placement = {}
+            try:
+                placement = label_locator.evaluate(
+                    "el => ({header: !!el.closest('th, thead'),"
+                    " cell: !!el.closest('td')})") or {}
+            except Exception:  # noqa: BLE001  轻量 fake/脱离文档的节点:走保守兜底
+                placement = {}
+            sibling = None
+            if placement.get("header"):
+                sibling = None  # 表头只是列名,不是字段,不参与取值
+            elif placement.get("cell"):
+                sibling = label_locator.locator(
+                    "xpath=ancestor-or-self::td[1]/following-sibling::td[1]")
+            elif placement:
+                sibling = label_locator.locator("xpath=following-sibling::*[1]")
+            if sibling is not None and sibling.count():
+                text = sibling.inner_text().strip()
+                if text:
+                    actual = text
+                    located = True
         # 铁律『不假通过』:定位不到目标字段控件 → INCONCLUSIVE(ok=None),绝不让
         # "取不到值(actual='')恰好等于期望空值(expected='')"冒充 PASS。只有真正定位到
         # 字段时,空值期望才算被客观验证为空。

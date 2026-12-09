@@ -233,3 +233,67 @@ def test_deterministic_rows(tmp_path):
 def test_missing_requirements_raises(tmp_path):
     with pytest.raises(GenerateError):
         gen(tmp_path, [])
+
+
+# ------------------------------------------------- PRD 接入：页面/数据不再被启发式覆盖
+
+def prd_req(case_id="DM-001", text="审批中的成本测算单可查看", page="PG02?id=471", **kw):
+    item = {
+        "req_id": "R-DM-001", "text": text, "type": "流程", "priority": "P1",
+        "source": "PRD · 需求管理", "excerpt": "审批中的成本测算单",
+        "conflict": "无", "defer": "", "case_id": case_id,
+        "module": "", "tag": "", "source_steps": "", "source_preconditions": "",
+        "page": page,
+    }
+    item.update(kw)
+    return item
+
+
+def test_explicit_page_on_requirement_wins_over_tag_heuristics(tmp_path):
+    # tag=列表页 时旧逻辑固定推断到 PG01?tab=waiting；需求点显式带 page 必须优先
+    res = gen(tmp_path, [prd_req(case_id="DM-010", tag="列表页")],
+              draft={"DM-010": {"steps": ["打开「PG02?id=471」"],
+                                "expects": ["显示「名称」"]}})
+    row = rows_of(res.workbook_path)[0]
+    assert row["页面编号"] == "PG02?id=471"
+    assert row["步骤"].startswith("1. 打开「PG02?id=471」")
+
+
+def test_draft_page_still_beats_requirement_page(tmp_path):
+    res = gen(tmp_path, [prd_req(case_id="DM-011")],
+              draft={"DM-011": {"page": "PG01?tab=manual",
+                                "steps": ["打开「PG01?tab=manual」"],
+                                "expects": ["显示「名称」"]}})
+    assert rows_of(res.workbook_path)[0]["页面编号"] == "PG01?tab=manual"
+
+
+def test_phantom_heuristic_data_is_dropped_and_recorded(tmp_path):
+    # 文本含「审批中」会被启发式推断出 D16，但数据表没有 D16：
+    # 必须剔除该编号而不是生成必然报「数据不存在」的用例，同时留待确认。
+    res = gen(tmp_path, [prd_req(case_id="DM-012")],
+              draft={"DM-012": {"steps": ["打开「PG02?id=471」"],
+                                "expects": ["显示「名称」"]}})
+    row = rows_of(res.workbook_path)[0]
+    assert "D16" not in (row["前置数据"] or "")
+    assert row["前置数据"] == "无"
+    assert row["状态"] == "可执行"
+    assert any("D16" in q for q in res.open_questions)
+    assert not any(i["code"] == "D01" for i in res.summary["issues"])
+
+
+def test_known_heuristic_data_is_kept(tmp_path):
+    # 数据表里真实存在的 D02 不应被过滤（回归保护）
+    res = gen(tmp_path, [prd_req(case_id="DM-013", text="需求触发单展示",
+                                 excerpt="需求触发单")],
+              draft={"DM-013": {"steps": ["打开「PG02?id=471」"],
+                                "expects": ["显示「名称」"]}})
+    assert rows_of(res.workbook_path)[0]["前置数据"] == "D02"
+
+
+def test_draft_expect_alias_is_accepted(tmp_path):
+    # 兼容 casegen 输出契约的 expect / expected 键名
+    for alias in ("expect", "expected"):
+        res = gen(tmp_path, [req()],
+                  draft={"TC18": {"steps": ["打开「PG02?id=471」", "点击「提交」"],
+                                  alias: ["提示「请输入名称」"]}})
+        assert rows_of(res.workbook_path)[0]["预期"] == "1. 提示「请输入名称」"

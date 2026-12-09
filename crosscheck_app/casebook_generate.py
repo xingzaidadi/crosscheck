@@ -412,17 +412,34 @@ def _translate_expects(req: Dict[str, Any], page: str, layer: str, cb) -> List[s
     return out
 
 
-def _plan_row(req: Dict[str, Any], cb, override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _plan_row(req: Dict[str, Any], cb, override: Optional[Dict[str, Any]] = None,
+              open_q: Optional[List[str]] = None) -> Dict[str, Any]:
     ov = dict(override or {})
     layer = _s(ov.get("layer")) or _layer(req)
-    page = _s(ov.get("page")) or _page(req)
+    # 显式页面优先:抽取出来的需求点带 page(页面表编号)时,不能被 TCxx 硬编码/标签
+    # 推断覆盖,否则 PRD 输入会被塞进与需求无关的页面。
+    page = _s(ov.get("page")) or _s(req.get("page")) or _page(req)
     data = _s(ov.get("data")) or _data(req)
+    if not _s(ov.get("data")) and data not in {"", "无"}:
+        # 启发式推断出的数据编号必须真实存在于数据表,否则会制造「数据不存在」的
+        # 硬错误(PRD 接入时按关键词猜出 D16/D02 即属此类)。剔除并记录待确认。
+        known = [d for d in re.split(r"[、,，\s]+", data) if d]
+        missing = [d for d in known if d not in cb.datas]
+        if missing:
+            data = "、".join(d for d in known if d in cb.datas) or "无"
+            if open_q is not None:
+                open_q.append(
+                    f"{_s(req.get('case_id'))} 依据关键词推断的前置数据 {'、'.join(missing)} "
+                    "不在数据表中,已忽略;如用例确需该数据状态,请补充数据后重生成")
     write = _s(ov.get("write")) or _write_level(req)
     recovery = _s(ov.get("recovery"))
     if not recovery:
         recovery = _recovery(write, data, req, cb)
     steps = ov.get("steps")
     expects = ov.get("expects")
+    if expects is None:
+        # 兼容用例生成器输出契约里的 expect/expected 写法,避免草稿按键名不符被静默丢弃
+        expects = ov.get("expect", ov.get("expected"))
     if steps is None:
         steps = _translate_steps(req, page, layer)
     elif isinstance(steps, str):
@@ -454,11 +471,12 @@ def _plan_row(req: Dict[str, Any], cb, override: Optional[Dict[str, Any]] = None
     return row
 
 
-def _plan(req: Dict[str, Any], cb, draft: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _plan(req: Dict[str, Any], cb, draft: Dict[str, Any],
+          open_q: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     cid = _s(req.get("case_id"))
     override = draft.get(cid)
     if override is None:
-        return [_plan_row(req, cb)]
+        return [_plan_row(req, cb, open_q=open_q)]
     if isinstance(override, list):
         out = []
         for i, item in enumerate(override):
@@ -466,9 +484,9 @@ def _plan(req: Dict[str, Any], cb, draft: Dict[str, Any]) -> List[Dict[str, Any]
             if not item.get("case_id"):
                 letters = "ABCDEFGH"
                 item["case_id"] = f"{cid}{letters[i] if i < len(letters) else i}"
-            out.append(_plan_row(req, cb, item))
+            out.append(_plan_row(req, cb, item, open_q))
         return out
-    return [_plan_row(req, cb, dict(override))]
+    return [_plan_row(req, cb, dict(override), open_q)]
 
 
 # ---------------------------------------------------------------- 写回工作簿 / 检查
@@ -589,12 +607,12 @@ def generate_casebook(casebook: Union[str, Path], requirements: Any,
 
     cb = load_casebook(out_path)
     draft = options.draft or {}
+    open_q: List[str] = []
     rows: List[Dict[str, Any]] = []
     for req in reqs:
-        rows.extend(_plan(req, cb, draft))
+        rows.extend(_plan(req, cb, draft, open_q))
     _write_use_sheet(out_path, rows)
 
-    open_q: List[str] = []
     rounds: List[Dict[str, Any]] = []
     cb, report = _check(out_path, page_model)
     rounds.append({

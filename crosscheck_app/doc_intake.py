@@ -78,13 +78,47 @@ def _flat(text: str) -> str:
     return re.sub(r"\s+", "", ZERO_WIDTH.sub("", text or ""))
 
 
+def _docx_text(p: Path) -> str:
+    """从 .docx 抽正文:读 word/document.xml,按段落拼 w:t(含表格内段落)。
+
+    只依赖标准库,不引入 python-docx;找不到主文档或文件损坏时抛 IntakeError。
+    """
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(p) as zf:
+            xml_bytes = zf.read("word/document.xml")
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise IntakeError(f"无法解析 Word 文档（{p.name}）：{exc}") from exc
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise IntakeError(f"Word 文档 XML 解析失败（{p.name}）：{exc}") from exc
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    lines: List[str] = []
+    for para in root.iter(f"{ns}p"):
+        parts: List[str] = []
+        for node in para.iter():
+            if node.tag == f"{ns}t" and node.text:
+                parts.append(node.text)
+            elif node.tag == f"{ns}tab":
+                parts.append("\t")
+            elif node.tag in {f"{ns}br", f"{ns}cr"}:
+                parts.append("\n")
+        lines.append("".join(parts))
+    return "\n".join(lines)
+
+
 def _load_document(path: Union[str, Path]) -> str:
     p = Path(path)
     if not p.exists():
         raise IntakeError(f"文档不存在：{path}")
     if p.suffix.lower() in {".md", ".txt"}:
         return p.read_text(encoding="utf-8")
-    raise IntakeError(f"暂不支持的文档格式：{p.suffix}（先转为 md/txt）")
+    if p.suffix.lower() == ".docx":
+        return _docx_text(p)
+    raise IntakeError(f"暂不支持的文档格式：{p.suffix}（支持 md/txt/docx）")
 
 
 def _load_json(path: Union[str, Path]) -> Dict[str, Any]:

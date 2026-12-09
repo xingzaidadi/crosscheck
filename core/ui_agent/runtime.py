@@ -270,8 +270,18 @@ class AgentRuntime:
                 nav_before = _page_signature(page) if nav_intent else None
                 nav_target = _navigation_target_text(decision) if nav_intent else ""
                 nav_key = _navigation_key(decision) if nav_intent else ""
+                # 筛选输入 lookahead:把「填条件 → 点查询/重置」整体识别为只读,
+                # 避免查询用例被迫开 --allow-write。只传当前动作之后未消费的动作。
+                pending = list(planner.state.pending_actions)
+                if pending and pending[0] == action:
+                    following_actions = pending[1:]
+                elif action in pending:
+                    following_actions = pending[pending.index(action) + 1:]
+                else:
+                    following_actions = pending
                 decision = assess_action(action, policy=self.policy, allow_write=self.allow_write,
-                                         write_scope=self.write_scope)
+                                         write_scope=self.write_scope,
+                                         following_actions=following_actions)
                 row = {"step": index, "action": action, "plan_kind": result.planner_decisions[-1]["kind"],
                        "risk": asdict(decision), "ok": False}
                 if not decision.allowed:

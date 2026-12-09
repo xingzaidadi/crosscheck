@@ -3,7 +3,7 @@
 
 - 只读：不点保存/提交/锁定/删除，只打开筛选抽屉和「新建」选择弹框，随后 ESC/取消关闭；
 - 输入：casebook.xlsx（页面表里的页面编号与 URL）；
-- 输出：page_model.json + 采集后的 casebook 副本（页面表列名/按钮/输入框/弹框/提示文案/采集时间）；
+- 输出：page_model.json（含每页 XHR/fetch 接口清单、同源链接候选）+ 采集后的 casebook 副本；
 - 安全：base URL 必须是 *.test.mioffice.cn，否则拒绝运行。
 """
 from __future__ import annotations
@@ -162,6 +162,78 @@ JS_HSCROLL = r"""
 """
 
 
+JS_LINKS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  document.querySelectorAll('a[href]').forEach(a => {
+    let u;
+    try { u = new URL(a.href, location.href); } catch (e) { return; }
+    if (u.origin !== location.origin) return;
+    if (!u.pathname || u.pathname === location.pathname) return;
+    const href = u.pathname + u.search;
+    if (seen.has(href)) return;
+    seen.add(href);
+    const text = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    out.push({href, text});
+  });
+  return out.slice(0, 60);
+}
+"""
+
+
+def _extract_menu_routes(text: str):
+    """从登录后的菜单接口响应里抽 {href, text}:这是 SPA 的真实页面地图。
+
+    门户的 /foundation/api/auth/menu 返回整棵菜单树,节点带 menuRoute/menuTitle。
+    只认以 / 开头的 menuRoute,递归收集并去重;解析失败返回空列表。
+    """
+    try:
+        payload = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return []
+    routes, seen = [], set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            route = node.get("menuRoute")
+            if isinstance(route, str) and route.startswith("/") and route not in seen:
+                seen.add(route)
+                routes.append({
+                    "href": route,
+                    "text": str(node.get("menuTitle") or node.get("resourceName") or "").strip(),
+                })
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(payload)
+    return routes
+
+
+def _same_origin(url: str, base: str) -> bool:
+    try:
+        a, b = urlparse(url), urlparse(base)
+    except ValueError:
+        return False
+    return bool(a.hostname) and a.hostname == b.hostname
+
+
+def _dedupe_apis(items):
+    """按 (method, path, status) 去重接口清单,查询串只留首个样本。"""
+    seen = {}
+    for item in items or []:
+        method = str(item.get("method") or "").upper()
+        path = str(item.get("path") or "")
+        status = item.get("status")
+        key = (method, path, status)
+        if key and key not in seen:
+            seen[key] = {**item, "method": method, "path": path}
+    return sorted(seen.values(), key=lambda x: (x.get("path") or "", x.get("method") or ""))
+
+
 def _merge_indexed_headers(parts):
     """按列序号合并多次横向滚动看到的表头,固定列重复出现只保留一份。"""
     merged = {}
@@ -227,8 +299,38 @@ def crawl(urls, auth, base, headed=False):
         ctx = browser.new_context(storage_state=auth, viewport={"width": 1700, "height": 1000})
         page = ctx.new_page()
         page.set_default_timeout(12000)
+        api_log: list[dict] = []
+        menu_routes: list[dict] = []
+
+        def on_response(response):
+            # 只收同源 XHR/fetch:页面加载即产生的列表/字典接口,是接口清单的种子。
+            try:
+                request = response.request
+                if request.resource_type not in ("xhr", "fetch"):
+                    return
+                if not _same_origin(response.url, base):
+                    return
+                api_log.append({
+                    "method": request.method,
+                    "url": response.url,
+                    "path": urlparse(response.url).path,
+                    "status": response.status,
+                    "resource_type": request.resource_type,
+                })
+                # 菜单接口响应=SPA 页面地图;只解析一次,后面再见到直接跳过。
+                if (urlparse(response.url).path.endswith("/api/auth/menu")
+                        and not menu_routes):
+                    try:
+                        menu_routes.extend(_extract_menu_routes(response.text()))
+                    except Exception:  # noqa: BLE001  菜单响应读不到不影响接口采集
+                        pass
+            except Exception:  # noqa: BLE001  采集失败不影响页面结构采集
+                return
+
+        page.on("response", on_response)
         for page_id, name, url in urls:
             full = url if url.startswith("http") else base + url
+            api_log.clear()
             info = {"name": name, "url": full, "kind": "list", "dialogs": [], "collected_at": now}
             try:
                 page.goto(full, wait_until="domcontentloaded")
@@ -257,15 +359,50 @@ def crawl(urls, auth, base, headed=False):
                         info["dialogs"].append(dlg)
                         info["checkbox_count"] = max(int(info.get("checkbox_count") or 0), int(dlg.get("checkbox_count") or 0))
                     _close_dialogs(page)
+                # 页面加载期间发出的同源 XHR/fetch + 同源链接候选:识别接口与页面
+                pause(page, WAIT.settle)
+                info["apis"] = _dedupe_apis(api_log)
+                try:
+                    info["links"] = page.evaluate(JS_LINKS)
+                except Exception:  # noqa: BLE001  链接候选失败不影响主流程
+                    info["links"] = []
                 print(f"[crawl] {page_id} {full} cols={len(info.get('headers') or [])} "
-                      f"btns={len(info.get('buttons') or [])} dialogs={len(info['dialogs'])}")
+                      f"btns={len(info.get('buttons') or [])} dialogs={len(info['dialogs'])} "
+                      f"apis={len(info['apis'])} links={len(info['links'])}")
             except Exception as exc:
                 info["error"] = str(exc)[:300]
                 print(f"[crawl] {page_id} 失败：{exc}")
             result[page_id] = info
         ctx.close()
         browser.close()
-    return result, now
+    return result, now, menu_routes
+
+
+def _api_inventory(model):
+    """汇总各页接口,按 (method, path) 去重,保留首个带查询串的样本与来源页。"""
+    inventory, seen = [], set()
+    for page_id, info in (model or {}).items():
+        for api in info.get("apis") or []:
+            key = (api.get("method"), api.get("path"))
+            if not key[0] or not key[1] or key in seen:
+                continue
+            seen.add(key)
+            inventory.append({**api, "page_id": page_id})
+    return sorted(inventory, key=lambda x: (x.get("path") or "", x.get("method") or ""))
+
+
+def _page_candidates(model):
+    """汇总同源链接候选,供人工确认后补进页面表。"""
+    candidates, seen = [], set()
+    for page_id, info in (model or {}).items():
+        for link in info.get("links") or []:
+            href = str(link.get("href") or "")
+            if not href or href in seen:
+                continue
+            seen.add(href)
+            candidates.append({"href": href, "text": link.get("text") or "",
+                               "from_page": page_id})
+    return candidates
 
 
 def rewrite_sheet(src, dst, model, pages_meta):
@@ -353,8 +490,11 @@ def main():
     if not Path(args.auth).exists():
         raise SystemExit(f"登录态文件不存在：{args.auth}")
 
-    model, now = crawl(pages, args.auth, args.base, args.headed)
-    payload = {"generated_at": now, "base": args.base, "engine": "casebook-crawl/1", "pages": model}
+    model, now, menu_routes = crawl(pages, args.auth, args.base, args.headed)
+    payload = {"generated_at": now, "base": args.base, "engine": "casebook-crawl/2", "pages": model,
+               "api_inventory": _api_inventory(model),
+               "page_candidates": _page_candidates(model),
+               "menu_routes": menu_routes}
     Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out_json, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=1)

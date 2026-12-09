@@ -222,3 +222,42 @@ def test_compiled_write_risk_string_is_parsed_not_truthy():
     assert build(True).write_risk is True
     assert build(None).write_risk is False
     assert build("").write_risk is False
+
+
+# ------------------------------------------------- D5 表头不得冒充字段值
+
+def test_field_value_equals_header_label_is_inconclusive():
+    """列表页表头「成本测算编号」不是字段控件:不得把它绑到相邻表头「状态」。
+
+    回归:GEN-06 的 follow::*[1] 兜底把 <th>成本测算编号</th> 与
+    <th>状态</th> 绑成一对,actual="状态"。定位不到字段值 → INCONCLUSIVE。
+    """
+    html = ("<table><thead><tr><th>成本测算编号</th><th>状态</th></tr></thead>"
+            "<tbody><tr><td>CREQ2026120900015</td><td>待审批</td></tr></tbody></table>")
+    with _page(html) as page:
+        result = evaluate_oracle(
+            page, {"kind": "field_value_equals",
+                   "value": "成本测算编号", "expected": "状态"})
+    assert result["passed"] is not True, result
+
+
+def test_field_value_equals_table_cell_reads_next_cell_only():
+    """正文单元格「名称 | abc」应按同一行的下一个 td 取值。"""
+    html = "<table><tbody><tr><td>名称</td><td>abc</td></tr></tbody></table>"
+    with _page(html) as page:
+        result = evaluate_oracle(
+            page, {"kind": "field_value_equals",
+                   "value": "名称", "expected": "abc"})
+    assert result["passed"] is True, result
+    assert result["actual"] == "abc", result
+
+
+def test_field_value_equals_does_not_cross_table_row_boundary():
+    """行尾单元格不能跨行去取下一行的第一个单元格。"""
+    html = ("<table><tbody><tr><td>名称</td></tr>"
+            "<tr><td>别的行</td></tr></tbody></table>")
+    with _page(html) as page:
+        result = evaluate_oracle(
+            page, {"kind": "field_value_equals",
+                   "value": "名称", "expected": "别的行"})
+    assert result["passed"] is not True, result
