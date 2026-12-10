@@ -304,3 +304,34 @@ def test_validation_sentence_not_mistaken_for_message():
     intent = build_ui_intent(
         raw(expected_text="验证提示是否正确"), "https://test.example")
     assert not any(o.kind == "validation_message" for o in intent.oracles), intent.oracles
+
+
+# --- 只读描述不能编译成动作:migou 真机抽检(2026-12-10) ---
+# 「查看“待测算”页签下的列表」被 查看 动词误当成点击/进详情,执行后停在详情页,
+# 列表列断言在详情页上判 False → 假 FAIL。「查看筛选区域」同理产出空 prepare_filter
+# → INCONCLUSIVE。只读浏览语义不能生成任何可执行动作。
+
+def test_readonly_list_view_step_emits_no_actions():
+    intent = build_ui_intent(
+        raw(name="TC01-待测算列表字段展示",
+            steps_text="打开成本测算基线页面；查看“待测算”页签下的列表",
+            expected_text="页面展示“成本测算编号”列"), BASELINE_ENTRY)
+    assert not any(item["action"] == "open_first_record" for item in intent.actions), intent.actions
+    assert not any(item["action"] == "click" for item in intent.actions), intent.actions
+    assert not any(item["action"] == "prepare_filter" for item in intent.actions), intent.actions
+
+
+def test_readonly_first_row_view_does_not_open_detail():
+    """「查看列表首行」是观察列表首行,不是进入记录详情。"""
+    intent = build_ui_intent(raw(steps_text="查看列表首行"), BASELINE_ENTRY)
+    assert not any(item["action"] == "open_first_record" for item in intent.actions), intent.actions
+
+
+def test_filter_area_mention_is_not_filter_preparation():
+    intent = build_ui_intent(raw(steps_text="打开成本测算基线页面；查看筛选区域"), BASELINE_ENTRY)
+    assert not any(item["action"] == "prepare_filter" for item in intent.actions), intent.actions
+
+
+def test_explicit_filter_intent_still_prepares_filters():
+    intent = build_ui_intent(raw(steps_text="按“需求部门”筛选后查看列表"), BASELINE_ENTRY)
+    assert any(item["action"] == "prepare_filter" for item in intent.actions), intent.actions

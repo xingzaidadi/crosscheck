@@ -93,7 +93,7 @@ QUOTED_VALUE_AFTER_VERB = re.compile(
 # 不能当作无条件断言执行;留在 unresolved 里让结论保持 INCONCLUSIVE。
 CONDITIONAL_EXPECTATION = re.compile(r"^(?:正常|若|如果|当|假如|仅当)[^。；\n]{0,40}(?:时|情况下)")
 CLICK_LABEL = re.compile(
-    r"(?:点击|单击|选择|打开|切换|查看|click|select|open|switch|view)(?:到|至)?\s*"
+    r"(?:点击|单击|选择|切换|click|select|switch)(?:到|至)?\s*"
     r"[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", re.I)
 # 引号里的控件名紧跟「按钮/开关」才算控件,避免把提示文案也当成按钮。
 BUTTON_LABEL = re.compile(r"[“‘\"《【]([^”’\"》】]{1,40})[”’\"》】]\s*(?:按钮|开关|图标|页签)")
@@ -201,10 +201,18 @@ def _structured_actions(value: str) -> list[dict]:
     if re.search(r"新窗口|新标签页|打开新页", text):
         actions.append({"action": "wait_for", "selector": "body", "state": "visible"})
     record_match = re.search(r"(?:点击|进入|查看|打开)(?:列表中的|列表首条|首条|第一条)?\s*[“‘\"《【]?([^”’\"》】\s，。；]{2,40}?)(?:进入详情|查看详情|详情)?(?:$|[，。；\s])", text)
-    if record_match and re.search(r"列表|首条|第一条|详情", text):
+    # 「查看…列表/列表首行」只是观察列表,不是进入记录详情:migou 真机抽检中它把页面
+    # 点进详情,列表列断言全判在详情页上 → 假 FAIL。只有显式首条/首行/详情语义才进详情。
+    asks_record = bool(
+        re.search(r"第一条|首条|第一行|列表首条", text)
+        or re.search(r"(?:进入|打开|查看|点击)[^，。；\n]{0,12}详情", text))
+    if record_match and asks_record and re.search(r"列表|首条|第一条|第一行|记录|详情|单据|订单", text):
         column = record_match.group(1).strip()
         actions.append({"action": "open_first_record", "column": column})
-    if re.search(r"筛选|过滤|查询", text):
+    # 「查看筛选区域」只是描述筛选区,不能产出空的 prepare_filter 把只读用例拖成
+    # INCONCLUSIVE;只有真正要设置/应用筛选时才准备筛选动作。
+    if re.search(r"(?:按|设置|选择|输入|填写|应用|使用)[^，。；\n]{0,30}(?:筛选|过滤)"
+                 r"|(?:筛选|过滤)(?:条件|后|并|再|查询|搜索|结果|规则)", text):
         actions.append({"action": "prepare_filter", "preserve": True})
     if re.search(r"分页|翻页|第\s*\d+\s*页", text):
         page = re.search(r"第\s*(\d+)\s*页", text)
