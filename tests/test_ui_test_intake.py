@@ -335,3 +335,17 @@ def test_filter_area_mention_is_not_filter_preparation():
 def test_explicit_filter_intent_still_prepares_filters():
     intent = build_ui_intent(raw(steps_text="按“需求部门”筛选后查看列表"), BASELINE_ENTRY)
     assert any(item["action"] == "prepare_filter" for item in intent.actions), intent.actions
+
+
+def test_detail_phrase_after_listed_column_is_one_record_action():
+    """「从列表点击成本测算编号进入详情」只应生成一次进详情动作,列名是成本测算编号。
+
+    旧解析会从行首「打开成本测算基线页面」起匹配,把页面名当列名;同时 进入详情 里的
+    「详情」还会被当成一个独立点击目标,在已进入的详情页上再点一次。
+    """
+    intent = build_ui_intent(
+        raw(steps_text="打开成本测算基线页面；从列表点击成本测算编号进入详情",
+            expected_text="页面展示“申请信息”；页面展示“采购品类”"), BASELINE_ENTRY)
+    records = [item for item in intent.actions if item["action"] == "open_first_record"]
+    assert records == [{"action": "open_first_record", "column": "成本测算编号"}], intent.actions
+    assert not any(item["action"] == "click" for item in intent.actions), intent.actions

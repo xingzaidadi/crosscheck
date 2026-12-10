@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.case_source import read_cases  # noqa: E402
-from core.observability import configure as _configure_log, swallowed_snapshot  # noqa: E402
+from core.observability import configure as _configure_log, swallowed_snapshot, observe_swallowed  # noqa: E402
 from core.api_events import ApiEventCollector  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
 from core.ui_actions import replay  # noqa: E402
@@ -40,6 +40,28 @@ from core.ui_exec import (  # noqa: E402,F401  兼容再导出:执行原语已�
 
 def _safe(value: str) -> str:
     return "".join(char if char.isalnum() or char in "._-" else "_" for char in value)[:100]
+
+
+_LOADING_SELECTORS = ("text=加载中", "text=Loading", "text=loading")
+
+
+def _wait_for_rendered(page: Any, timeout_ms: int) -> None:
+    """等 SPA 首屏真正渲染完,再开始找控件。
+
+    migou 业务页在 domcontentloaded 后仍有 1~3 秒「加载中...」占位,旧实现只等
+    wait_ms=1000 就找输入框/表格 → 定位失败、表格 0 行,断言在空壳页上假 FAIL。
+    先等网络空闲(上限 5 秒,避免长轮询卡死),再等 loading 占位消失(上限 timeout_ms)。
+    超时只记录不抛出,保持原有错误处理语义。
+    """
+    try:
+        page.wait_for_load_state("networkidle", timeout=min(5000, max(1000, int(timeout_ms))))
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("ui_replay.wait_networkidle", exc)
+    for selector in _LOADING_SELECTORS:
+        try:
+            page.locator(selector).first.wait_for(state="hidden", timeout=int(timeout_ms))
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_replay.wait_loading_hidden", exc)
 
 
 def _unresolved_on_timeout(result: dict[str, Any]) -> dict[str, Any]:
@@ -208,6 +230,7 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
     try:
         collector.begin_step("page-load", {"action": "page", "target": intent.page_url})
         response = page.goto(intent.page_url, wait_until="domcontentloaded", timeout=args.timeout_ms)
+        _wait_for_rendered(page, args.timeout_ms)
         page.wait_for_timeout(args.wait_ms)
         before = case_dir / "before.png"
         page.screenshot(path=str(before), full_page=True)

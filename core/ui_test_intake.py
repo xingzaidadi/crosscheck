@@ -186,6 +186,12 @@ def _action_labels(value: str) -> list[str]:
             continue
         if item.endswith("页面"):
             continue
+        # 「…进入详情」是记录导航语义,由 open_first_record 统一执行;
+        # 其中的「详情」也不是一个独立的点击目标(在已进入的详情页上会再点一次)。
+        if "进入详情" in item or "打开详情" in item:
+            continue
+        if item in {"详情", "明细"} and re.search(r"(?:进入|打开|查看)(?:详情|明细)", value):
+            continue
         if len(item) <= 30 and item not in {"页面", "列表"}:
             normalized.append(item)
     return list(dict.fromkeys(normalized))
@@ -201,12 +207,22 @@ def _structured_actions(value: str) -> list[dict]:
     if re.search(r"新窗口|新标签页|打开新页", text):
         actions.append({"action": "wait_for", "selector": "body", "state": "visible"})
     record_match = re.search(r"(?:点击|进入|查看|打开)(?:列表中的|列表首条|首条|第一条)?\s*[“‘\"《【]?([^”’\"》】\s，。；]{2,40}?)(?:进入详情|查看详情|详情)?(?:$|[，。；\s])", text)
+    # 「点击X进入详情」是最明确的进详情语义:列名必须取紧跟在动词后的 X,
+    # 不能从行首「打开…页面」起匹配页面名;也不该再把「详情」当独立点击目标。
+    detail_match = re.search(
+        r"(?:点击|单击|打开|进入|查看)\s*(?:列表中的|列表首条|首条|第一条)?\s*[“‘\"《【]?"
+        r"([^”’\"》】\s，。；]{2,20}?)[”’\"》】]?\s*(?:进入|查看|打开)(?:详情|明细)", text)
     # 「查看…列表/列表首行」只是观察列表,不是进入记录详情:migou 真机抽检中它把页面
     # 点进详情,列表列断言全判在详情页上 → 假 FAIL。只有显式首条/首行/详情语义才进详情。
     asks_record = bool(
         re.search(r"第一条|首条|第一行|列表首条", text)
         or re.search(r"(?:进入|打开|查看|点击)[^，。；\n]{0,12}详情", text))
-    if record_match and asks_record and re.search(r"列表|首条|第一条|第一行|记录|详情|单据|订单", text):
+    detail_column = detail_match.group(1).strip() if detail_match else ""
+    if detail_column in {"记录", "列表", "详情", "明细", "第一条", "首条"}:
+        detail_column = ""
+    if detail_column:
+        actions.append({"action": "open_first_record", "column": detail_column})
+    elif record_match and asks_record and re.search(r"列表|首条|第一条|第一行|记录|详情|单据|订单", text):
         column = record_match.group(1).strip()
         actions.append({"action": "open_first_record", "column": column})
     # 「查看筛选区域」只是描述筛选区,不能产出空的 prepare_filter 把只读用例拖成

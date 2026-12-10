@@ -212,6 +212,28 @@ def test_text_kinds_and_count():
         assert _passes(page, {"kind": "count", "value": 3}) is False
 
 
+def test_count_only_counts_visible_data_rows():
+    """真实表格(hi-v5/antd)带 aria-hidden 零高量测行与空态行,不能算成数据行。
+
+    migou 真机抽检(2026-12-10):查询结果「共 1 条」,tbody 里却多一行
+    aria-hidden 零高量测行,旧 count 直接数 tr 得 2 → 假 FAIL。
+    """
+    html = ("<table><tbody>"
+            "<tr aria-hidden='true' style='height:0'>"
+            "<td style='height:0;padding:0'></td></tr>"
+            "<tr><td>CREQ001</td><td>2026-12-09</td></tr>"
+            "</tbody></table>")
+    with _page(html) as page:
+        assert _passes(page, {"kind": "count", "value": 1}) is True
+        assert _passes(page, {"kind": "count", "value": 2}) is False
+    with _page("<table><tbody><tr><td>a</td></tr><tr><td>b</td></tr>"
+               "<tr style='display:none'><td>c</td></tr></tbody></table>") as page:
+        assert _passes(page, {"kind": "count", "value": 2}) is True
+    # 空态占位行不是数据行:「共 0 条」不能被占位行判成 1 条。
+    with _page("<table><tbody><tr><td>暂无数据</td></tr></tbody></table>") as page:
+        assert _passes(page, {"kind": "count", "value": 0}) is True
+
+
 def test_validation_message_uses_message_containers_and_visible_text():
     with _page("<div class='hi-v5-message'>请先选择数据</div>") as page:
         assert _passes(page, {"kind": "validation_message", "value": "请先选择数据"}) is True

@@ -603,8 +603,25 @@ def _evaluate_oracle(page, oracle: dict[str, Any],
         else:
             ok = _norm_text(expected) in _norm_text(actual)
     elif oracle["kind"] == "count":
+        # 组件表格(hi-v5/antd)常在 tbody 里放 aria-hidden 的零高量测行,空态还会
+        # 渲染一行「暂无数据」。直接数 tr 会把这些占位算成数据行:真实 1 条判成 2 条
+        # (migou 真机 2026-12-10 的假 FAIL)。只数可见且非空态的数据行。
         locator = page.locator(str(oracle.get("selector") or "table tbody tr"))
-        actual = locator.count()
+        actual = 0
+        for index in range(locator.count()):
+            row = locator.nth(index)
+            try:
+                if (row.get_attribute("aria-hidden") or "").strip().lower() == "true":
+                    continue
+                if not row.is_visible():
+                    continue
+                text = _norm_text(row.inner_text(timeout=800))
+            except Exception as exc:  # noqa: BLE001  读不到的行不算数据行
+                observe_swallowed("ui_exec.count_row", exc)
+                continue
+            if not text or text.lower() in _EMPTY_ROW_TEXTS:
+                continue
+            actual += 1
         ok = actual == int(oracle.get("value") or 0)
     elif oracle["kind"] == "filter_controls":
         # 缺陷4:旧逻辑"全页有任意 input/select/button 就通过"太松——页面坏了但残留
