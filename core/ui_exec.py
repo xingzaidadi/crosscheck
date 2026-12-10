@@ -7,11 +7,13 @@ re-exports the private names for backward compatibility.
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from typing import Any
 
 from core.observability import observe_swallowed
 from core.ui_test_intake import _SEMANTICS
+from core.wait_policy import WAIT, pause
 
 
 def _norm_text(value: Any) -> str:
@@ -792,6 +794,54 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             target.scroll_into_view_if_needed(timeout=3000)
             target.click(timeout=5000)
             return {"action": kind, "target": action, "ok": True, "error": ""}
+        if kind == "select_row":
+            # 「勾选模板“标准模板”」:在弹窗/页面表格里按行文本选一行。
+            # 行可能有 aria-hidden 占位;有可见弹框时只在弹框内找。复选框常被组件
+            # 隐藏(点击 td 也可选中),所以优先可见复选框,退化点首个单元格。
+            # 弹框数据是异步拉取的,行要等到出现,不能点开弹框就立刻判定找不到。
+            text = str(action.get("text") or "").strip()
+            scope = page
+            dialog = page.locator("[role=dialog]").last
+            if dialog.count():
+                try:
+                    dialog.wait_for(state="visible", timeout=5000)
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("ui_exec.select_row.dialog", exc)
+            if dialog.count() and dialog.is_visible():
+                scope = dialog
+            target_row = None
+            deadline = time.time() + 8
+            while target_row is None and time.time() < deadline:
+                rows = scope.locator("table tbody tr")
+                for index in range(min(rows.count(), 50)):
+                    row = rows.nth(index)
+                    if not row.is_visible():
+                        continue
+                    try:
+                        content = row.inner_text(timeout=800)
+                    except Exception as exc:  # noqa: BLE001
+                        observe_swallowed("ui_exec.select_row", exc)
+                        continue
+                    if text and text in content:
+                        target_row = row
+                        break
+                if target_row is None:
+                    pause(page, WAIT.tick)
+            if target_row is not None:
+                box = target_row.locator("input[type=checkbox], [role=checkbox]").first
+                if box.count() and box.is_visible():
+                    box.click(timeout=3000)
+                else:
+                    cell = target_row.locator("td").first
+                    (cell if cell.count() else target_row).click(timeout=3000)
+                return {"action": kind, "target": action, "ok": True, "error": ""}
+            fallback = scope.get_by_text(text, exact=False).first if text else None
+            if fallback is not None and fallback.count() and fallback.is_visible():
+                fallback.click(timeout=3000)
+                return {"action": kind, "target": action, "ok": True,
+                        "match": "text", "error": ""}
+            return {"action": kind, "target": action, "ok": False,
+                    "error": f"弹窗/表格中未找到包含『{text}』的数据行"}
         if kind == "select_first_row":
             # 组件库表格首行常是 aria-hidden 的 0 高占位行(虚拟滚动),直接取
             # `table tbody tr` 会点到无复选框的占位行而超时。有可见弹框时在弹框内找,

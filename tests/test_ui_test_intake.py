@@ -371,3 +371,24 @@ def test_edit_click_alone_is_read_only_navigation():
     intent = build_ui_intent(
         raw(steps_text="点击“编辑”按钮", expected_text="弹窗出现"), BASELINE_ENTRY)
     assert not intent.write_risk
+
+
+# --- 弹窗内按文本勾选模板行(新建多步流程) ---
+
+def test_modal_template_selection_compiles_to_select_row():
+    intent = build_ui_intent(
+        raw(steps_text="点击“新建”；勾选模板“标准模板”；点击“确定”；"
+                       "填写‘名称’为‘AUTO-1215’；点击“保存”",
+            expected_text="提示“保存成功”"), BASELINE_ENTRY)
+    assert {"action": "select_row", "text": "标准模板"} in intent.actions, intent.actions
+    assert not any(item["action"] == "select_first_row" for item in intent.actions), intent.actions
+    assert {"action": "click", "text": "确定"} in intent.actions
+    assert {"action": "text", "label": "名称", "value": "AUTO-1215"} in intent.actions
+    assert intent.write_risk
+
+
+def test_generic_check_statement_still_selects_first_row():
+    intent = build_ui_intent(raw(steps_text="勾选列表首条数据后点击导出"),
+                             BASELINE_ENTRY)
+    assert {"action": "select_first_row"} in intent.actions, intent.actions
+    assert not any(item["action"] == "select_row" for item in intent.actions), intent.actions

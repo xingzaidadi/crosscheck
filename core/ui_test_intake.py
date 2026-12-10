@@ -241,7 +241,8 @@ def _structured_actions(value: str) -> list[dict]:
     if re.search(r"分页|翻页|第\s*\d+\s*页", text):
         page = re.search(r"第\s*(\d+)\s*页", text)
         actions.append({"action": "go_to_page", "page": int(page.group(1)) if page else 2})
-    if re.search(r"勾选|选中", text):
+    if re.search(r"勾选|选中", text) and not re.search(
+            r"(?:勾选|选中)\s*(?:数据|模板|记录|行|条目)?\s*[“\"'「《【]", text):
         actions.append({"action": "select_first_row"})
     if re.search(r"状态页签|待处理/执行中/全部|整单/明细", text):
         known_tabs = [label for label in ("待处理", "执行中", "全部") if label in text]
@@ -314,8 +315,19 @@ def _structured_actions(value: str) -> list[dict]:
             actions.append({"action": "press", "key": "Escape" if key.lower() == "esc" else key.title()})
     for match in re.finditer(r"(?:悬停|移到|hover)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", text, re.I):
         actions.append({"action": "hover", "text": match.group(1).strip()})
-    for match in re.finditer(r"(?:勾选|选中|check)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", text, re.I):
-        actions.append({"action": "check", "label": match.group(1).strip()})
+    for match in re.finditer(r"(?:勾选|选中|check)\s*([^，。；\n]{1,40})", text, re.I):
+        raw = match.group(1).strip()
+        # 「勾选模板“标准模板”」「选中“标准模板”模板」是弹窗/表格里按文本选一行,
+        # 不是表单复选框字段(check 走 resolve_input 找 label 控件,选不中表格行)。
+        row_pick = re.match(
+            r"(?:数据|模板|记录|行|条目)?\s*[“\"'「《【]([^”\"'」》】\n]{1,40})[”\"'」》】]",
+            raw)
+        if row_pick and (re.match(r"[“\"'「《【]", raw)
+                         or re.match(r"(?:数据|模板|记录|行|条目)", raw)):
+            actions.append({"action": "select_row", "text": row_pick.group(1).strip()})
+            continue
+        label = re.match(r"[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", raw)
+        actions.append({"action": "check", "label": label.group(1).strip() if label else raw})
     for match in re.finditer(r"(?:取消勾选|取消选中|uncheck)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", text, re.I):
         actions.append({"action": "uncheck", "label": match.group(1).strip()})
     return actions

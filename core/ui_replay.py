@@ -17,6 +17,7 @@ from core.observability import configure as _configure_log, swallowed_snapshot, 
 from core.api_events import ApiEventCollector  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
 from core.ui_actions import replay  # noqa: E402
+from core.ui_heal import resolve_input  # noqa: E402
 from core.business_skill import match_skill  # noqa: E402
 from core.asset_pipeline import create_candidate  # noqa: E402
 from core.asset_pipeline import record_replay  # noqa: E402
@@ -64,6 +65,33 @@ def _wait_for_rendered(page: Any, timeout_ms: int) -> None:
             observe_swallowed("ui_replay.wait_loading_hidden", exc)
 
 
+def _reinforce_text(page: Any, action: dict[str, Any], args: Any) -> None:
+    """填写后页面仍可能异步重渲染表单(真机新建流程:模板数据加载完清空名称),
+    等页面稳定后核对字段值,被清空则重填,最多三次。
+    """
+    label = str(action.get("label") or "").strip()
+    value = str(action.get("value") or "")
+    if not label or not value:
+        return
+    for _ in range(3):
+        _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
+        pause(page, WAIT.settle)
+        try:
+            locator, _strategy = resolve_input(page, label)
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_replay.reinforce_text_locate", exc)
+            return
+        if locator is None:
+            continue
+        try:
+            if str(locator.input_value()) == value:
+                return
+            locator.fill(value, timeout=4000)
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_replay.reinforce_text_fill", exc)
+            return
+
+
 def _resolve_lazy_click(page: Any, action: dict[str, Any],
                         args: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """首屏未找到的点击目标,在执行时按当前页面重新解析。
@@ -73,7 +101,20 @@ def _resolve_lazy_click(page: Any, action: dict[str, Any],
     """
     _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
     text = str(action.get("text") or "").strip()
-    resolved = resolve_click_label(text, page.locator("body").inner_text())
+    # 「确定」之后站点还要异步建单/取编号/渲染编辑页(真机 CREQ 新建流程 >5s),
+    # 单次快照仍会落在「加载中」空壳上。按截止时间轮询页面文本,出现即解析。
+    deadline = time.time() + min(max(int(args.timeout_ms), 5000), 15000)
+    resolved = None
+    while True:
+        try:
+            body = page.locator("body").inner_text()
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_replay.lazy_click_body", exc)
+            body = ""
+        resolved = resolve_click_label(text, body)
+        if resolved is not None or time.time() >= deadline:
+            break
+        pause(page, WAIT.settle)
     if resolved is None:
         return action, {"action": "click", "target": text or action, "ok": None,
                         "error": "页面未发现该文案（含同义控件），未盲目点击"}
@@ -193,6 +234,37 @@ def _attach_visual_result(item: dict[str, Any], run_dir: Path, baseline_dir: str
         item["visual"] = {"verdict": "NOT_COVERED", "reason": "baseline_not_found"}
 
 
+def _source_offset(action: dict[str, Any], steps: str) -> int:
+    """动作关键文本在源用例中的首次出现位置,用于恢复书写顺序。
+
+    找不到关键文本时返回 -1(稳定排序下保持原解析顺序的前置位置)。
+    """
+    kind = action.get("action")
+    if kind in {"text", "select", "date", "radio", "search_select"}:
+        keys = [action.get("label"), action.get("value")]
+    elif kind == "click":
+        keys = [action.get("text")]
+    elif kind == "open_first_record":
+        keys = [action.get("column"), "详情"]
+    elif kind == "switch_tabs":
+        keys = list(action.get("labels") or [])
+    elif kind == "go_to_page":
+        keys = [f"第{action.get('page')}页", "分页", "翻页"]
+    elif kind == "select_row":
+        keys = [action.get("text"), "勾选", "选中"]
+    elif kind == "select_first_row":
+        keys = ["勾选", "选中"]
+    elif kind == "prepare_filter":
+        keys = ["筛选", "过滤"]
+    else:
+        keys = []
+    for key in keys:
+        text = str(key or "").strip()
+        if text and text in steps:
+            return steps.find(text)
+    return -1
+
+
 def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
     intent = build_ui_intent(raw_case, args.url)
     skill = getattr(args, "business_skill", None) or match_skill(args.workspace, args.url)
@@ -264,12 +336,21 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
             id(action) for action in intent.actions
             if _is_redundant_click(action, structured_actions)
         }
+        # 动作必须按用例书写顺序执行:结构化动作和点击交错时(新建→勾选模板→
+        # 确定→填写→保存),把所有填写/勾选排到点击之前会在弹窗尚未打开时执行。
+        # 用动作关键文本在源用例中的首次出现位置排序,稳定排序保留原顺序。
+        ordered_actions = sorted(
+            intent.actions,
+            key=lambda action: _source_offset(action, intent.source_steps))
         # 点击目标按"归一文本 + 同义词"解析:用例写「搜索」而站点按钮叫「查询」时,
         # 用解析后的标签执行并保留原措辞(requested_text),仍不猜不存在的控件。
-        executable_clicks = []
+        executable_actions = []
         skipped_actions = []
-        for action in intent.actions:
-            if action.get("action") != "click" or id(action) in redundant_clicks:
+        for action in ordered_actions:
+            if action.get("action") != "click":
+                executable_actions.append(action)
+                continue
+            if id(action) in redundant_clicks:
                 continue
             text = str(action.get("text") or "").strip()
             if text in structured_labels:
@@ -278,29 +359,37 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
             if resolved is None:
                 # 目标可能由上一动作渲染出来(真机:列表点「编辑」后编辑页才有「保存」)。
                 # 首屏没找到先保留占位,执行到这一步时按当时的页面文本重新解析。
-                executable_clicks.append({**action, "_lazy_click": True})
+                executable_actions.append({**action, "_lazy_click": True})
             elif resolved == text:
-                executable_clicks.append(action)
+                executable_actions.append(action)
             else:
-                executable_clicks.append({**action, "text": resolved, "requested_text": text})
-        executable_actions = structured_actions + executable_clicks
+                executable_actions.append({**action, "text": resolved, "requested_text": text})
         action_results = []
+        previous_click = False
         for index, action in enumerate(executable_actions, start=1):
             collector.begin_step(f"step-{index}", action)
-            if action.get("action") in {"open_first_record", "select_first_row", "go_to_page",
-                                         "prepare_filter", "switch_tabs"}:
+            if action.get("action") in {"open_first_record", "select_first_row", "select_row",
+                                         "go_to_page", "prepare_filter", "switch_tabs"}:
+                # 点击可能触发弹窗/路由变化,后续填写要等新界面渲染出来。
+                if previous_click:
+                    _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
                 structured_result = _execute_structured_action(page, action, page_model)
                 if structured_result.get("ok") is False and action.get("action") == "open_first_record":
                     structured_result = {"action": action["action"], "target": action,
                                          "ok": None, "error": "未发现可稳定匹配的目标单据行，未盲目点击"}
                 action_results.append(_unresolved_on_timeout(structured_result))
+                previous_click = False
             else:
                 if action.get("_lazy_click"):
                     action, lazy_missing = _resolve_lazy_click(page, action, args)
                     if lazy_missing:
                         action_results.append(lazy_missing)
+                        previous_click = True
                         continue
                 action_results.extend(replay(page, [action]))
+                if action.get("action") == "text":
+                    _reinforce_text(page, action, args)
+                previous_click = True
         for result_row in action_results:
             if result_row.get("action") != "switch_tabs" or result_row.get("ok") is not None:
                 continue
