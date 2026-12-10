@@ -126,6 +126,11 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
             page.press(spec["selector"], spec["key"])
         elif action == "wait_for":
             page.wait_for_selector(spec["selector"], timeout=spec.get("timeout", 15000))
+        elif action == "wait_for_url":
+            page.wait_for_url(spec["pattern"], timeout=spec.get("timeout", 15000))
+        elif action == "wait_load":
+            page.wait_for_load_state(spec.get("state", "networkidle"),
+                                     timeout=spec.get("timeout", 15000))
         elif action == "wait_ms":
             ms = spec.get("ms", 1000) if isinstance(spec, dict) else spec
             page.wait_for_timeout(int(ms))
@@ -136,7 +141,8 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
         else:
             raise LoginError(
                 f"未知步骤: {action!r}"
-                "(支持 goto/fill/click/select/press/wait_for/wait_ms/screenshot)")
+                "(支持 goto/fill/click/select/press/wait_for/wait_for_url/wait_load/"
+                "wait_ms/screenshot)")
 
 
 def missing_credential_keys(steps: list[dict], creds: dict | None, site: str = "") -> list[str]:
@@ -163,7 +169,8 @@ def _page_logged_in(page, cfg) -> bool:
 
     判定顺序:
       1. 配了 logged_in_selector → 看它在不在;
-      2. 否则 URL 还停在 /login、/signin 或 CAS 认证页(castest .../login?service=)→ 未登录;
+      2. 否则 URL 还停在 /login、/signin 或 CAS 认证页(/auth?service=,不含
+         /auth/callback?ticket= 这类登录后回调)→ 未登录;
       3. 页面上仍可见密码输入框 → 未登录(防止"URL 变了但表单还在");
       4. 跳到 /powerError 等无权限页 → 视为不可用;
       5. 其余视为已登录。
@@ -174,7 +181,11 @@ def _page_logged_in(page, cfg) -> bool:
         except Exception:  # noqa: BLE001
             return False
     url = str(getattr(page, "url", "") or "").lower()
-    if "/login" in url or "/signin" in url or "/auth" in url:
+    if "/login" in url or "/signin" in url:
+        return False
+    # CAS 放行后的回调地址常是 /auth/callback?ticket=…:含 /auth 但已是登录后,
+    # 不能按"登录页"误判,否则两段式登录成功后仍被判失败。
+    if "/auth" in url and "ticket=" not in url and "/callback" not in url:
         return False
     if _permission_wall(page):
         return False
@@ -278,6 +289,25 @@ def _manual_login(profile: Profile, session_file: str, poll_seconds: int = 240) 
     notify(f"  ✓ 登录态已保存 → {session_file}")
 
 
+def _settled_logged_in(page, cfg, attempts: int = 3) -> bool:
+    """提交登录后可能仍在 CAS 两段/延迟跳转:给几次沉降机会再判最终登录态。
+
+    只补等待、不改判定口径;探测异常记账而非吞掉。真实失败时后面的错误提示
+    仍会带上页面文案,便于区分密码错与"还在跳"。
+    """
+    for attempt in range(attempts):
+        if _page_logged_in(page, cfg):
+            return True
+        if attempt + 1 >= attempts:
+            break
+        try:
+            page.wait_for_load_state("networkidle", timeout=3000)
+        except Exception as exc:  # noqa: BLE001  长连接页可能永远到不了 networkidle
+            observe_swallowed("login.settle_wait", exc)
+        pause(page, WAIT.page_boot)
+    return _page_logged_in(page, cfg)
+
+
 def _credential_login(profile: Profile, creds: dict | None, session_file: str,
                       headless: bool = False) -> None:
     cfg = profile.login
@@ -316,6 +346,7 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
         page.goto(cfg.login_url or profile.base_url, wait_until="domcontentloaded")
         _run_steps(page, cfg.steps, creds, site=profile.credential_site)
         pause(page, WAIT.page_boot)
+        logged_in = _settled_logged_in(page, cfg)
         wall = _permission_wall(page)
         if wall:
             raise LoginError(
@@ -328,7 +359,7 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
                 f"账号认证成功,但访问目标系统被拒绝(getST): {reason}。"
                 "这通常是账号权限/特权测试身份问题,不是密码错误;"
                 "请换有权限的账号或联系管理员处理。")
-        if not _page_logged_in(page, cfg):
+        if not logged_in:
             detail = ""
             try:
                 body = page.locator("body").inner_text(timeout=2000)

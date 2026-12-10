@@ -45,6 +45,33 @@ def _item(page, label: str, ui: dict):
     return page.locator(ui["form_item"]).filter(has_text=label).first
 
 
+def _hidden_values(page, label: str, ui: dict) -> list[str]:
+    """自定义组件常把真实值回填到隐藏域 / data-value,而触发器文本不可读。
+
+    这些值是组件自己写的当前值,可作为「已生效」的证据;但它们也可能是内部编码,
+    所以只用于**正向佐证**(命中期望值才算 verified),不单独判失败。
+    """
+    values: list[str] = []
+    if not str(label or "").strip():
+        return values
+    items = page.locator(ui["form_item"]).filter(has_text=label)
+    for index in range(min(items.count(), 3)):
+        item = items.nth(index)
+        for loc in (item.locator('input[type="hidden"]'), item.locator("[data-value]")):
+            try:
+                for i in range(min(loc.count(), 6)):
+                    node = loc.nth(i)
+                    raw = node.evaluate(
+                        "el => String((el.value !== undefined && el.value !== null"
+                        " ? el.value : '') || el.getAttribute('data-value') || '')")
+                    if str(raw or "").strip():
+                        values.append(str(raw).strip())
+            except Exception as exc:  # noqa: BLE001  某一类探测不可读就跳过
+                observe_swallowed("ui_readback.hidden_values", exc)
+                continue
+    return list(dict.fromkeys(values))
+
+
 def _visible_item_text(page, label: str, ui: dict) -> str:
     """表单项(含隐藏副本)里取第一个可见容器的文本,拼成一段供包含式比较。"""
     items = page.locator(ui["form_item"]).filter(has_text=label)
@@ -222,22 +249,50 @@ def readback(page, action: dict, ui: dict | None = None, llm_resolver=None):
             expected = str(action.get("value", ""))
             return _compare_input_value(expected, got), got
         if act == "select":
+            label = str(action.get("label") or "")
+            expect = _norm(action.get("value"))
             status, got = _read_select(page, action, ui)
-            if status != VERIFIED:
-                return status, got
-            return (VERIFIED if _norm(action.get("value")) in _norm(got) else MISMATCH), got
+            if status == VERIFIED and expect in _norm(got):
+                return VERIFIED, got
+            hidden = _hidden_values(page, label, ui)
+            if expect and any(expect in _norm(value) for value in hidden):
+                return VERIFIED, " ".join([got, *hidden]).strip()
+            if status == UNVERIFIABLE and not hidden:
+                return UNVERIFIABLE, ""
+            return MISMATCH, got or " | ".join(hidden)
         if act == "search_select":
+            label = str(action.get("label") or "")
+            expect = _norm(action.get("value"))
             status, got = _read_search_select(page, action, ui)
-            if status != VERIFIED:
-                return status, got
-            return (VERIFIED if _norm(action.get("value")) in _norm(got) else MISMATCH), got
+            if status == VERIFIED and expect in _norm(got):
+                return VERIFIED, got
+            hidden = _hidden_values(page, label, ui)
+            if expect and any(expect in _norm(value) for value in hidden):
+                return VERIFIED, " ".join([got, *hidden]).strip()
+            if status == VERIFIED:
+                return MISMATCH, got
+            return status, got
         if act == "cascader":
-            return _read_cascader(page, action, ui)
-        if act == "radio":
-            status, got = _read_radio(page, action, ui)
-            if status != VERIFIED:
+            label = str(action.get("label") or "")
+            path = [str(seg) for seg in (action.get("path") or [])]
+            status, got = _read_cascader(page, action, ui)
+            if status == VERIFIED or not path:
                 return status, got
-            return (VERIFIED if got == "checked" else MISMATCH), got
+            hidden = _hidden_values(page, label, ui)
+            leaf = _norm(path[-1])
+            if leaf and any(leaf in _norm(value) for value in hidden):
+                return VERIFIED, " ".join([got, *hidden]).strip()
+            return status, got
+        if act == "radio":
+            label = str(action.get("label") or "")
+            value = _norm(action.get("value"))
+            status, got = _read_radio(page, action, ui)
+            if status == VERIFIED:
+                return (VERIFIED if got == "checked" else MISMATCH), got
+            hidden = _hidden_values(page, label, ui)
+            if value and any(value == _norm(item) for item in hidden):
+                return VERIFIED, " | ".join(hidden)
+            return status, got
         if act == "grid_cell":
             status, got = _read_grid_cell(page, action)
             if status != VERIFIED:

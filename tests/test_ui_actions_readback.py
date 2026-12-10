@@ -241,3 +241,46 @@ def test_check_cascader_unverifiable_without_checkbox():
     with _page(html) as page:
         result = replay(page, [{"action": "check_cascader", "label": "地区", "path": ["浙江"]}])[0]
         assert result["ok"] is True and result["readback"] == "unverifiable", result
+
+
+def test_custom_select_hidden_value_verified():
+    """封装下拉只回填隐藏域、触发器文本还是"请选择":直读隐藏值应判 verified。"""
+    html = ("<div class='form-item' id=fi onclick=\"document.getElementById('menu').style.display='block'\">"
+            "<span class='label'>状态</span><span>请选择</span><input type=hidden id=hv></div>"
+            "<div id=menu style='display:none'><div id=opt>通过</div></div>"
+            "<script>document.getElementById('opt').onclick=()=>"
+            "document.getElementById('hv').value='通过';</script>")
+    with _page(html) as page:
+        result = replay(page, [{"action": "select", "label": "状态", "value": "通过"}])[0]
+        assert result["ok"] is True and result["readback"] == "verified", result
+        status, _got = ui_readback.readback(
+            page, {"action": "select", "label": "状态", "value": "驳回"})
+        assert status == "mismatch"      # 隐藏值明确了不等于期望,仍是可判定失败
+
+
+def test_cascader_hidden_json_verified():
+    """级联只把路径 JSON 写进隐藏域:末级出现在隐藏值里即视为已生效。"""
+    html = ("<div class='form-item' id=fi><span class='label'>类目</span>"
+            "<span id=trigger>请选择</span><input type=hidden id=hv></div>"
+            "<div id=panel style='display:none'><div class=option id=a>一级</div>"
+            "<div class=option id=b>二级</div></div>"
+            "<script>document.getElementById('fi').onclick=()=>"
+            "document.getElementById('panel').style.display='block';"
+            "['a','b'].forEach(id=>document.getElementById(id).onclick=()=>"
+            "document.getElementById('hv').value+=(document.getElementById('hv').value?',':'')"
+            "+document.getElementById(id).innerText);</script>")
+    with _page(html) as page:
+        result = replay(page, [{"action": "cascader", "label": "类目",
+                                "path": ["一级", "二级"]}])[0]
+        assert result["ok"] is True and result["readback"] == "verified", result
+
+
+def test_radio_without_checked_class_falls_back_to_hidden():
+    """单选组件没有 checked 类/aria 状态,但隐藏域带当前值:直读隐藏值判 verified。"""
+    html = ("<div class='form-item'><span class='label'>类型</span>"
+            "<span>工商风险</span><span>税务风险</span>"
+            "<input type=hidden id=hv value='通过'></div>")
+    with _page(html) as page:
+        status, got = ui_readback.readback(
+            page, {"action": "radio", "label": "类型", "value": "通过"})
+        assert status == "verified", got

@@ -28,7 +28,8 @@ except Exception:
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.login import (  # noqa: E402
-    LoginError, _check_live, _credential_login, _permission_wall, _run_steps,
+    LoginError, _check_live, _credential_login, _page_logged_in, _permission_wall,
+    _run_steps,
 )
 from core.profile import LoginConfig, Profile  # noqa: E402
 
@@ -44,6 +45,20 @@ onclick="document.body.innerHTML='<p>错误:账号或密码不正确</p>';return
 </body></html>"""
 WALL_HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
 <p>抱歉,您没有此功能权限</p></body></html>"""
+# 两段式 CAS:第一段填账密 → 跳中间页;第二段确认身份 → 落 cookie 回业务页。
+CAS_HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
+<form><input name="user"><input name="pass" type="password"><button id="go"
+onclick="location.href='/cas/stage2';return false;">登录</button></form>
+</body></html>"""
+CAS_STAGE2_HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
+<p>请选择身份</p><button id="confirm"
+onclick="document.cookie='auth=1;path=/';location.href='/app';">确认</button>
+</body></html>"""
+# 登录提交后延迟跳转(晚于首屏等待):用于验证「提交后仍在跳转」时的沉降重试。
+SLOW_HTML = """<!doctype html><html><head><meta charset=utf-8></head><body>
+<form><input name="user"><input name="pass" type="password"><button id="go"
+onclick="setTimeout(()=>{document.cookie='auth=1;path=/';location.href='/app';},2500);return false;">登录</button></form>
+</body></html>"""
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -55,6 +70,12 @@ class _Handler(BaseHTTPRequestHandler):
             body = APP_HTML
         elif self.path == "/login":
             body = FORM_HTML
+        elif self.path == "/slow":
+            body = SLOW_HTML
+        elif self.path == "/cas":
+            body = CAS_HTML
+        elif self.path == "/cas/stage2":
+            body = CAS_STAGE2_HTML
         elif self.path == "/bad":
             body = BAD_HTML
         elif self.path == "/wall":
@@ -204,6 +225,81 @@ def test_credential_login_failure_carries_page_hint(tmp_path: Path):
         _stop(server)
 
 
+def test_credential_login_two_stage_cas_flow(tmp_path: Path):
+    """CAS 两段式:提交账密 → 中间页确认身份 → 回业务页,wait_for_url 串起跳转。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    server, base = _serve()
+    try:
+        profile = _profile(base, LoginConfig(
+            mode="credential", login_url=base + "/cas", logged_in_selector="#app",
+            steps=[
+                {"goto": {"url": base + "/cas"}},
+                {"fill": {"selector": 'input[name="user"]', "value_from": "username"}},
+                {"fill": {"selector": 'input[name="pass"]', "value_from": "password"}},
+                {"click": {"selector": "#go"}},
+                {"wait_for_url": {"pattern": "**/cas/stage2", "timeout": 10000}},
+                {"click": {"selector": "#confirm"}},
+                {"wait_for_url": {"pattern": "**/app", "timeout": 10000}},
+            ]))
+        session_file = str(tmp_path / "cas.json")
+        _credential_login(profile, {"username": "tester", "password": "p"}, session_file,
+                          headless=True)
+        state = json.loads(Path(session_file).read_text(encoding="utf-8"))
+        assert any(c.get("name") == "auth" for c in state["cookies"]), state
+    finally:
+        _stop(server)
+
+
+def test_credential_login_settles_through_delayed_redirect(tmp_path: Path):
+    """提交后页面还在延迟跳转:沉降重试要等到真正登录,而不是在跳转途中误判失败。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    server, base = _serve()
+    try:
+        profile = _profile(base, LoginConfig(
+            mode="credential", login_url=base + "/slow", logged_in_selector="#app",
+            steps=[
+                {"goto": {"url": base + "/slow"}},
+                {"fill": {"selector": 'input[name="user"]', "value_from": "username"}},
+                {"fill": {"selector": 'input[name="pass"]', "value_from": "password"}},
+                {"click": {"selector": "#go"}},
+            ]))
+        session_file = str(tmp_path / "slow.json")
+        _credential_login(profile, {"username": "tester", "password": "p"}, session_file,
+                          headless=True)
+        state = json.loads(Path(session_file).read_text(encoding="utf-8"))
+        assert any(c.get("name") == "auth" for c in state["cookies"]), state
+    finally:
+        _stop(server)
+
+
+def test_page_logged_in_true_on_cas_ticket_callback():
+    """CAS 回调地址含 /auth 与 ticket 参数,不能按登录页误判未登录。"""
+
+    class _Page:
+        url = "http://x/auth/callback?ticket=ST-123"
+
+        def locator(self, _sel):
+            class _Loc:
+                def count(self):
+                    return 0
+            return _Loc()
+
+    assert _page_logged_in(_Page(), LoginConfig()) is True
+
+
+def test_page_logged_in_false_on_plain_auth_page():
+    class _Page:
+        url = "http://x/auth?service=biz"
+
+        def locator(self, _sel):
+            class _Loc:
+                def count(self):
+                    return 0
+            return _Loc()
+
+    assert _page_logged_in(_Page(), LoginConfig()) is False
+
+
 class _RecordingPage:
     """只实现 _run_steps 用到的页面方法,记录调用;selector='missing' 模拟元素不存在。"""
 
@@ -233,6 +329,12 @@ class _RecordingPage:
     def wait_for_timeout(self, ms):
         self.calls.append(("wait_ms", ms))
 
+    def wait_for_url(self, pattern, timeout=None):
+        self.calls.append(("wait_for_url", pattern, timeout))
+
+    def wait_for_load_state(self, state=None, timeout=None):
+        self.calls.append(("wait_load", state, timeout))
+
 
 def test_run_steps_covers_every_declared_action():
     page = _RecordingPage()
@@ -245,16 +347,21 @@ def test_run_steps_covers_every_declared_action():
         {"select": {"selector": "#city", "label": "北京"}},
         {"press": {"selector": "#p", "key": "Enter"}},
         {"wait_for": {"selector": ".done", "timeout": 5000}},
+        {"wait_for_url": {"pattern": "**/stage2", "timeout": 8000}},
+        {"wait_load": {"state": "networkidle", "timeout": 8000}},
         {"wait_ms": 250},
         {"wait_ms": {"ms": 100}},
         {"screenshot": {"name": "login-done"}},
     ]
     _run_steps(page, steps, {"password": "secret"}, shot=shots.append, site="t")
     kinds = [c[0] for c in page.calls]
-    assert kinds == ["goto", "fill", "fill", "select", "press", "wait_for", "wait_ms", "wait_ms"], kinds
+    assert kinds == ["goto", "fill", "fill", "select", "press", "wait_for",
+                     "wait_for_url", "wait_load", "wait_ms", "wait_ms"], kinds
     assert ("fill", "#p", "secret") in page.calls
     assert ("select", "#city", "北京", None) in page.calls
     assert ("wait_ms", 250) in page.calls and ("wait_ms", 100) in page.calls
+    assert ("wait_for_url", "**/stage2", 8000) in page.calls
+    assert ("wait_load", "networkidle", 8000) in page.calls
     assert shots == ["login-done"], shots
 
 
