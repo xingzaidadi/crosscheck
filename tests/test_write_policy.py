@@ -40,3 +40,13 @@ def test_case_run_cli_rejects_allow_write_without_policy(monkeypatch, capsys):
         case_run.main()
     assert exc.value.code == 2
     assert "authorized_write" in capsys.readouterr().err
+
+
+def test_negated_production_wording_is_accepted():
+    """「非生产测试环境」是安全声明,不能因为含「生产」两字被判生产环境。"""
+    assert validate_write_policy(
+        "environment=非生产测试环境; marker=AUTO_2026; actions=保存; cleanup=人工删除") == []
+    assert validate_write_policy(
+        "environment=非线上测试; marker=AUTO_2026; actions=保存; cleanup=人工删除") == []
+    assert validate_write_policy(
+        "environment=production; marker=AUTO_2026; actions=保存; cleanup=人工删除")

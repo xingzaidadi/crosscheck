@@ -79,6 +79,16 @@ def validate_write_policy(value: str | dict[str, Any] | None) -> list[dict[str, 
         errors.append({"field": "allowed_actions", "message": "必须列出允许的写操作"})
     if not policy.cleanup:
         errors.append({"field": "cleanup", "message": "必须提供清理、撤回或补偿策略"})
-    if re.search(r"prod|生产|线上", policy.environment, re.I):
+    if _mentions_production(policy.environment):
         errors.append({"field": "environment", "message": "禁止在生产环境执行 UI 写测试"})
     return errors
+
+
+# 「非生产/非线上/预发」是安全声明;先剔掉否定与预发措辞,再判是否生产环境。
+_SAFE_ENV_NEGATION = re.compile(
+    r"非生产|非线上|非正式|不是生产|不是线上|not\s+prod(?:uction)?|pre-?prod(?:uction)?", re.I)
+
+
+def _mentions_production(environment: str) -> bool:
+    cleaned = _SAFE_ENV_NEGATION.sub(" ", str(environment or ""))
+    return bool(re.search(r"prod|生产|线上", cleaned, re.I))

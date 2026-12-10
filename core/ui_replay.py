@@ -64,6 +64,25 @@ def _wait_for_rendered(page: Any, timeout_ms: int) -> None:
             observe_swallowed("ui_replay.wait_loading_hidden", exc)
 
 
+def _resolve_lazy_click(page: Any, action: dict[str, Any],
+                        args: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """首屏未找到的点击目标,在执行时按当前页面重新解析。
+
+    真机 2026-12-10:「编辑」→「保存」串联写链路。列表页没有「保存」,点「编辑」
+    进入编辑页后才出现;一次性按首屏文本解析会把它当不存在而跳过。
+    """
+    _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
+    text = str(action.get("text") or "").strip()
+    resolved = resolve_click_label(text, page.locator("body").inner_text())
+    if resolved is None:
+        return action, {"action": "click", "target": text or action, "ok": None,
+                        "error": "页面未发现该文案（含同义控件），未盲目点击"}
+    resolved_action = {key: value for key, value in action.items() if key != "_lazy_click"}
+    if resolved != text:
+        resolved_action = {**resolved_action, "text": resolved, "requested_text": text}
+    return resolved_action, None
+
+
 def _unresolved_on_timeout(result: dict[str, Any]) -> dict[str, Any]:
     """定位/点击超时说明"这一步没能量测",不是产品失败:降级为 ok=None。
 
@@ -257,9 +276,9 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                 continue
             resolved = resolve_click_label(text, body_text)
             if resolved is None:
-                skipped_actions.append({"action": "click", "target": text or action,
-                                        "ok": None,
-                                        "error": "页面未发现该文案（含同义控件），未盲目点击"})
+                # 目标可能由上一动作渲染出来(真机:列表点「编辑」后编辑页才有「保存」)。
+                # 首屏没找到先保留占位,执行到这一步时按当时的页面文本重新解析。
+                executable_clicks.append({**action, "_lazy_click": True})
             elif resolved == text:
                 executable_clicks.append(action)
             else:
@@ -276,6 +295,11 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                                          "ok": None, "error": "未发现可稳定匹配的目标单据行，未盲目点击"}
                 action_results.append(_unresolved_on_timeout(structured_result))
             else:
+                if action.get("_lazy_click"):
+                    action, lazy_missing = _resolve_lazy_click(page, action, args)
+                    if lazy_missing:
+                        action_results.append(lazy_missing)
+                        continue
                 action_results.extend(replay(page, [action]))
         for result_row in action_results:
             if result_row.get("action") != "switch_tabs" or result_row.get("ok") is not None:
