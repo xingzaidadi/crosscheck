@@ -282,3 +282,25 @@ def test_leave_empty_becomes_precondition():
     intent = build_ui_intent(raw(steps_text="备注留空，点击提交"), "https://test.example")
     assert intent.missing_inputs == []
     assert any("留空" in line for line in intent.derived_preconditions)
+
+
+def test_validation_message_without_quotes_compiles():
+    """「提交后提示保存成功」这类无引号用例也要能提取校验文案。"""
+    intent = build_ui_intent(
+        raw(expected_text="点击提交后提示保存成功"), "https://test.example")
+    assert any(o.kind == "validation_message" and o.value == "保存成功"
+               for o in intent.oracles), intent.oracles
+
+
+def test_validation_message_with_colon_without_quotes():
+    intent = build_ui_intent(
+        raw(expected_text="点击保存，提示：名称为必填项"), "https://test.example")
+    assert any(o.kind == "validation_message" and o.value == "名称为必填项"
+               for o in intent.oracles), intent.oracles
+
+
+def test_validation_sentence_not_mistaken_for_message():
+    """「验证提示是否正确」是说明句,不能把「是否正确」当提示文案。"""
+    intent = build_ui_intent(
+        raw(expected_text="验证提示是否正确"), "https://test.example")
+    assert not any(o.kind == "validation_message" for o in intent.oracles), intent.oracles

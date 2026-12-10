@@ -80,6 +80,7 @@ def compile_case(case: dict[str, Any], suite: dict[str, Any], context: SuiteCont
         ui=dict(execution.get("ui") or {}),
         assertions=dict(engine_assertions),
         data_prep=list(execution.get("data_prep") or []),
+        manual_preconditions=list(execution.get("manual_preconditions") or []),
         steps=list(execution.get("steps") or []),
         cleanup=list(execution.get("cleanup") or (case.get("cleanup") or {}).get("targets") or []),
         allowed_tables=list(execution.get("allowed_tables") or []),

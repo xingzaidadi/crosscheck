@@ -74,6 +74,7 @@ class ExecSpec:
     inputs: dict[str, Any] = field(default_factory=dict)
     assertions: dict[str, Any] = field(default_factory=dict)  # {response:{status,body:{path:val}}, db:[{table,where,row_count,fields}]}
     data_prep: list[Any] = field(default_factory=list)        # 造前置状态的请求列表(每项同 request 结构)
+    manual_preconditions: list[Any] = field(default_factory=list)  # 需人工/脚本准备的前置(散文),不作为造数步骤执行,只进报告
     steps: list[Any] = field(default_factory=list)            # 可选·有序步骤流水线:造数/主动作(kind:action)/
                                                               #   审批(kind:approve)自由落位;配了它就不走常规 data_prep→action→approve 序
     cleanup: list[Any] = field(default_factory=list)          # 清理目标(按 marker 反删,子表在前):

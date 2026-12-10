@@ -146,6 +146,7 @@ def spec_to_testcase(spec) -> TestCase:
         "cleanup_targets": spec.cleanup,
         "approve": spec.approve,
         "data_prep": spec.data_prep,
+        "manual_preconditions": getattr(spec, "manual_preconditions", None) or [],
         "steps": getattr(spec, "steps", None) or [],
         "verify_poll": spec.verify_poll,
         "event_asserts": spec.assertions.get("events") or [],
@@ -263,9 +264,21 @@ def _do_login_as(c: _WriteCtx, la: dict) -> None:
     c.did.append(f"act-as 登录办理人 {actor},写动作会话已重绑")
 
 
+def _note_manual_precondition(c: _WriteCtx, text: Any) -> None:
+    """散文前置(如「表格中存在一条待审批单据」)不是造数步骤:记明需人工准备,
+    不阻断执行、也不冒充已造数。"""
+    value = str(text or "").strip()
+    if value:
+        c.did.append(f"人工前置条件(未自动造数,需人工/脚本准备): {value}")
+
+
 def _run_setup(c: _WriteCtx, step: dict) -> None:
     """一个造数/等库/抓库/换身份步骤;penv 同时进明细与前置原因。
-    login_as:按抓到的办理人换身份登录并重绑写动作会话(其余键走常规造数复合步)。"""
+    login_as:按抓到的办理人换身份登录并重绑写动作会话(其余键走常规造数复合步)。
+    非 dict 项是散文前置,记录后跳过(历史用例可能把它误放进 data_prep)。"""
+    if not isinstance(step, dict):
+        _note_manual_precondition(c, step)
+        return
     if step.get("login_as"):
         _do_login_as(c, step["login_as"])
         return
@@ -278,7 +291,10 @@ def _run_setup(c: _WriteCtx, step: dict) -> None:
 
 def _phase_data_prep(c: _WriteCtx) -> None:
     """前置造数:逐个发请求造出所需状态单;capture 把返回里的值(如单号)抓进 vars,
-    供主动作/审批/断言用 {{var}} 引用(状态守卫/流转/编辑类用例的前提)。"""
+    供主动作/审批/断言用 {{var}} 引用(状态守卫/流转/编辑类用例的前提)。
+    声明了但无法自动准备的散文前置,在明细里如实标注,便于人工补数据。"""
+    for text in (c.case.raw.get("manual_preconditions") or []):
+        _note_manual_precondition(c, text)
     for prep in (c.case.raw.get("data_prep") or []):
         _run_setup(c, prep)
 

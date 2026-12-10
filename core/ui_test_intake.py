@@ -65,6 +65,15 @@ VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "恢复为
                     "show", "visible", "display")
 ABSENCE_WORDS = ("不显示", "不可见", "不存在", "隐藏", "not visible", "hidden", "absent")
 QUOTED = re.compile(r"[“‘\"《【]([^”’\"》】]{1,80})[”’\"》】]")
+# 提示语后的文案:「提交后提示保存成功」「提示：名称为必填项」。
+# 引号里的文案优先;无引号的用例也常见,按提示词后的连续文本兜底。
+MESSAGE_AFTER = re.compile(
+    r"(?:提示|报错|错误信息|错误提示|警告)(?:信息|语|消息)?\s*[：:，,]?\s*"
+    r"([^\s，,。；;：:]{2,60})")
+# 兜底抽取时,以这些词开头的是说明/疑问句式,不是提示文案本身。
+_SENTENCE_PREFIXES = ("是否", "后", "时", "则", "即", "就", "应", "需",
+                      "正确", "准确", "符合", "无误", "有误", "正常", "异常")
+_GENERIC_MESSAGE_WORDS = {"错误", "提示", "警告", "报错", "信息", "消息", "文案"}
 # 提示语里出现的按钮/页签名不是"提示文案"本身,提取消息时剔掉。
 _MESSAGE_LABEL_WORDS = {
     "重试", "查询", "搜索", "确定", "取消", "返回", "编辑", "删除", "提交", "保存",
@@ -470,6 +479,15 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         if any(word in line for word in ("提示", "报错", "错误信息", "错误提示", "警告")):
             messages = [text.strip() for text in
                         re.findall(r"[“‘\"《【]([^”’\"》】]{2,60})[”’\"》】]", line)]
+            if not messages:
+                # 无引号的常见写法:取提示词后的连续文案,过滤说明/疑问句式与泛词。
+                for match in MESSAGE_AFTER.finditer(line):
+                    text = match.group(1).strip().rstrip("，,。；;.!！?？")
+                    if (not text or text in _MESSAGE_LABEL_WORDS
+                            or text in _GENERIC_MESSAGE_WORDS
+                            or text.startswith(_SENTENCE_PREFIXES)):
+                        continue
+                    messages.append(text)
             messages = [text for text in messages if text and text not in _MESSAGE_LABEL_WORDS]
             if messages:
                 intent.oracles.extend(

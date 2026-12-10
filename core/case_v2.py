@@ -70,6 +70,18 @@ def migrate_v1(case: dict[str, Any]) -> dict[str, Any]:
         "under_test": str(case.get("feature") or case.get("case_id")),
     })
     migrated.setdefault("preconditions", [])
+    if isinstance(migrated["preconditions"], str):
+        migrated["preconditions"] = [line.strip() for line in migrated["preconditions"].splitlines()
+                                     if line.strip()]
+    if not migrated["preconditions"]:
+        # v1 把前置放在 data.preconditions(import_casegen/import_suite 的写法);
+        # 统一提升到用例顶层,报告与执行投影都能看到。
+        data = case.get("data") if isinstance(case.get("data"), dict) else {}
+        inherited = data.get("preconditions") or data.get("preconditions_text")
+        if isinstance(inherited, str):
+            inherited = [line.strip() for line in inherited.splitlines() if line.strip()]
+        if inherited:
+            migrated["preconditions"] = [str(item) for item in inherited]
     action = first_action
     migrated["action"] = migrated.get("action") or {
         "capability": action.get("capability") or action.get("action_ref") or str(case.get("case_id")),
@@ -213,6 +225,46 @@ def content_hash(case: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+# 一个 dict 前置项要成为可执行 data_prep,必须携带造数语义的键;
+# 只有 object/state 之类描述的是业务状态(如「订单处于待审批」),不是请求步骤。
+PREP_STEP_KEYS = {"url", "method", "db_wait", "db_capture", "db_exec", "login_as",
+                  "capture", "capture_poll", "session", "base_url", "body", "headers"}
+
+
+def _manual_text(item: Any) -> str:
+    """前置项 → 报告里可读的一行文字。"""
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, dict):
+        text = str(item.get("text") or item.get("note") or item.get("desc")
+                   or item.get("description") or "").strip()
+        if text:
+            return text
+        parts = [str(value).strip() for value in item.values()
+                 if isinstance(value, (str, int, float)) and str(value).strip()]
+        if parts:
+            return " / ".join(parts)
+    return str(item or "").strip()
+
+
+def _split_preconditions(items: list[Any], *, dicts_need_keys: bool = True) -> tuple[list[dict], list[str]]:
+    """把前置条件拆成 (可执行造数步骤, 需人工准备的散文说明)。
+
+    preconditions 的契约是字符串清单(散文);散文不是请求步骤,不能进 data_prep,
+    否则执行侧会对字符串调 .get() 直接崩溃。dict 项仅在带造数键时视为步骤。
+    """
+    steps: list[dict] = []
+    manual: list[str] = []
+    for item in items or []:
+        if isinstance(item, dict) and (not dicts_need_keys or PREP_STEP_KEYS & set(item)):
+            steps.append(item)
+            continue
+        text = _manual_text(item)
+        if text:
+            manual.append(text)
+    return steps, list(dict.fromkeys(manual))
+
+
 def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
     """Project v2 into the current deterministic executor shape.
 
@@ -257,7 +309,15 @@ def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
     execution.setdefault("action_ref", str(action.get("capability") or ""))
     execution.setdefault("engine_assertions", projected["assertions"])
     execution.setdefault("assertion_bindings", bindings)
-    execution.setdefault("data_prep", list(case.get("preconditions") or []))
+    # 前置分流:dict 造数步骤进 data_prep;散文说明只进 manual_preconditions(报告可见),
+    # 绝不把字符串当步骤执行(否则 engine 对 str 调 .get() 崩溃,误判为 ENV_ERROR)。
+    authored_steps, authored_manual = _split_preconditions(
+        list(execution.get("data_prep") or []), dicts_need_keys=False)
+    prep_steps, manual = _split_preconditions(list(case.get("preconditions") or []))
+    execution["data_prep"] = authored_steps + prep_steps
+    manual = list(dict.fromkeys([*authored_manual, *manual]))
+    if manual:
+        execution["manual_preconditions"] = manual
     if isinstance(case.get("steps"), list):
         execution["steps"] = copy.deepcopy(case["steps"])
     projected["execution"] = execution
