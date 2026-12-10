@@ -349,3 +349,25 @@ def test_detail_phrase_after_listed_column_is_one_record_action():
     records = [item for item in intent.actions if item["action"] == "open_first_record"]
     assert records == [{"action": "open_first_record", "column": "成本测算编号"}], intent.actions
     assert not any(item["action"] == "click" for item in intent.actions), intent.actions
+
+
+# --- 「点击编辑」只是进入编辑页的导航:没有保存/提交不算写(真机 TC08) ---
+
+def test_click_edit_button_to_open_edit_page_is_read_only():
+    intent = build_ui_intent(
+        raw(steps_text="打开成本测算基线页面；点击“编辑”按钮",
+            expected_text="进入编辑页面"), BASELINE_ENTRY)
+    assert not intent.write_risk
+
+
+def test_edit_click_followed_by_save_stays_write():
+    intent = build_ui_intent(
+        raw(steps_text="点击“编辑”按钮；修改后保存", expected_text="保存成功"), BASELINE_ENTRY)
+    assert intent.write_risk
+
+
+def test_edit_click_alone_is_read_only_navigation():
+    """点击编辑只是打开编辑表单/弹窗,不落库;预期字段内容属只读检查。"""
+    intent = build_ui_intent(
+        raw(steps_text="点击“编辑”按钮", expected_text="弹窗出现"), BASELINE_ENTRY)
+    assert not intent.write_risk

@@ -286,6 +286,9 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                 result_row["diagnostic_only"] = True
                 result_row["error"] = "业务状态分组已由状态断言验证；页面无独立页签不阻塞执行"
         action_results += skipped_actions
+        # 点击可能触发 SPA 路由跳转,新页先渲染「加载中...」;不等渲染完就断言
+        # 会把还在 loading 的页面判 FAIL(真机 TC08 点「编辑」进编辑页)。
+        _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
         pause(page, WAIT.settle)
         after = case_dir / "after.png"
         page.screenshot(path=str(after), full_page=True)

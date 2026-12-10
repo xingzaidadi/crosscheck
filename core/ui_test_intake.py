@@ -28,6 +28,9 @@ _WRITE_TERMS = tuple(_SEMANTICS.get("write_terms") or (
 ))
 WRITE_ACTION = re.compile(r"(?:点击|选择|执行|调用|进行|填写|修改|确认|操作|批量)?\s*(?:" + "|".join(map(re.escape, _WRITE_TERMS)) + r")")
 _EDIT_PAGE_PHRASES = re.compile(r"编辑页|可编辑|编辑状态|编辑中|编辑栏|编辑模式")
+# 打开编辑页的点击式导航:只进入编辑表单,不落库。
+_EDIT_NAV_CLICK = re.compile(
+    r"(?:点击|单击)\s*[“”\"'「」]?编辑[“”\"'「」]?\s*(?:按钮|链接|图标)?")
 
 
 def _normalize_quotes(text: str) -> str:
@@ -60,7 +63,12 @@ def _strip_read_clauses(text: str) -> str:
 def _write_risk(text: str) -> bool:
     """按「可执行的动作子句」判写风险,而不是扫整段原文。"""
     scan = _strip_read_clauses(_write_scan_text(text))
-    return bool(WRITE_ACTION.search(scan))
+    if not WRITE_ACTION.search(scan):
+        return False
+    # 「点击‘编辑’按钮」只是打开编辑表单的导航(真机 TC08),点击本身不落库。
+    # 只有扫描结果中还存在其他写动作(保存/提交/删除…)时才按写保护拦截。
+    residual = _EDIT_NAV_CLICK.sub(" ", scan)
+    return bool(residual.strip(" \t\r\n；;，,。、"))
 VISIBILITY_WORDS = ("显示", "可见", "存在", "出现", "展示", "恢复为", "回到", "处于", "激活",
                     "show", "visible", "display")
 ABSENCE_WORDS = ("不显示", "不可见", "不存在", "隐藏", "not visible", "hidden", "absent")
