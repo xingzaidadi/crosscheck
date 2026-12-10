@@ -144,6 +144,9 @@ class UiIntent:
     missing_inputs: list[str] = field(default_factory=list)
     filled_inputs: list[str] = field(default_factory=list)
     derived_preconditions: list[str] = field(default_factory=list)
+    # P0-4 编译告警:文本里能看出操作/断言意图,却没编译出对应动作或断言的条目。
+    # 报告必须可枚举,不能静默执行后假装一切正常。
+    low_confidence: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -451,6 +454,53 @@ def _page_url(base_url: str, text: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{_deployment_prefix(base_url, value)}{value}"
 
 
+_ACTION_CUE = re.compile(
+    r"点击|单击|输入|填写|填入|录入|选择|切换|勾选|选中|取消勾选|翻页|分页|进入详情|打开详情|查看详情")
+
+
+def _action_matches_line(action: dict, line: str) -> bool:
+    """该动作是否就是这一步骤行编译出来的(用于识别「有意图但没动作」)。"""
+    kind = str(action.get("action") or "")
+    if kind == "click":
+        return bool(action.get("text")) and str(action["text"]) in line
+    if kind in {"text", "select", "date", "radio", "search_select", "grid_cell",
+                "cascader", "check_cascader", "check", "uncheck", "upload", "frame_fill"}:
+        label = str(action.get("label") or action.get("column") or "")
+        return bool(label) and label in line
+    if kind == "open_first_record":
+        return ("详情" in line or "首条" in line or "第一条" in line
+                or (bool(action.get("column")) and str(action["column"]) in line))
+    if kind in {"select_row", "select_first_row"}:
+        return "勾选" in line or "选中" in line
+    if kind == "go_to_page":
+        return "翻页" in line or "分页" in line or "页" in line
+    if kind == "switch_tabs":
+        return ("页签" in line or "选项卡" in line
+                or any(str(label) in line for label in action.get("labels") or []))
+    if kind == "prepare_filter":
+        return "筛选" in line or "过滤" in line
+    return False
+
+
+def _low_confidence(intent: UiIntent) -> list[dict]:
+    """枚举可疑编译结果:动作没解析出来、输入缺值、预期没变成断言。"""
+    warnings: list[dict] = []
+    for line in _lines(intent.source_steps):
+        if not _ACTION_CUE.search(line):
+            continue
+        if any(_action_matches_line(action, line) for action in intent.actions):
+            continue
+        warnings.append({"kind": "action_unmatched", "line": line,
+                         "message": "步骤含操作意图，但未编译出对应动作"})
+    for line in intent.missing_inputs:
+        warnings.append({"kind": "missing_input", "line": line,
+                         "message": "输入步骤缺少取值，回放不会执行"})
+    for line in intent.unresolved_expectations:
+        warnings.append({"kind": "expectation_unresolved", "line": line,
+                         "message": "预期未解析成可执行断言"})
+    return warnings
+
+
 def build_ui_intent(raw_case, base_url: str) -> UiIntent:
     steps = _normalize_quotes(raw_case.steps_text)
     expected = _normalize_quotes(raw_case.expected_text)
@@ -555,7 +605,7 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
         # 分页预期可能把"第 N 页"和"每页 M 条"写在同一行。旧逻辑第二条规则
         # 命中后直接 continue,同行的页码断言被整条丢弃;这里一次拆成两个 Oracle。
         page_no = re.search(r"第\s*(\d+)\s*页", line)
-        size_hit = re.search(r"(?:每页|分页默认)\s*(\d+)|(\d+)\s*条\s*/\s*页", line)
+        size_hit = re.search(r"(?:每页|分页默认)(?:显示|展示|为|是)?\s*(\d+)|(\d+)\s*条\s*/\s*页", line)
         if page_no or size_hit or "分页重置" in line:
             page_value = page_no.group(1) if page_no else ("1" if "分页重置" in line else "")
             size_value = (size_hit.group(1) or size_hit.group(2)) if size_hit else ""
@@ -594,6 +644,7 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
             continue
         intent.unresolved_expectations.append(line)
     _bind_test_data(intent, parse_test_data(getattr(raw_case, "test_data", "") or ""), steps)
+    intent.low_confidence = _low_confidence(intent)
     return intent
 
 

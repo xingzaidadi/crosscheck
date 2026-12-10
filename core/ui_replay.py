@@ -17,6 +17,7 @@ from core.observability import configure as _configure_log, swallowed_snapshot, 
 from core.api_events import ApiEventCollector  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
 from core.ui_actions import replay  # noqa: E402
+from core.ui_record import load_recorded  # noqa: E402
 from core.ui_heal import resolve_input  # noqa: E402
 from core.business_skill import match_skill  # noqa: E402
 from core.asset_pipeline import create_candidate  # noqa: E402
@@ -24,6 +25,10 @@ from core.asset_pipeline import record_replay  # noqa: E402
 from core.asset_store import AssetStore  # noqa: E402
 from core.ui_test_intake import build_ui_intent, validate_intake  # noqa: E402
 from core.wait_policy import WAIT, pause  # noqa: E402
+from core.ui_post_conditions import (  # noqa: E402
+    infer_action_post_conditions,
+    wait_post_conditions,
+)
 from core.browser_session import open_browser  # noqa: E402
 from core.write_policy import validate_write_policy, parse_write_scope  # noqa: E402
 from core.ui_fixture_lifecycle import cleanup_fixtures  # noqa: E402
@@ -134,6 +139,15 @@ def _unresolved_on_timeout(result: dict[str, Any]) -> dict[str, Any]:
         return {**result, "ok": None,
                 "error": f"动作超时未完成，无法量测：{str(result.get('error') or '')[:160]}"}
     return result
+
+
+def _post_conditions_for(page: Any, action: dict[str, Any], expected_text: str,
+                         args: Any) -> list[dict[str, Any]] | None:
+    """动作后置条件等待(P0-2):按语义推断后等 URL/弹窗/文案/DOM 稳定。"""
+    conditions = infer_action_post_conditions(action, expected_text)
+    if not conditions:
+        return None
+    return wait_post_conditions(page, conditions, min(int(args.timeout_ms), 8000))
 
 
 def _decide_verdict(*, technical: str, missing_inputs: list[str], action_unresolved: bool,
@@ -265,8 +279,45 @@ def _source_offset(action: dict[str, Any], steps: str) -> int:
     return -1
 
 
+def _recorded_asset_path(raw_case, args) -> Path | None:
+    """解析用例声明的录制资产:绝对路径,或相对 workspace / 仓库根。"""
+    recorded = str(getattr(raw_case, "recorded", "") or "").strip()
+    if not recorded:
+        return None
+    path = Path(recorded)
+    if path.is_absolute():
+        return path if path.is_file() else None
+    for candidate in (Path(args.workspace) / path, ROOT / path, path):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _load_recorded_asset(raw_case, args) -> dict | None:
+    """读取录制资产;资产损坏/版本不符时记录并返回 None(退回散文编译,不静默回放)。"""
+    path = _recorded_asset_path(raw_case, args)
+    if path is None:
+        return None
+    try:
+        return load_recorded(path)
+    except Exception as exc:  # noqa: BLE001  坏资产只记日志,不阻断整批用例
+        observe_swallowed("ui_replay.load_recorded", exc)
+        return None
+
+
 def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
     intent = build_ui_intent(raw_case, args.url)
+    recorded_asset = _load_recorded_asset(raw_case, args)
+    if recorded_asset is not None:
+        steps = [dict(item) for item in recorded_asset.get("steps") or []]
+        if steps:
+            # P0-1:录制资产优先于散文编译——回放完全不依赖用例文本启发式。
+            # 散文里的动作/缺值告警随之作废;预期断言仍按用例原文判定。
+            intent.actions = steps
+            intent.write_risk = bool(intent.write_risk or recorded_asset.get("write_risk"))
+            intent.missing_inputs = []
+            intent.low_confidence = [item for item in intent.low_confidence
+                                     if item.get("kind") == "expectation_unresolved"]
     skill = getattr(args, "business_skill", None) or match_skill(args.workspace, args.url)
     page_model = skill.page_model(args.url) if skill else {}
     skill_assertions = skill.assertions() if skill else {}
@@ -379,6 +430,10 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                                          "ok": None, "error": "未发现可稳定匹配的目标单据行，未盲目点击"}
                 action_results.append(_unresolved_on_timeout(structured_result))
                 previous_click = False
+                if structured_result.get("ok") is not False:
+                    post = _post_conditions_for(page, action, expected_text, args)
+                    if post:
+                        action_results[-1]["post_conditions"] = post
             else:
                 if action.get("_lazy_click"):
                     action, lazy_missing = _resolve_lazy_click(page, action, args)
@@ -386,9 +441,14 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                         action_results.append(lazy_missing)
                         previous_click = True
                         continue
-                action_results.extend(replay(page, [action]))
+                rows = replay(page, [action])
+                action_results.extend(rows)
                 if action.get("action") == "text":
                     _reinforce_text(page, action, args)
+                if rows and rows[-1].get("ok") is not False:
+                    post = _post_conditions_for(page, action, expected_text, args)
+                    if post:
+                        rows[-1]["post_conditions"] = post
                 previous_click = True
         for result_row in action_results:
             if result_row.get("action") != "switch_tabs" or result_row.get("ok") is not None:
@@ -402,7 +462,12 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
         # 点击可能触发 SPA 路由跳转,新页先渲染「加载中...」;不等渲染完就断言
         # 会把还在 loading 的页面判 FAIL(真机 TC08 点「编辑」进编辑页)。
         _wait_for_rendered(page, min(int(args.timeout_ms), 8000))
-        pause(page, WAIT.settle)
+        # 末动作若已由后置条件等到 DOM 静默/弹窗关闭,截图前不必再固定 settle。
+        last_post = (action_results[-1].get("post_conditions") if action_results else None) or []
+        settled = any(item.get("kind") in {"dom_idle", "dialog_closed"} and item.get("ok")
+                      for item in last_post)
+        if not settled:
+            pause(page, WAIT.settle)
         after = case_dir / "after.png"
         page.screenshot(path=str(after), full_page=True)
         (case_dir / "page.html").write_text(page.content(), encoding="utf-8")

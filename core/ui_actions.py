@@ -376,6 +376,80 @@ def _check_cascader(page, a, ui) -> str:
     return "unverifiable"
 
 
+_LABEL_STRATEGIES = {"form-item", "label-for", "label-sibling"}
+
+
+def _resolve_recorded(page, locators: list[dict], ui=None, llm_resolver=None):
+    """按录制定位链重定位控件:角色+名称 → label → placeholder → 文本 → CSS。
+
+    返回 (locator, 策略名)。label 只在真正的标签策略命中时算数(resolve_input 内部的
+    placeholder 兜底与 placeholder 定位链同源,留到 placeholder 那一级再试)。
+    有 label 时 placeholder 不作为回放策略——标签失效时它同样容易误命中,直接退 CSS 兜底。
+    """
+    ui = ui or DEFAULT_UI
+    has_label = any(str(item.get("by")) == "label" for item in locators or [])
+    for item in locators or []:
+        by = str(item.get("by") or "")
+        try:
+            if by == "label":
+                candidate, strat = resolve_input(page, str(item.get("text") or ""), ui, llm_resolver)
+                if candidate is None or strat not in _LABEL_STRATEGIES:
+                    continue
+                locator = candidate
+            elif by == "placeholder":
+                if has_label:
+                    continue
+                locator = page.get_by_placeholder(str(item.get("text") or ""), exact=False).first
+            elif by == "role":
+                role = str(item.get("role") or "button")
+                name = str(item.get("name") or "")
+                locator = (page.get_by_role(role, name=name).first if name
+                           else page.get_by_role(role).first)
+            elif by == "text":
+                locator = page.get_by_text(str(item.get("text") or ""), exact=True).first
+            elif by == "css":
+                selector = str(item.get("selector") or "")
+                if not selector:
+                    continue
+                locator = page.locator(selector).first
+            else:
+                continue
+            if locator.count() and locator.is_visible():
+                return locator, by
+        except Exception as exc:  # noqa: BLE001  某级策略探测失败,继续下一级
+            observe_swallowed("ui_actions._resolve_recorded", exc)
+    return None, ""
+
+
+def _recorded(page, a, ui=None, llm_resolver=None) -> dict:
+    """回放录制动作(click/fill/select/check/uncheck);返回 {"locator": 命中的策略名}。"""
+    op = str(a.get("op") or "click")
+    locator, by = _resolve_recorded(page, a.get("locators") or [], ui, llm_resolver)
+    if locator is None:
+        target = str(a.get("target") or "")
+        if op == "click" and target:
+            _click(page, {"text": target}, ui or DEFAULT_UI)
+            return {"locator": "text"}
+        raise RuntimeError(f"录制动作找不到定位目标：{a.get('locators')!r}"[:160])
+    if op == "click":
+        locator.click(timeout=5000)
+    elif op in ("fill", "text"):
+        locator.fill(str(a.get("value") or ""), timeout=5000)
+    elif op == "select":
+        value = str(a.get("value") or "")
+        try:
+            locator.select_option(label=value, timeout=5000)
+        except Exception:  # noqa: BLE001  可见文本不匹配时按 value 选
+            locator.select_option(value=value, timeout=5000)
+    elif op == "check":
+        locator.check(timeout=5000)
+    elif op == "uncheck":
+        locator.uncheck(timeout=5000)
+    else:
+        raise RuntimeError(f"未知录制操作 {op}")
+    return {"locator": by}
+
+
 def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None) -> list[dict]:
     """按 page_model 回放一串语义动作,返回每步 {action, target, ok, error}。失败不中断,留给自愈/记账。
     llm_resolver 可选:确定性定位失败时交 LLM 重解析(由 skill 的会话 LLM 注入),命中记 heal=llm。"""
@@ -410,6 +484,8 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 _grid_cell(page, a["column"], a.get("value", ""), ui, int(a.get("row", 0)))
             elif act == "click":
                 _click(page, a, ui)
+            elif act == "recorded":
+                row_extra = _recorded(page, a, ui, llm_resolver)
             elif act == "fill":
                 # 按 placeholder/selector 直填(搜索框等无 label 的输入);清空后填
                 if a.get("placeholder"):

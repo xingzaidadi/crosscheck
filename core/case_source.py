@@ -49,6 +49,9 @@ COLUMN_MAP = {
     "risk": "risk",
     "风险": "risk",
     "风险点": "risk",
+    "recorded": "recorded",
+    "录制": "recorded",
+    "录制资产": "recorded",
 }
 
 
@@ -68,6 +71,7 @@ class RawCase:
     role: str = ""
     test_data: str = ""
     risk: str = ""
+    recorded: str = ""      # 录制资产路径(相对 workspace 或绝对),优先于散文编译的 actions
     row: int = 0            # 源文件行号/序号,便于回溯
 
     @property
