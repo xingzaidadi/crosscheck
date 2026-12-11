@@ -1,0 +1,64 @@
+schema_version: 2
+case_id: EBY-RO-03
+title: 全部筛选打开筛选抽屉
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 点击全部筛选打开筛选抽屉,抽屉内有取消与确定
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: 全部筛选
+oracles:
+- id: A-001
+  subject: 筛选抽屉
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击全部筛选打开筛选抽屉
+  exec:
+    kind: dialog_open
+    expected: true
+- id: A-002
+  subject: 筛选抽屉按钮
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选抽屉展示取消与确定按钮
+  exec:
+    kind: visible_fields
+    fields:
+    - 取消
+    - 确定
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 打开筛选抽屉后页面仍正常
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击“全部筛选”。'
+  expected: '点击全部筛选打开筛选抽屉
+
+    筛选抽屉展示取消与确定按钮
+
+    打开筛选抽屉后页面仍正常'

@@ -1,0 +1,158 @@
+schema_version: 2
+case_id: EBY-XL-01
+title: 按需求单号筛选——页面/接口/数据库三层一致
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 按需求单号筛选后页面仅剩目标记录,接口与数据库取值一致
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 需求管理列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: REQ2026121100013
+  proof: ui
+  strength: L2
+  source: 筛选框保留输入的需求单号
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: REQ2026121100013
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 按需求单号筛选后结果只剩目标需求
+  exec:
+    kind: grid_row_count
+    value: 1
+    expected: true
+- id: A-004
+  subject: 筛选结果
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果展示需求名称与需求状态
+  exec:
+    kind: visible_fields
+    fields:
+    - 消息测试驳回
+    - 受理中
+- id: A-005
+  subject: 接口请求参数
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 列表查询接口携带 keyword 与每页条数
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /demand/api/demand/page
+    expected_params:
+      keyword: REQ2026121100013
+      pageSize: 10
+- id: A-006
+  subject: 接口首条记录需求单号
+  operator: equals
+  expected: REQ2026121100013
+  proof: api
+  strength: L3
+  source: 列表接口第一条记录需求单号与筛选值一致
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.records.0.demandRequestCode
+- id: A-007
+  subject: 接口总条数
+  operator: equals
+  expected: 1
+  proof: api
+  strength: L3
+  source: 列表接口总条数为 1
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.total
+- id: A-008
+  subject: 数据库需求单标题
+  operator: equals
+  expected: 消息测试驳回
+  proof: db
+  strength: L3
+  source: 数据库需求单标题与页面一致
+  exec:
+    kind: db_scalar
+    db: ebuy_demand
+    table: demand_request
+    column: request_title
+    where:
+      demand_request_code: REQ2026121100013
+- id: A-009
+  subject: 数据库记录
+  operator: equals
+  expected: true
+  proof: db
+  strength: L3
+  source: 数据库存在该需求单记录
+  exec:
+    kind: db_row_exists
+    db: ebuy_demand
+    table: demand_request
+    where:
+      demand_request_code: REQ2026121100013
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ2026121100013。
+
+    3. 点击“查询”。'
+  expected: '需求管理列表页正常加载
+
+    筛选框保留输入的需求单号
+
+    按需求单号筛选后结果只剩目标需求
+
+    筛选结果展示需求名称与需求状态
+
+    列表查询接口携带 keyword 与每页条数
+
+    列表接口第一条记录需求单号与筛选值一致
+
+    列表接口总条数为 1
+
+    数据库需求单标题与页面一致
+
+    数据库存在该需求单记录'

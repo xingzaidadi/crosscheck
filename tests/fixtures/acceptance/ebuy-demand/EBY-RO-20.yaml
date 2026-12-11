@@ -1,0 +1,71 @@
+schema_version: 2
+case_id: EBY-RO-20
+title: 筛选结果页分页与输入保持
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 筛选结果页保留关键字,每页条数仍为 10
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果页每页条数仍为 10
+  exec:
+    kind: page_size
+    value: 10
+    expected: true
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果页展示目标需求
+  exec:
+    kind: grid_row_count
+    value: 1
+    expected: true
+- id: A-003
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: REQ2026121100013
+  proof: ui
+  strength: L2
+  source: 筛选结果页保留需求单号
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: REQ2026121100013
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ2026121100013。
+
+    3. 点击“查询”。'
+  expected: '筛选结果页每页条数仍为 10
+
+    筛选结果页展示目标需求
+
+    筛选结果页保留需求单号'

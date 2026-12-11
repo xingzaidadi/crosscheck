@@ -1,0 +1,68 @@
+schema_version: 2
+case_id: EBY-RO-06
+title: 翻到第 2 页再返回第 1 页
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 翻页后可返回第 1 页,分页与条数正确
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: go_to_page
+  value: 2
+- action: go_to_page
+  value: 1
+oracles:
+- id: A-001
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 返回第 1 页后分页控件显示第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+    expected: true
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 返回第 1 页后展示 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 返回第 1 页后列表页正常
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击第 2 页。
+
+    3. 点击第 1 页。'
+  expected: '返回第 1 页后分页控件显示第 1 页
+
+    返回第 1 页后展示 10 条需求
+
+    返回第 1 页后列表页正常'

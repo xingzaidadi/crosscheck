@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: EBY-XL-03
+title: 筛选触发列表查询并返回 1 条
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 筛选触发列表查询接口成功,返回总条数 1
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 接口请求
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 筛选触发列表查询接口且返回成功
+  exec:
+    kind: api_request
+    method: POST
+    path_template: /demand/api/demand/page
+    expect_success: true
+- id: A-002
+  subject: 接口总条数
+  operator: equals
+  expected: 1
+  proof: api
+  strength: L3
+  source: 筛选后接口总条数为 1
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.total
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后页面展示目标需求
+  exec:
+    kind: grid_row_count
+    value: 1
+    expected: true
+- id: A-004
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: REQ2026121100013
+  proof: ui
+  strength: L2
+  source: 筛选框保留需求单号
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: REQ2026121100013
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ2026121100013。
+
+    3. 点击“查询”。'
+  expected: '筛选触发列表查询接口且返回成功
+
+    筛选后接口总条数为 1
+
+    筛选后页面展示目标需求
+
+    筛选框保留需求单号'

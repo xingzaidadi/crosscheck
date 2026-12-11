@@ -1,0 +1,64 @@
+schema_version: 2
+case_id: EBY-RO-02
+title: 空条件查询保持列表
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 不输入条件点击查询,列表刷新后仍停留第 1 页且展示 10 条
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击查询后列表页仍正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击查询后仍展示 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-003
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击查询后停留在第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+    expected: true
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 不输入条件,点击“查询”。'
+  expected: '点击查询后列表页仍正常加载
+
+    点击查询后仍展示 10 条需求
+
+    点击查询后停留在第 1 页'

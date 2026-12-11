@@ -1,0 +1,82 @@
+schema_version: 2
+case_id: EBY-XL-10
+title: 详情名称页面/接口/数据库一致
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 需求名称在详情页、详情接口、数据库三处一致
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入需求详情页
+  exec:
+    kind: detail_page
+    value: 详情
+- id: A-002
+  subject: 详情头部
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示需求名称
+  exec:
+    kind: visible_fields
+    fields:
+    - 消息测试驳回
+- id: A-003
+  subject: 详情接口需求名称
+  operator: equals
+  expected: 消息测试驳回
+  proof: api
+  strength: L3
+  source: 详情接口返回需求名称与页面一致
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.requestTitle
+- id: A-004
+  subject: 数据库需求名称
+  operator: equals
+  expected: 消息测试驳回
+  proof: db
+  strength: L3
+  source: 数据库需求名称与页面一致
+  exec:
+    kind: db_scalar
+    db: ebuy_demand
+    table: demand_request
+    column: request_title
+    where:
+      demand_request_code: REQ2026121100013
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '进入需求详情页
+
+    详情页展示需求名称
+
+    详情接口返回需求名称与页面一致
+
+    数据库需求名称与页面一致'

@@ -1,0 +1,64 @@
+schema_version: 2
+case_id: EBY-RO-05
+title: 分页切换到第 2 页
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 点击第 2 页后分页显示 2,并展示 10 条数据
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: go_to_page
+  value: 2
+oracles:
+- id: A-001
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击第 2 页后分页控件显示第 2 页
+  exec:
+    kind: pagination_page
+    value: '2'
+    expected: true
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 第 2 页展示 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 翻页后列表页正常加载
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击分页第 2 页。'
+  expected: '点击第 2 页后分页控件显示第 2 页
+
+    第 2 页展示 10 条需求
+
+    翻页后列表页正常加载'

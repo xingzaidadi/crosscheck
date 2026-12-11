@@ -1,0 +1,72 @@
+schema_version: 2
+case_id: EBY-RO-16
+title: 筛选后点击需求单号进入详情
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 筛选后点击唯一结果的需求单号进入详情页
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后点击需求单号进入详情页
+  exec:
+    kind: detail_page
+    value: 详情
+- id: A-002
+  subject: 详情头部
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后详情页展示目标需求单号
+  exec:
+    kind: visible_fields
+    fields:
+    - REQ2026121100013
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后需求详情页正常加载
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ2026121100013。
+
+    3. 点击“查询”。
+
+    4. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '筛选后点击需求单号进入详情页
+
+    筛选后详情页展示目标需求单号
+
+    筛选后需求详情页正常加载'

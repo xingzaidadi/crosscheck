@@ -1,0 +1,100 @@
+schema_version: 2
+case_id: EBY-XL-09
+title: 详情页与数据库备注/状态一致
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 详情接口/数据库备注为 1、状态为 ACCEPTING,数据库存在该记录
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 数据库需求单备注
+  operator: equals
+  expected: '1'
+  proof: db
+  strength: L3
+  source: 数据库需求单备注为 1
+  exec:
+    kind: db_scalar
+    db: ebuy_demand
+    table: demand_request
+    column: remarks
+    where:
+      demand_request_code: REQ2026121100013
+- id: A-002
+  subject: 数据库需求单状态
+  operator: equals
+  expected: ACCEPTING
+  proof: db
+  strength: L3
+  source: 数据库需求单状态为 ACCEPTING
+  exec:
+    kind: db_scalar
+    db: ebuy_demand
+    table: demand_request
+    column: request_status
+    where:
+      demand_request_code: REQ2026121100013
+- id: A-003
+  subject: 数据库记录
+  operator: equals
+  expected: true
+  proof: db
+  strength: L3
+  source: 数据库存在该需求单记录
+  exec:
+    kind: db_row_exists
+    db: ebuy_demand
+    table: demand_request
+    where:
+      demand_request_code: REQ2026121100013
+- id: A-004
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入需求详情页
+  exec:
+    kind: detail_page
+    value: 详情
+- id: A-005
+  subject: 基本信息
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示备注为 1
+  exec:
+    kind: visible_fields
+    fields:
+    - 备注
+    - '1'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '数据库需求单备注为 1
+
+    数据库需求单状态为 ACCEPTING
+
+    数据库存在该需求单记录
+
+    进入需求详情页
+
+    详情页展示备注为 1'

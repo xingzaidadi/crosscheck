@@ -1,0 +1,118 @@
+schema_version: 2
+case_id: EBY-RO-01
+title: 需求管理列表默认渲染
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 需求管理列表默认展示表头、10 条数据、分页与筛选入口
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+oracles:
+- id: A-001
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 需求管理列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表表头
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 列表展示需求单号/需求名称/状态/组织/部门/实际需求人/提单人/采购场景/操作 9 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 需求单号
+    - 需求名称
+    - 需求状态
+    - 采购组织
+    - 需求部门
+    - 实际需求人
+    - 提单人
+    - 采购场景
+    - 操作
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 默认每页展示 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-004
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示当前第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+    expected: true
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+    expected: true
+- id: A-006
+  subject: 选中行数
+  operator: equals
+  expected: 0
+  proof: ui
+  strength: L2
+  source: 默认未勾选任何需求
+  exec:
+    kind: selected_row_count
+    value: 0
+- id: A-007
+  subject: 筛选抽屉
+  operator: equals
+  expected: false
+  proof: ui
+  strength: L2
+  source: 默认不展示筛选抽屉
+  exec:
+    kind: dialog_open
+    expected: false
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 1. 打开需求管理列表。
+  expected: '需求管理列表页正常加载
+
+    列表展示需求单号/需求名称/状态/组织/部门/实际需求人/提单人/采购场景/操作 9 列
+
+    默认每页展示 10 条需求
+
+    分页控件显示当前第 1 页
+
+    分页控件显示每页 10 条
+
+    默认未勾选任何需求
+
+    默认不展示筛选抽屉'
