@@ -82,6 +82,43 @@ def _compiled_request(plan, args, workspace, run_id) -> SimpleNamespace:
     )
 
 
+# 编译诊断里这些码意味着"照此执行得到的结论不可解释":带病执行只会产出
+# 一条看似确定、实则落错位置的红/绿。ROUTED_* / NEEDS_CONFIG / WEAK_SCOPE
+# 不阻断——前两者是路由与配置提示,弱断言由 oracle 门禁兜底(永不能单独判绿)。
+BLOCKING_ISSUE_CODES = {
+    "NEEDS_VALUE", "COMPOUND_STEP", "LOST_LITERAL", "NOT_OBSERVABLE",
+    "NAVIGATION_UNRESOLVED", "NEEDS_CAPABILITY", "WRITE_CASE",
+}
+
+
+def _blocking_issues(case: dict, *, allow_write: bool, write_scope: str) -> list[dict]:
+    blocking: list[dict] = []
+    for issue in case.get("issues") or []:
+        if not isinstance(issue, dict):
+            continue
+        code = str(issue.get("code") or "")
+        if code not in BLOCKING_ISSUE_CODES:
+            continue
+        # 写用例本身不是缺陷;只有未显式授权 + 限定范围时才阻断。
+        if code == "WRITE_CASE" and allow_write and write_scope:
+            continue
+        blocking.append(issue)
+    return blocking
+
+
+def _needs_input_result(case_id: str, title: str, run_id: str,
+                        blocking: list[dict]) -> dict:
+    reason = "；".join(
+        f"{item.get('code')}: {item.get('message')}" for item in blocking)
+    return {
+        "case_id": case_id, "title": title, "status": "NEEDS_INPUT",
+        "run_id": run_id, "error": reason,
+        "execution": {"status": "NEEDS_INPUT", "actions": [], "assertions": [],
+                      "error": reason, "duration_s": 0},
+        "issues": blocking,
+    }
+
+
 def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     """Run compiled v2 cases straight from their steps/oracles (no prose pass)."""
     cases = load_compiled_cases(args.cases)
@@ -109,13 +146,23 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     results: list[dict] = []
     report_cases: list[dict] = []
     confirmations = load_confirmations(getattr(args, "confirmations", None))
+    gated = 0
     for index, (case, plan) in enumerate(zip(cases, plans), start=1):
         case_id = str(case.get("case_id") or f"case-{index}")
         run_id = f"{report_dir.name}-{index:03d}-{case_id.replace('/', '-')}"
-        result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
-        result["case_id"] = case_id
-        result["title"] = plan.title
-        trace_rel = _stash_evidence(result, report_dir, case_id)
+        blocking = [] if getattr(args, "allow_unresolved", False) else _blocking_issues(
+            case, allow_write=bool(args.allow_write), write_scope=str(args.write_scope or ""))
+        if blocking:
+            # 编译已判定"这条不能可靠执行":直接给结构化问题,不打开浏览器,
+            # 不把落错位置的观察包装成 PASS/FAIL。
+            gated += 1
+            result = _needs_input_result(case_id, plan.title, run_id, blocking)
+            trace_rel = ""
+        else:
+            result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
+            result["case_id"] = case_id
+            result["title"] = plan.title
+            trace_rel = _stash_evidence(result, report_dir, case_id)
         result["trace"] = trace_rel
         results.append(result)
         report_cases.append(to_report_case(case, result, trace_rel=trace_rel,
@@ -134,6 +181,7 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         "total": len(report_cases),
         "pass": verdicts.count("PASS"),
         "fail": verdicts.count("FAIL"),
+        "needs_input": gated,
         "skip": len(verdicts) - verdicts.count("PASS") - verdicts.count("FAIL"),
         "cases": report_cases,
         "results": results,
@@ -301,6 +349,8 @@ def main() -> int:
     parser.add_argument("--no-persist", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--allow-unresolved", action="store_true",
+                        help="编译诊断命中阻断项时仍强行执行(默认转 NEEDS_INPUT)")
     parser.add_argument("--confirmations",
                         help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
     args = parser.parse_args()
