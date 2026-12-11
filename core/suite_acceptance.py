@@ -1,0 +1,141 @@
+"""验收自检:把一次 case-run 的 summary 判成"可否交付"。
+
+运行质量分衡量"跑得好不好";验收自检回答另一个问题——"这次结果能不能当作
+验收结论"。两者都不能用业务通过率代替:失败的用例必须拒收,未执行的用例
+只能算不确定,弱断言和不可判定预期不能让 PASS 混过去。
+
+纯函数输入 summary dict,输出稳定 JSON,便于报告落盘与 CI 断言。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+_EXECUTED_FAIL = {"FAILED", "ENV_ERROR", "ERROR"}
+_BLOCKED = {"BLOCKED", "AUTH_REQUIRED", "AUTH_UNCERTAIN", "SKIPPED", "SKIPPED_NEEDS_AUTH",
+            "SKIPPED_UNKNOWN_STATE", "NOT_RUN", "UNKNOWN"}
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _expected_ids(results: list[dict], statuses: set[str], limit: int = 5) -> str:
+    ids = [str(row.get("case_id") or row.get("title") or "")
+           for row in results
+           if isinstance(row, dict) and str(row.get("status") or "").upper() in statuses]
+    ids = [item for item in ids if item]
+    if not ids:
+        return ""
+    shown = ", ".join(ids[:limit])
+    return shown if len(ids) <= limit else f"{shown} 等 {len(ids)} 条"
+
+
+def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> dict:
+    """返回 {verdict, reasons, metrics};verdict ∈ PASS/FAIL/INCONCLUSIVE。"""
+    summary = summary or {}
+    results = [row for row in (summary.get("results") or []) if isinstance(row, dict)]
+    coverage = summary.get("coverage") if isinstance(summary.get("coverage"), dict) else {}
+    expectations = (coverage.get("expectations")
+                    if isinstance(coverage.get("expectations"), dict) else {})
+    quality = summary.get("run_quality") if isinstance(summary.get("run_quality"), dict) else {}
+    facts = quality.get("facts") if isinstance(quality.get("facts"), dict) else {}
+
+    cases = _int(summary.get("total")) or len(results)
+    passed = _int(summary.get("pass"))
+    failed = _int(summary.get("fail"))
+    needs_input = _int(summary.get("needs_input"))
+    skipped = _int(summary.get("skip"))
+
+    strict_oracles = _int(coverage.get("strict_oracles"))
+    weak_oracles = _int(coverage.get("weak_oracles"))
+    strict_ratio = _float(coverage.get("strict_ratio"), 1.0 if not strict_oracles else 0.0)
+    exp_total = _int(expectations.get("total"))
+    exp_judgeable = _int(expectations.get("judgeable"))
+    exp_unresolved = _int(expectations.get("unresolved"))
+    exp_coverage = _float(expectations.get("coverage"), 0.0)
+    cross_requested = _int(facts.get("cross_layer_requested"))
+    cross_executed = _int(facts.get("executed_layers"))
+    score = quality.get("score")
+    quality_present = score is not None
+
+    metrics = {
+        "cases": cases,
+        "passed": passed,
+        "failed": failed,
+        "needs_input": needs_input,
+        "skipped": skipped,
+        "strict_oracles": strict_oracles,
+        "weak_oracles": weak_oracles,
+        "expectations": exp_total,
+        "expectation_judgeable": exp_judgeable,
+        "expectation_coverage": exp_coverage,
+        "cross_layer_requested": cross_requested,
+        "cross_layer_executed": cross_executed,
+        "quality": _float(score) if quality_present else None,
+        "grade": quality.get("grade"),
+        "min_quality": min_quality,
+    }
+
+    if cases == 0:
+        return {"verdict": "INCONCLUSIVE",
+                "reasons": ["没有可验收的用例结果"],
+                "metrics": metrics}
+
+    fail_reasons: list[str] = []
+    inconclusive_reasons: list[str] = []
+
+    failed_ids = _expected_ids(results, _EXECUTED_FAIL)
+    failed_rows = sum(
+        1 for row in results if str(row.get("status") or "").upper() in _EXECUTED_FAIL)
+    if failed or failed_rows:
+        count = max(failed, failed_rows)
+        detail = f"（{failed_ids}）" if failed_ids else ""
+        fail_reasons.append(f"{count} 条用例失败{detail}")
+
+    if weak_oracles:
+        fail_reasons.append(f"存在 {weak_oracles} 条弱断言,不能支撑验收结论")
+    elif strict_ratio < 1.0:
+        fail_reasons.append(f"严格断言占比 {strict_ratio:.2f} < 1.0")
+
+    if exp_unresolved:
+        fail_reasons.append(f"{exp_unresolved} 条预期不可判定")
+    elif exp_coverage < 1.0:
+        fail_reasons.append(f"预期可判定覆盖率 {exp_coverage:.2f} < 1.0")
+    elif exp_total and exp_judgeable < exp_total:
+        fail_reasons.append(f"仅 {exp_judgeable}/{exp_total} 条预期可判定")
+
+    if cross_requested > cross_executed:
+        fail_reasons.append(
+            f"请求了 {cross_requested} 层跨层校验,实际只执行 {cross_executed} 层")
+
+    if not quality_present:
+        inconclusive_reasons.append("缺少运行质量分,无法判断本次运行是否可交付")
+    elif _float(score) < min_quality:
+        fail_reasons.append(f"运行质量分 {_float(score):.1f} < 阈值 {min_quality:g}")
+
+    blocked_ids = _expected_ids(results, _BLOCKED)
+    if skipped or blocked_ids:
+        detail = f"（{blocked_ids}）" if blocked_ids else ""
+        inconclusive_reasons.append(f"{max(skipped, 1)} 条用例 BLOCKED/跳过{detail}")
+    if needs_input:
+        inconclusive_reasons.append(f"{needs_input} 条用例缺少执行所需输入（NEEDS_INPUT）")
+    if passed < cases and not fail_reasons and not inconclusive_reasons:
+        inconclusive_reasons.append(f"仅 {passed}/{cases} 条用例 PASS,不足以判定全量通过")
+
+    if fail_reasons:
+        return {"verdict": "FAIL", "reasons": fail_reasons + inconclusive_reasons,
+                "metrics": metrics}
+    if inconclusive_reasons:
+        return {"verdict": "INCONCLUSIVE", "reasons": inconclusive_reasons,
+                "metrics": metrics}
+    return {"verdict": "PASS", "reasons": [], "metrics": metrics}

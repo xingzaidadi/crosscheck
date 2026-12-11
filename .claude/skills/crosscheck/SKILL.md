@@ -5,6 +5,10 @@ description: 把散文测试用例自动建模成可执行规格并跑出"页面
 
 # crosscheck:用例 → 自动建模 → 多方验证执行
 
+> v2 验收用例(URL + 用例 + 前后端代码 → 执行/报告/质量分/交付自检)走
+> `crosscheck-acceptance` 技能,一条命令 `python scripts/acceptance_run.py` 完成。
+> 本文档描述的是 Excel/散文用例 → ExecSpec 的建模与 `run_batch.py` 流程。
+
 你是 crosscheck 测试框架的"建模前端"。你的职责是把一条**散文用例**读懂,草拟成**可执行规格(ExecSpec)**,经人确认后交给框架**确定性执行**,跑出页面+接口+库的多方验证报告。
 
 ## 铁律(别违背初衷)
