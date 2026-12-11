@@ -11,6 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# 规则 fixture 随仓库走(tests/fixtures/workspace),不再依赖本地未跟踪的 workspace/;
+# 干净 checkout 上 CI 也能确定性复现。
+RULES_WORKSPACE = ROOT / "tests" / "fixtures" / "workspace"
+
 try:
     sys.stdout.reconfigure(encoding="utf-8")
 except Exception:
@@ -47,8 +51,8 @@ def _mk_suite(d: Path) -> Path:
 def test_deterministic_extract_and_promote():
     with tempfile.TemporaryDirectory() as tmp:
         suite = _mk_suite(Path(tmp))
-        # 用仓库真实规则(workspace/config/oracle_patterns.yaml)跑确定性抽取
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False, promote=["TC01"])
+        # 用仓库测试 fixture 规则(tests/fixtures/workspace/config/oracle_patterns.yaml)跑确定性抽取
+        rep = run(str(suite), workspace=str(RULES_WORKSPACE), use_llm=False, promote=["TC01"])
 
         # ① 确定性只抽中 TC01(宁缺毋滥:TC02 纯散文抽不出)
         assert rep["det_hit"] == 1, rep["det_hit"]
@@ -73,7 +77,7 @@ def test_ladder_b_degrades_without_plugin():
     # 档位B 开但无 oracle_extractor 插件 → 自动降级档位A,不崩、不编数
     with tempfile.TemporaryDirectory() as tmp:
         suite = _mk_suite(Path(tmp))
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=True, promote=[])
+        rep = run(str(suite), workspace=str(RULES_WORKSPACE), use_llm=True, promote=[])
         assert rep["llm_hit"] == 0, "无插件时档位B 不产出"
         assert rep["det_hit"] == 1, "降级档位A 仍确定性抽中 TC01"
     print("  ✓ 档位B 无插件自动降级档位A(默认关、不阻塞、不编数)")
@@ -99,7 +103,7 @@ def test_snapshot_promote_is_reproducible():
             ],
         }
         # 从快照晋级 TC02(确定性抽不出的用例,靠快照写回)
-        rep = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False,
+        rep = run(str(suite), workspace=str(RULES_WORKSPACE), use_llm=False,
                   promote=["TC02"], snapshot=snapshot)
         assert rep["mode"] == "snapshot", rep["mode"]
         assert "mini/TC02" in rep["promoted"], rep["promoted"]
@@ -113,7 +117,7 @@ def test_snapshot_promote_is_reproducible():
         assert tc02["approval"]["status"] == "draft"
 
         # 幂等:再从同一快照晋级一次,结果逐位一致(可复现铁律)
-        rep2 = run(str(suite), workspace=str(ROOT / "workspace"), use_llm=False,
+        rep2 = run(str(suite), workspace=str(RULES_WORKSPACE), use_llm=False,
                    promote=["TC02"], snapshot=snapshot)
         tc02b = yaml.safe_load((suite / "cases" / "TC02.yaml").read_text(encoding="utf-8"))
         assert tc02b["assertions"]["ui"] == ui, "同一快照重跑结果必须逐位一致"

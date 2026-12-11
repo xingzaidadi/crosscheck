@@ -116,7 +116,7 @@ python run_crosscheck.py --workspace workspace      # ③ 一键跑完:自动建
 ## 跑
 
 ```bash
-# Python 3.10+。建议在虚拟环境中安装。
+# Python 3.11+。建议在虚拟环境中安装。
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # Linux/macOS: source .venv/bin/activate

@@ -2,7 +2,7 @@
 
 core.oracle_autogen 新增 subject_from: group<N>——subject 直接取预期文本的正则捕获组
 (命名表/字段名就在文本里,不必依赖抓包样本),是 expected_from 的对称机制。
-配合 workspace/config/oracle_patterns.yaml 的两条 db 落库模式,验证:
+配合 tests/fixtures/workspace/config/oracle_patterns.yaml 的两条 db 落库模式,验证:
   - 「写入分配记录 assign_action=INITIAL_ASSIGN」→ db equals(subject=assign_action, expected=INITIAL_ASSIGN)
   - 「落库 amount=50.00」→ db equals(subject=amount, expected=50.00)
   - 「记录提交快照 demand_request_snapshot」→ db exists(subject=命名表)
@@ -28,7 +28,7 @@ from core.oracle_autogen import generate  # noqa: E402
 
 
 def _real_rules():
-    path = os.path.join(ROOT, "workspace", "config", "oracle_patterns.yaml")
+    path = os.path.join(ROOT, "tests", "fixtures", "workspace", "config", "oracle_patterns.yaml")
     with open(path, encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {"patterns": []}
 
