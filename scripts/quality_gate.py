@@ -21,6 +21,7 @@ def _markdown(report: dict) -> str:
         f"- Oracle 覆盖率：{report['dimensions']['oracle']:.2%}",
         f"- INCONCLUSIVE 比例：{report['dimensions']['inconclusive_rate']:.2%}",
         f"- 能力包覆盖率：{report['capability']['coverage']:.2%}（有效：{report['capability']['valid']}）",
+        f"- 未处理熔断交接单：{len(report.get('open_handoffs') or [])}",
         "", "## 资产健康", "",
     ]
     for key, value in report["asset_health"]["counts"].items():
@@ -48,6 +49,7 @@ def main() -> int:
     parser.add_argument("--max-inconclusive", type=float, default=0.10)
     parser.add_argument("--max-degraded-assets", type=int, default=0)
     parser.add_argument("--max-unhealthy-assets", type=int, default=0)
+    parser.add_argument("--max-open-handoffs", type=int, default=0)
     parser.add_argument("--min-capability-coverage", type=float, default=1.0)
     parser.add_argument("--allow-missing-capability-pack", action="store_true")
     parser.add_argument("--allow-no-run", action="store_true")
@@ -58,7 +60,8 @@ def main() -> int:
         min_score=args.min_score, min_maturity=args.min_maturity,
         min_preparation=args.min_preparation, min_oracle=args.min_oracle,
         max_inconclusive=args.max_inconclusive, max_degraded_assets=args.max_degraded_assets,
-        max_unhealthy_assets=args.max_unhealthy_assets, require_run_evidence=not args.allow_no_run,
+        max_unhealthy_assets=args.max_unhealthy_assets, max_open_handoffs=args.max_open_handoffs,
+        require_run_evidence=not args.allow_no_run,
         min_capability_coverage=args.min_capability_coverage,
         require_capability_pack=not args.allow_missing_capability_pack,
         mode=args.mode, verified_via=["quality-gate"],

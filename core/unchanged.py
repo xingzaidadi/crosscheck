@@ -8,6 +8,8 @@ unchanged 配置(assertions.unchanged):
 """
 from __future__ import annotations
 
+from core.sqlsafe import ident
+
 
 def render_where(where: str, marker: str, vars: dict | None = None) -> str:
     w = (where or "").replace("{{AUTOTEST_标记值}}", marker)
@@ -18,7 +20,7 @@ def render_where(where: str, marker: str, vars: dict | None = None) -> str:
 
 def read_fields(db, table: str, where: str, fields=None) -> dict | None:
     """取匹配行的字段快照(第一行)。无行返回 None。"""
-    rows = db.query(f"SELECT * FROM {table} WHERE {where} LIMIT 1")
+    rows = db.query(f"SELECT * FROM {ident(table, label='table')} WHERE {where} LIMIT 1")
     if not rows:
         return None
     r = rows[0]

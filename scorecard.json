@@ -1,0 +1,178 @@
+{
+  "overall": 8.1,
+  "dimensions": [
+    {
+      "name": "runnability",
+      "score": 10.0,
+      "weight": 0.2,
+      "basis": "自测通过率 262/262 = 100.0%",
+      "facts": {
+        "tests_total": 262,
+        "tests_passed": 262,
+        "pass_rate": 1.0
+      }
+    },
+    {
+      "name": "coverage",
+      "score": 8.1,
+      "weight": 0.2,
+      "basis": "分支覆盖率 64.9%(满分锚点 80%)",
+      "facts": {
+        "coverage_pct": 64.86,
+        "anchor_pct": 80.0
+      }
+    },
+    {
+      "name": "autobuild",
+      "score": 7.0,
+      "weight": 0.35,
+      "basis": "自动建模覆盖 ready 40/63=63.5%, 零人工路由 32/63=50.8%(满分锚点 85%)",
+      "facts": {
+        "cases_total": 63,
+        "ready_true": 40,
+        "ready_rate": 0.6349,
+        "zero_route": 32,
+        "zero_route_rate": 0.5079
+      }
+    },
+    {
+      "name": "oracle",
+      "score": 5.6,
+      "weight": 0.15,
+      "basis": "oracle 覆盖 ready 62+partial 18 /142=50.0%(+18 partial 半权)(锚点 80%)",
+      "facts": {
+        "cases_with_oracle": 62,
+        "cases_partial": 18,
+        "cases_total": 142,
+        "effective_cases": 71.0,
+        "oracle_rate": 0.5,
+        "diff_mode": false
+      }
+    },
+    {
+      "name": "e2e_demo",
+      "score": 10.0,
+      "weight": 0.1,
+      "basis": "demo 三源打通(UI+API+DB, residue=0)",
+      "facts": {
+        "three_source_ok": true
+      }
+    },
+    {
+      "name": "generalization",
+      "score": 10.0,
+      "weight": 0.1,
+      "basis": "自驱跑通 3 个 + 半通 0 个 = 有效 3/3 个真实异构系统(满分锚点 3 个)；全通: system-path-procurement,system-hash-spa,system-bpm-approval",
+      "facts": {
+        "systems_full": 3,
+        "systems_partial": 0,
+        "effective_systems": 3.0,
+        "anchor": 3,
+        "ids_full": [
+          "system-path-procurement",
+          "system-hash-spa",
+          "system-bpm-approval"
+        ],
+        "ids_partial": []
+      }
+    }
+  ],
+  "weight_sum": 1.1,
+  "badge": "![scorecard](https://img.shields.io/badge/crosscheck-8.1%2F10-green)",
+  "sources": {
+    "tests": "cli-provided",
+    "coverage": "coverage.json",
+    "readiness": "workspace",
+    "readiness_fingerprint": {
+      "sha256_12": "86ce3ad3d01c",
+      "total": 63,
+      "buckets": {
+        "ready": 40,
+        "blocked:rule": 3,
+        "unknown": 20
+      }
+    },
+    "zero_route_evidence": {
+      "contract_fingerprint": {
+        "ebuy-demand.json": {
+          "sha256_12": "aea210a39df0",
+          "endpoints": 36
+        }
+      },
+      "contract_endpoint_count": 36,
+      "direct_cases": [
+        "TC01",
+        "TC02",
+        "TC03",
+        "TC07",
+        "TC08",
+        "TC09",
+        "TC13",
+        "TC19",
+        "TC21",
+        "TC22",
+        "TC24",
+        "TC25",
+        "TC27",
+        "TC28",
+        "TC29",
+        "TC30",
+        "TC31",
+        "TC33",
+        "TC37",
+        "TC38",
+        "TC39",
+        "TC40",
+        "TC42",
+        "TC49",
+        "TC57",
+        "TC59"
+      ],
+      "direct_count": 26
+    },
+    "oracle": "workspace/suites/ebuy-demand-full-142-20261115",
+    "demo": "_scorecard_demo",
+    "generalization_evidence": {
+      "system-path-procurement": {
+        "catalog_families": [
+          "/demand/api",
+          "/demand/approval",
+          "/demand/close",
+          "/demand/detail",
+          "/demand/discard",
+          "/demand/draft"
+        ],
+        "readiness": "86ce3ad3d01c",
+        "catalog_evidence": {
+          "actions_captured.json": "570d3fdfe33c",
+          "bpm.json": "01af85f913d7",
+          "ebuy-demand.json": "01af85f913d7"
+        }
+      },
+      "system-hash-spa": {
+        "route_families": [
+          "/m2/#",
+          "/s2/#",
+          "/v2/#",
+          "/vd2/#"
+        ],
+        "readiness": "5cdd0871c0c5",
+        "capture_evidence": {
+          "供应商检索_1792670205.json": "3c2e5ae25aa0",
+          "需求管理_1795418077.json": "ff6bb9c489ba"
+        }
+      },
+      "system-bpm-approval": {
+        "route_families": [
+          "/runtime/api"
+        ],
+        "readiness": "a9b9971881b6",
+        "capture_evidence": {
+          "approval_apis.json": "e95bb09ab53c",
+          "approval_reject.json": "db48f879aaa4",
+          "bpm_reachable_probe.json": "70bc3b62f0aa"
+        }
+      }
+    }
+  }
+}

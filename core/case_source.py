@@ -11,9 +11,13 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, fields as _dc_fields
 from pathlib import Path
 from typing import Any
+
+# 用例编号:名字开头的 ASCII 串,允许内部含 '-'/'_'/'.'(TC-E1、TC-ORDER-001)。
+_ID_HEAD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]*")
 
 # 中文表头 → RawCase 字段(两侧空白 strip)
 COLUMN_MAP = {
@@ -72,9 +76,19 @@ class RawCase:
 
     @property
     def case_id(self) -> str:
-        """用例名前缀作 id:'TC01-新建...' → 'TC01';取不到则用整名。"""
-        head = self.name.split("-", 1)[0].strip()
-        return head or self.name
+        """用例名前缀作 id:'TC01-新建...' → 'TC01';带连字符的编号整段保留。
+
+        旧实现只按第一个 '-' 截断,'TC-E1 查看订单' 会被截成 'TC',同前缀用例
+        在报告里互相覆盖。先取名字开头的 ASCII 编号串:编号里自带 '-'/'_' 时
+        (如 TC-E1、TC-ORDER-001)整段保留;'TC01-新建' 这类"编号-中文描述"
+        仍在中文处断开,兼容旧行为。
+        """
+        name = (self.name or "").strip()
+        match = _ID_HEAD.match(name)
+        if not match:
+            return name
+        head = match.group(0).rstrip("._-")
+        return head or name
 
     @property
     def category(self) -> str:

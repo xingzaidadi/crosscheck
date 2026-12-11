@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 import zipfile
 from pathlib import Path
@@ -22,7 +24,8 @@ def docx_paragraphs(path: str | Path) -> list[str]:
         for n in ["word/document.xml"] + [x for x in names if x != "word/document.xml"]:
             try:
                 root = ET.fromstring(z.read(n))
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("docs.docx_paragraphs", exc)
                 continue
             for p in root.iter(_W + "p"):
                 t = "".join(node.text for node in p.iter(_W + "t") if node.text).strip()

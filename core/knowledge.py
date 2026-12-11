@@ -5,6 +5,8 @@ but only approved records may affect a formal execution plan.
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import hashlib
 import json
 import re
@@ -82,7 +84,8 @@ class KnowledgeBase:
     def _load_file(self, path: Path) -> None:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            observe_swallowed("knowledge._load_file", exc)
             return
         records = value if isinstance(value, list) else [value]
         for record in records:
@@ -102,7 +105,8 @@ class KnowledgeBase:
         for path in base.glob("*.json"):
             try:
                 target[path.stem] = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                observe_swallowed("knowledge._load_legacy_dir", exc)
                 continue
 
     def _load_legacy_json(self, name: str, target: list[dict[str, Any]]) -> None:
@@ -111,7 +115,8 @@ class KnowledgeBase:
             return
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            observe_swallowed("knowledge._load_legacy_json", exc)
             return
         if isinstance(value, list):
             target.extend(item for item in value if isinstance(item, dict))

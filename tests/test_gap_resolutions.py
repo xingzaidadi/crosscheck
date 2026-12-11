@@ -48,3 +48,15 @@ def test_unknown_gap_is_rejected():
         assert "unknown gap_id" in str(error)
     else:
         raise AssertionError("unknown gap id must be rejected")
+
+
+def test_pending_row_for_auto_closed_gap_is_stale_not_error():
+    plan = {"gap_report": {"gaps": []}, "readiness": [], "binding_candidates": [],
+            "oracle_plan": [], "fixture_requirements": []}
+    rows = [{"gap_id": "gap:old:api:binding_review_required", "resolution_type": "binding",
+             "status": "pending", "approved_by": "", "value": {}},
+            {"gap_id": "gap:old:ui:oracle_review_required", "resolution_type": "oracle",
+             "status": "rejected", "approved_by": "", "value": {}}]
+    _plan, audit = apply_resolutions(plan, {"resolutions": rows})
+    assert audit["stale"] == sorted(r["gap_id"] for r in rows) and audit["errors"] == []
+    assert audit["submitted"] == 2 and audit["approved"] == 0

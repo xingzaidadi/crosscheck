@@ -1,6 +1,8 @@
 """Filesystem-backed asset registry with atomic state transitions."""
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import json
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,8 @@ class AssetStore:
         for path in sorted(self.root.glob("*.json")):
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                observe_swallowed("asset_store.list", exc)
                 continue
             if state is None or item.get("state") == state:
                 rows.append(item)

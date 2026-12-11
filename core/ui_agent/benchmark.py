@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_test_intake import AgentTestRequest, build_agent_plan
+from core.browser_session import open_browser
 from core.maturity_acceptance import evaluate_maturity
 from core.ui_agent.hardening import harden_run
 from core.ui_agent.runtime import AgentRuntime
@@ -21,9 +22,12 @@ SCENARIOS = [
     },
     {
         "id": "tabs",
-        "instruction": "切换“处理中”；确认“处理中订单”显示",
+        # 严格断言必须绑定到"切换后才出现的内容":仅靠“处理中订单”文字可见的
+        # 弱断言不再允许单独判绿,这里用等值断言要求页签内容真实渲染。
+        "instruction": "切换“处理中”；确认“处理中订单”显示；确认“状态”为“处理中”",
         "html": """<button role="tab" onclick="panel.hidden=false">处理中</button>
-        <section id="panel" hidden><h1>处理中订单</h1></section>""",
+        <section id="panel" hidden><h1>处理中订单</h1>
+          <div><span>状态</span><span>处理中</span></div></section>""",
     },
     {
         "id": "first-record",
@@ -33,9 +37,10 @@ SCENARIOS = [
     },
     {
         "id": "direct-detail",
-        "instruction": "点击详情；确认“客户信息”显示",
+        "instruction": "点击详情；确认“客户信息”显示；确认“SKU”为“A100”",
         "html": """<button onclick="detail.hidden=false">详情</button>
-        <section id="detail" hidden><h1>客户信息</h1></section>""",
+        <section id="detail" hidden><h1>客户信息</h1>
+          <div><span>SKU</span><span>A100</span></div></section>""",
     },
     {
         "id": "readonly-page",
@@ -49,9 +54,7 @@ def run_benchmark(output: str | Path, *, repetitions: int = 20) -> dict[str, Any
     output_path = Path(output).resolve()
     output_path.mkdir(parents=True, exist_ok=True)
     samples: list[dict[str, Any]] = []
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
+    with open_browser(headless=True) as browser:
         for index in range(repetitions):
             scenario = SCENARIOS[index % len(SCENARIOS)]
             scenario_dir = output_path / f"{index + 1:03d}-{scenario['id']}"
@@ -65,7 +68,6 @@ def run_benchmark(output: str | Path, *, repetitions: int = 20) -> dict[str, Any
             hardening = harden_run(workspace=output_path / "workspace", plan=plan.to_dict(), result=execution)
             samples.append({"scenario": scenario["id"], "status": execution["status"],
                             "plan": plan.to_dict(), "execution": execution, "hardening": hardening})
-        browser.close()
     maturity = evaluate_maturity(samples)
     report = {"benchmark": "autonomous-ui-real-browser", "samples": samples, "maturity": maturity}
     (output_path / "benchmark.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

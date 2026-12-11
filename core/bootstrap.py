@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
+from core.wait_policy import WAIT, pause
 
 # 工具类/原子化框架的高频前缀,不算 UI 套件命名空间(避免被 tailwind 之类带偏)
 _UTILITY = {"flex", "grid", "text", "min", "max", "w", "h", "p", "m", "bg", "border",
@@ -104,16 +105,14 @@ def write_accounts(site: str, roles: dict[str, str]) -> Path:
 
 def _default_detect(url: str) -> tuple[str, list[str]]:
     """活探:开无痕浏览器打开 url,取落地页 url + 所有元素的 class。"""
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
-        pg = b.new_context().new_page()
+    from core.browser_session import open_session
+    with open_session() as session:
+        pg = session.page
         pg.goto(url, wait_until="networkidle", timeout=45000)
-        pg.wait_for_timeout(3000)
+        pause(pg, WAIT.login)
         final_url = pg.url
         classes = pg.evaluate(
             "() => Array.from(document.querySelectorAll('[class]')).slice(0,4000).map(e => e.getAttribute('class'))")
-        b.close()
     return final_url, classes
 
 

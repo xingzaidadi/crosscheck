@@ -57,6 +57,7 @@ class ActionResult:
     api_request: dict[str, Any] = field(default_factory=dict)  # 脱敏后的请求证据
     page_texts: list[str] = field(default_factory=list)  # 页面可见文案/标志
     error: str | None = None
+    status: str | None = None              # 执行状态,如被安全闸拦下时为 "BLOCKED"
 
 
 # ───────────────────────── 适配器抽象(可插拔) ─────────────────────────

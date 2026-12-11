@@ -12,14 +12,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.business_skill import match_skill, write_context  # noqa: E402
+from core.case_orchestration import build_case_plans  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.profile import list_profiles, load_profile  # noqa: E402
 from core.config import site_credentials  # noqa: E402
 from core.login import ensure_session, LoginError  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
-from scripts.ui_test import run as run_legacy  # noqa: E402
 from scripts.render_ui_report import render_summary  # noqa: E402
-from core.ui_test_intake import build_ui_intent  # noqa: E402
 
 
 def _profile_for_url(workspace: Path, url: str):
@@ -33,44 +32,99 @@ def _profile_for_url(workspace: Path, url: str):
             continue
         if profile.base_url and urlparse(profile.base_url).netloc.lower() == host:
             score = 1
+            path = urlparse(url).path or "/"
             probe_url = str((profile.defaults or {}).get("probe_url") or "")
-            if probe_url and urlparse(probe_url).path and urlparse(url).path.startswith(urlparse(probe_url).path):
+            if probe_url and urlparse(probe_url).path and path.startswith(urlparse(probe_url).path):
                 score += 10 + len(urlparse(probe_url).path)
+            # 同一 host 下多系统(ebuy/migou/...)靠路径前缀区分;最长前缀得分最高,
+            # 不再用 list_profiles 顺序打破平局。
+            for prefix in (profile.defaults or {}).get("url_paths") or []:
+                prefix = str(prefix or "")
+                if prefix and path.startswith(prefix):
+                    score += 10 + len(prefix)
             candidates.append((score, profile))
     return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 def _prepare_auto_binding_candidates(cases_file: Path, url: str, workspace: Path) -> dict:
-    """Persist conservative semantic action/oracle candidates for each source case."""
+    """Persist conservative semantic action/oracle candidates for each source case.
+
+    候选直接取新编译器的 plan(与真正执行同一份),避免评审界面和执行结果对不上;
+    仍然只是 candidate,不自动执行、不自动批准。
+    """
     from core.asset_store import AssetStore
     from core.asset_pipeline import create_candidate
 
     store = AssetStore(workspace / "knowledge_base" / "asset_candidates")
+    raws = read_cases(cases_file)
+    plans = build_case_plans(raws, url)
     rows = []
-    for raw in read_cases(cases_file):
-        intent = build_ui_intent(raw, url)
-        actions = intent.actions
-        oracles = [oracle.to_dict() for oracle in intent.oracles]
+    for raw, plan in zip(raws, plans):
+        actions = list(plan.plan.get("actions") or [])
+        oracles = list(plan.plan.get("oracles") or [])
+        unresolved = list(plan.plan.get("unresolved_expectations") or [])
         action_candidate = create_candidate({
-            "case_id": raw.case_id, "title": raw.name, "page_url": intent.page_url,
-            "actions": actions, "write_risk": intent.write_risk,
-            "source_steps": intent.source_steps,
+            "case_id": plan.case_id, "title": raw.name,
+            "page_url": plan.plan.get("url") or url,
+            "actions": actions, "write_risk": bool(plan.plan.get("write_risk")),
+            "source_steps": raw.steps_text,
             "required_review": ["page_entry", "action_semantics", "replay"],
         }, asset_type="ui_binding_candidate")
         store.save(action_candidate)
         oracle_candidate = create_candidate({
-            "case_id": raw.case_id, "title": raw.name, "oracles": oracles,
-            "unresolved_expectations": intent.unresolved_expectations,
+            "case_id": plan.case_id, "title": raw.name, "oracles": oracles,
+            "unresolved_expectations": unresolved,
             "required_review": ["oracle_semantics", "proof", "coverage"],
         }, asset_type="ui_oracle_candidate")
         store.save(oracle_candidate)
-        rows.append({"case_id": raw.case_id, "actions": len(actions), "oracles": len(oracles),
-                     "unresolved": intent.unresolved_expectations,
+        rows.append({"case_id": plan.case_id, "actions": len(actions), "oracles": len(oracles),
+                     "unresolved": unresolved,
                      "action_candidate": action_candidate["asset_id"],
                      "oracle_candidate": oracle_candidate["asset_id"],
-                     "auto_executable_read_only": bool(actions or oracles) and not intent.write_risk
-                     and not intent.unresolved_expectations})
+                     "auto_executable_read_only": bool(actions or oracles)
+                     and not plan.plan.get("write_risk") and not unresolved})
     return {"cases": rows, "candidate_count": len(rows) * 2}
+
+
+def _case_driven_namespace(args, workspace: Path, run_dir: Path,
+                           session: str) -> argparse.Namespace:
+    """把 ui-run 参数翻译成 case-run 的入参(散文用例 → 新编译器 → agent 执行)。"""
+    return argparse.Namespace(
+        cases=str(Path(args.cases).resolve()), url=args.url, workspace=str(workspace),
+        compiled=False, source=None, only=args.only,
+        role="default", session=session or None,
+        risk_policy="authorized_write" if args.allow_write else "read_only",
+        allow_write=args.allow_write,
+        allow_destructive=bool(getattr(args, "allow_destructive", False)),
+        write_scope=args.write_scope or "", run_id=run_dir.name,
+        max_steps=30, headed=args.headed, no_persist=True,
+        # 登录态已由 ui-run 统一准备/续期;逐条用例不再重复检活。
+        no_session_refresh=True, interactive_login=True,
+        plan_only=False, confirmations=None,
+        # 默认 UI-first 只跑识别为 UI 的用例;--include-non-ui 才把纯接口/DB 用例
+        # 也交给执行器(如实记录其可执行性,不静默 DEFERRED)。
+        ui_only=not bool(getattr(args, "include_non_ui", False)),
+        include_non_ui=bool(getattr(args, "include_non_ui", False)),
+    )
+
+
+def _run_case_driven(args, workspace: Path, run_dir: Path, session: str) -> dict:
+    """ui-run 的执行链:用例文件 → build_case_plans → run_agent_test → 同一份 HTML 报告。"""
+    from scripts.case_run import execute as execute_cases
+    result = execute_cases(_case_driven_namespace(args, workspace, run_dir, session),
+                           report_dir=run_dir)
+    result.setdefault("run_id", run_dir.name)
+    result.setdefault("report", str(run_dir / "report.html"))
+    result.setdefault("counts", {})
+    result["mode"] = "ui-only"
+    result["phase"] = "ui"
+    # case_run 已按实际评估结果写入 api/db/event_execution;这里只补默认值,
+    # 避免两层各算一遍后口径不一致。
+    for layer in ("api", "db", "event"):
+        result.setdefault(f"{layer}_execution", "NOT_REQUESTED")
+    result["url"] = args.url
+    result["source"] = str(Path(args.cases).resolve())
+    return result
 
 
 def _run_canonical_pilot(cases_file: Path, workspace: Path, suite_id: str, profile: str,
@@ -102,6 +156,10 @@ def main() -> int:
     parser.add_argument("--run-id")
     parser.add_argument("--only")
     parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--include-non-ui", action="store_true",
+                        help="同时执行未识别为 UI 的接口/数据库用例(如实记录结果)")
+    parser.add_argument("--allow-destructive", action="store_true",
+                        help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
     parser.add_argument("--write-scope", help="写操作安全声明；必须明确测试数据、允许动作和清理策略")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--ensure-login", action="store_true",
@@ -151,15 +209,9 @@ def main() -> int:
     run_id = args.run_id or f"ui_run_{time.strftime('%Y%m%d_%H%M%S')}"
     binding_candidates = _prepare_auto_binding_candidates(cases_path, args.url, workspace)
     run_dir = workspace / "reports" / "ui-tests" / run_id
+    from core.observability import configure as _configure_log
+    _configure_log(run_dir=run_dir)
     context_path = write_context(run_dir / "context.json", context)
-    forwarded = argparse.Namespace(
-        cases=args.cases, url=args.url, workspace=args.workspace, session=session or None,
-        run_id=run_id, only=args.only, allow_write=args.allow_write,
-        write_scope=args.write_scope, headed=args.headed,
-        visual_baselines=args.visual_baselines, visual_threshold=args.visual_threshold,
-        timeout_ms=20000, wait_ms=1000,
-        business_skill=skill,
-    )
     if session_action.startswith("blocked:") or session_action == "missing":
         from core.case_source import read_cases
         raw_cases = read_cases(Path(args.cases)) if Path(args.cases).is_file() else []
@@ -182,7 +234,7 @@ def main() -> int:
                                                encoding="utf-8")
         render_summary(run_dir)
     else:
-        result = run_legacy(forwarded)
+        result = _run_case_driven(args, workspace, run_dir, session or "")
         result["binding_candidates"] = binding_candidates
         result["canonical_pilot"] = {
             "status": "CANDIDATES_CREATED",

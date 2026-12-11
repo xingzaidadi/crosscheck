@@ -8,8 +8,97 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+_ALLOWED_OPS = {"eq", "like", "in"}
+_ALLOWED_JOIN_TYPES = {"JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN",
+                       "RIGHT JOIN", "RIGHT OUTER JOIN", "FULL JOIN"}
+# 语句分隔与注释是拼接型注入最直接的载体;映射里的自由片段(fixed_where / on)
+# 必须经人审,这里只拒绝"一眼就是注入"的形态,不做 SQL 全解析。
+_FORBIDDEN_FRAGMENT = re.compile(r";|--|/\*|\*/|\bDROP\b|\bDELETE\b|\bUPDATE\b|\bINSERT\b", re.I)
+
+
+def _fragment(value: Any, *, label: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError(f"{label} 不能为空")
+    if _FORBIDDEN_FRAGMENT.search(text):
+        raise ValueError(f"{label} 含不允许的 SQL 片段: {text[:80]!r}")
+    if text.count("(") != text.count(")"):
+        raise ValueError(f"{label} 括号不配对: {text[:80]!r}")
+    return text
+
+
+def _column(value: Any, *, label: str) -> None:
+    from core.sqlsafe import ident
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError(f"{label} 不能为空")
+    for part in text.split("."):
+        ident(part, label=label)
+
+
+def validate_mapping(mapping: dict[str, Any]) -> None:
+    """校验 query_mapping 的结构与可拼接片段;不合法在加载期失败,不把坏映射送进库。
+
+    只校验"能不能安全地拼/绑":结构性字段(table/pk/column/op/join) + 自由片段
+    (fixed_where/on)的注入形态。语义是否正确仍由人审负责。
+    """
+    if not isinstance(mapping, dict):
+        raise ValueError(f"query_mapping 必须是 dict,实际 {type(mapping).__name__}")
+    from core.sqlsafe import ident
+    table = str(mapping.get("table", "") or "").strip()
+    if table:
+        ident(table, label="mapping table")
+    alias = str(mapping.get("table_alias", "") or "").strip()
+    if alias:
+        ident(alias, label="mapping table alias")
+    pk = str(mapping.get("pk", "id") or "id").strip()
+    ident(pk, label="mapping primary key")
+
+    fixed_where = str(mapping.get("fixed_where", "") or "").strip()
+    if fixed_where:
+        _fragment(fixed_where, label="fixed_where")
+
+    param_map = mapping.get("param_map", {})
+    if not isinstance(param_map, dict):
+        raise ValueError("param_map 必须是 dict")
+    for api_key, spec in param_map.items():
+        if not isinstance(spec, dict):
+            raise ValueError(f"param_map[{api_key!r}] 必须是 dict")
+        column = str(spec.get("column", "") or "").strip()
+        if not column:
+            raise ValueError(f"param_map[{api_key!r}] 缺少 column")
+        if column != "_SKIP_":
+            _column(column, label=f"param_map[{api_key!r}].column")
+        op = str(spec.get("op", "eq") or "eq")
+        if op not in _ALLOWED_OPS:
+            raise ValueError(f"param_map[{api_key!r}] 不支持的 op: {op}")
+        if op == "like":
+            wrap = str(spec.get("wrap", "%{v}%") or "")
+            if "{v}" not in wrap:
+                raise ValueError(f"param_map[{api_key!r}].wrap 必须包含 {{v}}")
+        if "enum_translation" in spec and not isinstance(spec["enum_translation"], dict):
+            raise ValueError(f"param_map[{api_key!r}].enum_translation 必须是 dict")
+        if "skip_values" in spec and not isinstance(spec["skip_values"], (list, tuple)):
+            raise ValueError(f"param_map[{api_key!r}].skip_values 必须是 list")
+
+    joins = mapping.get("joins", []) or []
+    if not isinstance(joins, list):
+        raise ValueError("joins 必须是 list")
+    for index, join in enumerate(joins):
+        if not isinstance(join, dict):
+            raise ValueError(f"joins[{index}] 必须是 dict")
+        ident(str(join.get("table", "") or "").strip(), label="join table")
+        join_alias = str(join.get("alias", "") or "").strip()
+        if join_alias:
+            ident(join_alias, label="join alias")
+        _fragment(join.get("on"), label=f"joins[{index}].on")
+        join_type = str(join.get("type", "JOIN") or "JOIN").upper()
+        if join_type not in _ALLOWED_JOIN_TYPES:
+            raise ValueError(f"joins[{index}] 不支持的 type: {join_type}")
 
 
 @dataclass
@@ -26,6 +115,7 @@ DEFAULT_SENTINELS: tuple = (None, "", -1, "-1")
 
 class QueryMapper:
     def __init__(self, mapping: dict[str, Any]):
+        validate_mapping(mapping)
         self.mapping = mapping
         self.param_map: dict[str, dict] = mapping.get("param_map", {})
         self.fixed_where: str = mapping.get("fixed_where", "").strip()
@@ -35,6 +125,18 @@ class QueryMapper:
         self.alias: str = mapping.get("table_alias", "").strip()
         self.pk: str = mapping.get("pk", "id")
         self.joins: list[dict] = mapping.get("joins", []) or []
+        # 表/别名/主键会拼进 SQL(无法参数化),构造时就校验,
+        # 让不合法的 query_mapping 在加载期失败,而不是把 `x; DROP TABLE` 送进库。
+        from core.sqlsafe import ident
+        if self.table:
+            ident(self.table, label="mapping table")
+        if self.alias:
+            ident(self.alias, label="mapping table alias")
+        ident(self.pk, label="mapping primary key")
+        for join in self.joins:
+            ident(join.get("table", ""), label="join table")
+            if str(join.get("alias", "") or "").strip():
+                ident(join["alias"], label="join alias")
 
     @property
     def from_clause(self) -> str:

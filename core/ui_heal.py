@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
 from core.discovery.fields import DEFAULT_UI
 
 
@@ -78,7 +79,7 @@ def resolve_input(page, label: str, ui: dict | None = None, llm_resolver=None):
                 loc = page.locator(sel)
                 if _cnt(loc):
                     return loc.first, "llm"
-        except Exception:  # noqa: BLE001  LLM 兜底失败不炸,返回未命中
-            pass
+        except Exception as exc:  # noqa: BLE001  LLM 兜底失败不炸,返回未命中
+            observe_swallowed("ui_heal.resolve_input", exc)
 
     return None, ""

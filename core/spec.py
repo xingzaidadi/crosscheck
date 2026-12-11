@@ -10,6 +10,8 @@ ExecSpec 是"机器能执行、能判定"的结构:执行方式 + 目标 + 断�
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -42,8 +44,8 @@ def _write_kw():
                     terms += [t.strip() for t in line.split("|") if t.strip()]
                 if terms:
                     extra = "|" + "|".join(terms)
-        except Exception:  # noqa: BLE001  读不到就只用通用集
-            pass
+        except Exception as exc:  # noqa: BLE001  读不到就只用通用集
+            observe_swallowed("spec._write_kw", exc)
         _write_kw_cache = re.compile(_GENERIC_WRITE + extra)
     return _write_kw_cache
 # 接口路径:形如 /svc/api/order/create(至少两段且含 api)

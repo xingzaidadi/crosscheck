@@ -78,7 +78,11 @@ def _run_reconcile(spec: ExecSpec, case_dir: Path | None = None) -> tuple[Verdic
         url = spec.request.get("url", "")
         flt = _filters(spec.request.get("body") or {})
         rep["did"].append(f"调用接口 {method} {url}" + (f",筛选 {flt}" if flt else "(默认无筛选)"))
-        ad = make_adapter("api", base_url=spec.base_url, session_file=spec.session)
+        # 中途 session 失效自愈:接一个无参续签回调,api 层遇 401/403 自动重登+重发(仅 B 模式站点)。
+        from core.session_ensure import build_refresh_session
+        refresh = build_refresh_session(spec.session) if spec.session else None
+        ad = make_adapter("api", base_url=spec.base_url, session_file=spec.session,
+                          refresh_session=refresh)
         try:
             ad.setup(); r = ad.call(spec.request, {})
         finally:
@@ -336,7 +340,13 @@ def finalize_result(spec: ExecSpec, result: CaseResult, *, phase: str = "all") -
     bindings = (spec.raw or {}).get("assertion_bindings") or {}
     proof_refs = set((result.report or {}).get("proof_refs") or [])
     executed = set(result.executed_assertions)
+    oracle_ids = {str(item.get("id")) for item in
+                  ((result.report or {}).get("oracle_results") or {}).get("results") or []}
     for assertion_id, binding in bindings.items():
+        if (binding or {}).get("proof") == "v2_oracle":
+            if assertion_id in oracle_ids:
+                executed.add(assertion_id)
+            continue
         if (binding or {}).get("ref") in proof_refs:
             executed.add(assertion_id)
     result.required_assertions = required
@@ -527,6 +537,8 @@ def main() -> int:
     # 一次运行 = 一个文件夹:report.html + cases/<用例>/(截图/录像/数据)
     run_id = args.run_id or f"run_{time.strftime('%Y%m%d_%H%M%S')}"
     run_dir = Path(args.run_dir) if args.run_dir else (workspace_root() / "runs" / run_id)
+    from core.observability import configure as _configure_log
+    _configure_log(run_dir=run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     print(f"[batch] 运行目录: {run_dir}")
 
@@ -583,5 +595,9 @@ def main() -> int:
     return 0
 
 
+DEPRECATED_ENTRY = "crosscheck <command>"  # 兼容入口;文档见 docs/DEPRECATIONS.md
+
 if __name__ == "__main__":
+    import warnings
+    warnings.warn(f"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md", DeprecationWarning, stacklevel=1)
     raise SystemExit(main())

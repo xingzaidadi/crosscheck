@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "default_min": 70,
+  "modules": {
+    "adapters/": 85,
+    "core/": 80,
+    "core/sqlsafe.py": 100,
+    "core/query_mapper.py": 90,
+    "core/differential.py": 85,
+    "core/circuit_breaker.py": 70,
+    "core/quality_gate.py": 55,
+    "core/reporting/": 85,
+    "db/": 65,
+    "scripts/": 25,
+    "crosscheck_app/": 50
+  }
+}

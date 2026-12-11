@@ -23,6 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from core.observability import observe_swallowed
 from core.spec import ExecSpec, from_raw
 
 
@@ -164,8 +165,8 @@ def _derive_children(db, parent_table: str, parent_key: str) -> list[str]:
         try:
             if parent_key in db.columns(t):   # 收口:必须含父键列,才能按父单号反删
                 out.append(t)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("modeler._derive_children", exc)
     return sorted(out)
 
 

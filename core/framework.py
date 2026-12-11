@@ -319,8 +319,12 @@ def _gap(case_id: str, layer: str, kind: str, reason: str) -> dict[str, Any]:
 
 
 def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile: dict[str, Any],
-                    suite_assets: dict[str, Any] | None = None) -> dict[str, Any]:
+                    suite_assets: dict[str, Any] | None = None,
+                    evidence: dict[str, Any] | None = None, rule_book: Any = None) -> dict[str, Any]:
+    """rule_book:可传入 core.gap_rules.RuleBook 以便调用方事后取规则报告;不传则内部新建。"""
+    from core.gap_rules import RuleBook
     suite_assets = suite_assets or {"fixtures": {}, "bindings": {}, "oracles": {}}
+    book = rule_book if rule_book is not None else RuleBook(evidence)
     available = {layer for item in graph.capabilities for layer in item.get("layers", [])}
     coverage, bindings, fixtures, oracles, readiness, gaps = [], [], [], [], [], []
     grouped: dict[str, list[str]] = {}
@@ -346,22 +350,38 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
             imported_binding = ((suite_assets.get("bindings") or {}).get(case.source_key) or {}).get(layer)
             targets = ([imported_binding["target"]] if imported_binding else []) or _layer_assets(profile, layer)
             imported_verified = bool(imported_binding and imported_binding.get("verified"))
-            binding_status = "REVIEWED" if imported_verified else ("CANDIDATE" if targets else "REVIEW_REQUIRED")
+            probed: list[str] = []
+            evidence_status = ""
+            confidence = 0.0
+            # 只有已核验的导入资产才压过证据规则;未核验的导入目标只是候选,证据命中时让位
+            for key, rule, prepared in ([] if imported_verified else book.rules("binding")):
+                if rule.layer != layer:
+                    continue
+                matched = [str(t) for t in (book.match(key, rule, case, prepared) or [])]
+                if matched:
+                    probed, evidence_status, targets, confidence = matched, rule.status, matched[:1], rule.confidence
+                    break
+            binding_status = "REVIEWED" if imported_verified else (evidence_status or ("CANDIDATE" if targets else "REVIEW_REQUIRED"))
+            confidence = 1.0 if imported_verified else (
+                confidence if evidence_status else (0.6 if targets else 0.0))
             bindings.append(BindingCandidate(f"binding:{case.case_id}:{layer}", case.case_id, layer,
                                               f"{layer}_target", targets[0] if targets else "",
-                                              1.0 if imported_verified else (0.6 if targets else 0.0),
-                                              binding_status).to_dict())
-            if ok and not imported_verified:
+                                              confidence, binding_status).to_dict())
+            if ok and not imported_verified and not probed:
                 case_gaps.append(_gap(case.case_id, layer, "BINDING_REVIEW_REQUIRED",
                                       "candidate target requires review" if targets else
                                       "capability exists but no reviewed target binding is available"))
             oracle_kind = "cross_layer_reconciliation" if len(case.required_layers) > 1 else f"{layer}_response"
             oracle_config = profile.get("oracles") or {}
             imported_oracle = ((suite_assets.get("oracles") or {}).get(case.source_key) or {}).get(layer)
-            oracle_ready = bool(imported_oracle and imported_oracle.get("verified")) or (
+            oracle_rule = next((rule for key, rule, prepared in book.rules("oracle")
+                                if rule.layer in ("*", layer) and book.match(key, rule, case, prepared, layer)), None)
+            reviewed_oracle = bool(imported_oracle and imported_oracle.get("verified")) or (
                 isinstance(oracle_config, dict) and bool(oracle_config.get(layer)))
+            oracle_ready = reviewed_oracle or bool(oracle_rule)
+            oracle_status = "CONFIGURED" if reviewed_oracle else (oracle_rule.status if oracle_rule else "REVIEW_REQUIRED")
             oracles.append(OraclePlan(f"oracle:{case.case_id}:{layer}", case.case_id, layer, oracle_kind,
-                                      "CONFIGURED" if oracle_ready else "REVIEW_REQUIRED",
+                                      oracle_status,
                                       [] if oracle_ready else ["expected business outcome"]).to_dict())
             if ok and not oracle_ready:
                 case_gaps.append(_gap(case.case_id, layer, "ORACLE_REVIEW_REQUIRED",
@@ -369,6 +389,7 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         readiness.append(ExecutionReadiness(case.case_id, "READY" if not case_gaps else "BLOCKED",
                                             case.required_layers, case_gaps).to_dict())
         gaps.extend(case_gaps)
+    by_id = {case.case_id: case for case in cases}
     for condition, consumers in sorted(grouped.items()):
         recipes = profile.get("fixture_recipes") or {}
         consumer_keys = {case.case_id: case.source_key for case in cases}
@@ -379,12 +400,21 @@ def plan_onboarding(cases: list[CanonicalCase], graph: CapabilityGraph, profile:
         preferred = str(recipes.get(condition)) if configured else None
         if imported_verified:
             preferred = f"suite_asset:{imported_verified[0]['fixture_id']}"
+        self_prepared: set[str] = set()
+        for key, rule, prepared in ([] if configured else book.rules("fixture")):
+            source, covered = book.match(key, rule, condition, [by_id[cid] for cid in consumers], prepared,
+                                         miss=(None, set()))
+            self_prepared |= set(covered or ())
+            if source and not configured:
+                configured, preferred = True, source
         fixtures.append(FixtureRequirement(f"fixture:{fingerprint(condition)[:12]}", sorted(consumers), condition,
                                            ["api_workflow", "database_seed", "state_transition", "manual"],
                                            preferred, True, [] if configured or condition == "none" else
                                            ["fixture strategy and required business state"]).to_dict())
         if condition != "none" and not configured:
             for case_id in sorted(consumers):
+                if case_id in self_prepared:
+                    continue
                 item = _gap(case_id, "fixture", "FIXTURE_MISSING",
                             "precondition has no approved shared fixture recipe")
                 gaps.append(item)

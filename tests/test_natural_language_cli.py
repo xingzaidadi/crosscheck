@@ -1,4 +1,4 @@
-import crosscheck_cli
+import crosscheck_app.cli as crosscheck_cli
 
 
 def test_test_command_accepts_url_inside_natural_language(monkeypatch):

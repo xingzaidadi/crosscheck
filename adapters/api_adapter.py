@@ -15,6 +15,7 @@ from typing import Any
 
 from adapters.base import BaseAdapter
 from core.interfaces import ActionResult, TestCase
+from core.ui_agent.risk_policy import method_is_irreversible
 
 _MARKER_PH = "{{AUTOTEST_标记值}}"
 _WHOLE_PH = re.compile(r"^\{\{([^{}]+)\}\}$")   # 整值占位:整串就是一个 {{key}}
@@ -80,6 +81,15 @@ class ApiAdapter(BaseAdapter):
         if marker_field and isinstance(body, dict) and "marker" in vars:
             body[marker_field] = vars["marker"]
         request_evidence = {"method": method, "url": url, "headers": _redact_headers(headers), "body": body}
+        # 最后一道闸(纵深防御):不可逆方法(DELETE)直接抹数据、无恢复端点,
+        # 默认硬拦,绝不自发。必须 spec 显式写 allow_irreversible=True 才放行 ——
+        # 等同"逐条外部授权",堵住自主写测试误删共享环境数据的那条缝。
+        if method_is_irreversible(method) and not request.get("allow_irreversible"):
+            return ActionResult(
+                ok=False, status="BLOCKED",
+                error=("已拦截不可逆请求 %s %s:DELETE 等破坏性动作默认禁止自主执行,"
+                       "需在 spec 显式 allow_irreversible=True 并逐条确认范围" % (method, url)),
+                api_request=request_evidence)
         try:
             resp = self._request(method, url, body, headers)
             if resp.status_code in {401, 403} and self.refresh_session is not None:

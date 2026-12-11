@@ -26,7 +26,7 @@ ALLOWED_EXECUTION_KEYS = {
     "marker_field", "code_path", "approve", "verify_poll", "prepare_state", "assertion_bindings",
     "actor", "fixture_recipe", "action_ref", "oracle_ref",
 }
-PROOF_TYPES = {"ui_check", "api_response", "db_assertion", "reconcile", "event", "script"}
+PROOF_TYPES = {"ui_check", "api_response", "db_assertion", "reconcile", "event", "script", "v2_oracle"}
 SCHEMA_VERSION = 1
 CASE_STATUSES = {"draft", "ready", "blocked"}
 EXEC_MODES = {"reconcile", "api", "write", "ui", "script"}
@@ -165,6 +165,9 @@ def score_case(case: dict[str, Any], expected_suite: str | None = None) -> dict[
     score += 10 if required else 0
     score += 15 if (case.get("data") or {}).get("fixtures") else 0
     actions = case.get("actions") or {}
+    if isinstance(actions, list):
+        # v2 投影把动作拍平成能力列表;按 UI 动作计分,不修改原结构。
+        actions = {"ui": actions}
     score += 15 if any(actions.get(layer) for layer in required & {"ui", "api", "db"}) else 0
     score += sum(10 for layer in required & {"ui", "api", "db"} if assertions.get(layer))
     score += 10 if case.get("cleanup") and (case.get("cleanup") or {}).get("targets") else 0

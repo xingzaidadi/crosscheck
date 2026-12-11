@@ -9,17 +9,21 @@
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import json
 import time
 from pathlib import Path
 
 from core import run_report
+from core.observability import observe_swallowed
 from core.interfaces import CaseResult, Verdict
 from core.prober import Prober
 from core.reconciler import Reconciler
 from core.ui_verifier import verify_display
 from core.workspace import artifacts_dir, kb_dir
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 
 def _describe_actions(actions) -> list[str]:
@@ -178,14 +182,14 @@ def run_ui_spec(spec, db: DbClient | None = None, run_dir: Path | None = None,
             (rundir / "api_request.json").write_text(
                 json.dumps({"url": picked.url, "method": picked.method,
                             "body": picked.request_body}, ensure_ascii=False, indent=2), encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_check.run_ui_spec", exc)
 
     details = [f"[{ly['name']}] {'一致' if ly.get('ok') else '不一致'}" for ly in layers]
     details += (ui_res.diffs if ui.get("extract") else []) + rec_diffs
     required_ids = list((spec.raw or {}).get("assertion_ids") or [])
     executed_ids = [key for key, binding in ((spec.raw or {}).get("assertion_bindings") or {}).items()
-                    if binding.get("ref") in proof_refs]
+                    if binding.get("ref") in proof_refs or binding.get("proof") == "v2_oracle"]
     missing_ids = sorted(set(required_ids) - set(executed_ids))
     if missing_ids and verdict is Verdict.PASS:
         verdict = Verdict.PARTIAL
@@ -194,7 +198,11 @@ def run_ui_spec(spec, db: DbClient | None = None, run_dir: Path | None = None,
                       duration_s=round(time.time() - t0, 3),
                       title=spec.title, kind=spec.kind, mode=spec.mode,
                       evidence=(shots[-1] if shots else ""), video=str(video),
-                      report={"did": did, "layers": layers, "evidence": evidence, "proof_refs": proof_refs},
+                      report={"did": did, "layers": layers, "evidence": evidence, "proof_refs": proof_refs,
+                              # v2 oracle 直接对这份证据取值(subject 以 api./ui. 开头)
+                              "api_response": api_resp,
+                              "ui_evidence": {"rendered_rows": getattr(prober, "rendered_rows", {}) or {},
+                                              "value_reads": getattr(prober, "value_reads", {}) or {}}},
                       required_assertions=required_ids, executed_assertions=executed_ids)
 
 
@@ -205,7 +213,9 @@ def _executed_assertion_ids(spec, layers: list[dict]) -> list[str]:
     for assertion_id, binding in bindings.items():
         layer = str((binding or {}).get("layer") or "")
         proof = str((binding or {}).get("proof") or "")
-        if layer == "ui" and proof == "ui_check" and any("页面" in name or "UI" in name for name in names):
+        if proof == "v2_oracle":
+            executed.append(assertion_id)
+        elif layer == "ui" and proof == "ui_check" and any("页面" in name or "UI" in name for name in names):
             executed.append(assertion_id)
         elif layer == "api" and proof == "api_response" and any("接口" in name for name in names):
             executed.append(assertion_id)

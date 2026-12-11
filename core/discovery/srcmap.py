@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from core.observability import observe_swallowed
+
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -22,7 +24,7 @@ _FIELD = re.compile(r'private\s+([\w<>,\.\[\]]+)\s+(\w+)\s*;')
 
 
 def norm_path(*parts: str) -> str:
-    """拼接并规整 URL 段(去空段、单斜杠),如 ('demand','/api/x','/y') → '/demand/api/x/y'。"""
+    """拼接并规整 URL 段(去空段、单斜杠),如 ('svc','/api/x','/y') → '/svc/api/x/y'。"""
     segs = []
     for p in parts:
         for s in (p or "").split("/"):
@@ -86,7 +88,8 @@ def build_contracts(src_root: str | Path, context: str = "", *,
     for cf in root.rglob("*Controller*.java"):
         try:
             eps = parse_controller(_read(cf), context)
-        except Exception:  # noqa: BLE001  单个文件坏了不连累其余
+        except Exception as exc:  # noqa: BLE001  单个文件坏了不连累其余
+            observe_swallowed("srcmap.build_contracts", exc)
             continue
         for ep in eps:
             dto = ep.get("request_dto")

@@ -10,8 +10,12 @@
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from core.observability import observe_swallowed
 from core.interfaces import Expected, Verdict
-from db.client import DbClient
+if TYPE_CHECKING:
+    from db.client import DbClient
 
 
 class SnapshotGuard:
@@ -31,8 +35,8 @@ class SnapshotGuard:
         for t in tables:
             try:
                 out[t] = self.db.row_count(t)
-            except Exception:  # noqa: BLE001  某些系统表/视图取不到行数,跳过
-                pass
+            except Exception as exc:  # noqa: BLE001  某些系统表/视图取不到行数,跳过
+                observe_swallowed("snapshot._counts", exc)
         return out
 
     def snapshot_before(self, expected: Expected) -> None:
