@@ -31,6 +31,7 @@ from core.case_orchestration import (  # noqa: E402
 )
 from core.case_source import read_cases  # noqa: E402
 from core.manual_confirmations import load_confirmations  # noqa: E402
+from core.run_quality import score_run, write_run_quality  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
@@ -187,10 +188,15 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         "results": results,
         "coverage": coverage,
     }
+    summary["run_quality"] = score_run(summary)
     (report_dir / "coverage.json").write_text(
         json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        write_run_quality(report_dir)
+    except Exception as exc:  # noqa: BLE001  评分失败不推翻执行结果
+        summary["run_quality_error"] = str(exc)
     report_path = ""
     try:
         from scripts.render_ui_report import render_summary
@@ -200,7 +206,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         (report_dir / "summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"status": output_status, "report_dir": str(report_dir),
-            "results": results, "coverage": coverage, "report": report_path}
+            "results": results, "coverage": coverage, "report": report_path,
+            "run_quality": summary["run_quality"]}
 
 
 def _safe_id(value: str) -> str:
