@@ -141,17 +141,26 @@ def test_permission_wall_is_not_logged_in():
     assert _page_logged_in(ok, LoginConfig()) is True
 
 
-def test_cost_url_resolves_to_migou_profile():
+def test_url_resolves_profile_by_path_prefix():
+    # 同一 host 上多系统按路径前缀区分,最长前缀胜出(临时 profile 构造,零业务依赖)
     from scripts.ui_run import _profile_for_url
 
+    tmp = Path(tempfile.mkdtemp())
+    profiles = tmp / "profiles"
+    profiles.mkdir()
+    (profiles / "portal.yaml").write_text(
+        "site: portal\nbase_url: https://demo.test.example\ndefaults:\n"
+        "  url_paths:\n    - /v2/\n", encoding="utf-8")
+    (profiles / "cost.yaml").write_text(
+        "site: cost\nbase_url: https://demo.test.example\ndefaults:\n"
+        "  url_paths:\n    - /cost/\n", encoding="utf-8")
     old = workspace.workspace_root()
-    repo = Path(__file__).resolve().parent.parent / "workspace"
-    workspace.set_workspace(repo)
+    workspace.set_workspace(tmp)
     try:
-        profile = _profile_for_url(repo, "https://migou.test.mioffice.cn/cost/baseline?tab=manual")
-        assert profile is not None and profile.site == "migou", profile
-        ebuy = _profile_for_url(repo, "https://migou.test.mioffice.cn/v2/#/")
-        assert ebuy is not None and ebuy.site == "ebuy", ebuy
+        cost = _profile_for_url(tmp, "https://demo.test.example/cost/baseline?tab=manual")
+        assert cost is not None and cost.site == "cost", cost
+        portal = _profile_for_url(tmp, "https://demo.test.example/v2/#/")
+        assert portal is not None and portal.site == "portal", portal
     finally:
         workspace.set_workspace(old)
 
