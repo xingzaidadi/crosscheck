@@ -127,7 +127,13 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         cases = [case for case in cases
                  if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    # 前后端代码/方案/库结构是只读证据:编入清单随报告留档,不参与执行。
+    sources = [item for item in (getattr(args, "source", None) or []) if item]
+    source_manifest = ingest_sources(
+        sources, report_dir / "source_manifest.json") if sources else {}
     plan_payload = {"schema_version": 2, "cases": []}
+    if source_manifest:
+        plan_payload["source_manifest"] = source_manifest
     plans = []
     for case in cases:
         plan = build_plan_from_case(
@@ -188,6 +194,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         "results": results,
         "coverage": coverage,
     }
+    if source_manifest:
+        summary["source_manifest"] = source_manifest
     summary["run_quality"] = score_run(summary)
     (report_dir / "coverage.json").write_text(
         json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
