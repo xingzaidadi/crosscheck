@@ -144,7 +144,7 @@ def coverage_report(plans: list[CasePlan], results: list[dict[str, Any]] | None 
 # agent 运行状态 → 报告判定(与 case_execution._VERDICT 同口径)。
 _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
             "BLOCKED": "BLOCKED", "ENV_ERROR": "ENV_ERROR", "NEEDS_INPUT": "DEFERRED",
-            "AUTH_REQUIRED": "BLOCKED"}
+            "AUTH_REQUIRED": "BLOCKED", "AUTH_UNCERTAIN": "BLOCKED"}
 
 
 def _action_row(row: dict[str, Any]) -> dict[str, Any]:

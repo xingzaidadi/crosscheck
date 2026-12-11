@@ -16,7 +16,7 @@ from core.layer_assertions import evaluate_api_layer, evaluate_db_layer  # noqa:
 from core.config import site_credentials  # noqa: E402
 from core.login import LoginError, ensure_session, login_preflight  # noqa: E402
 from core.ui_agent.hardening import find_reusable_asset, harden_run  # noqa: E402
-from core.ui_agent.auth import looks_like_login, wait_for_human_login  # noqa: E402
+from core.ui_agent.auth import login_signal, wait_for_human_login  # noqa: E402
 from core.ui_agent.runtime import AgentRuntime  # noqa: E402
 from core.ui_agent.capabilities import (  # noqa: E402
     connector_readiness,
@@ -129,6 +129,20 @@ def _summarize_planning_source(execution: dict) -> dict:
     }
 
 
+def _mark_auth_uncertain(execution: dict, signal_level: str) -> dict:
+    """疑似登录页 + 没有任何可判定断言 + 非确定结论 → 如实标 AUTH_UNCERTAIN。
+
+    不覆盖 PASSED/FAILED:有确定结论时登录信号不能改写业务判定。
+    """
+    if signal_level == "uncertain" and not (execution.get("assertions") or []) \
+            and execution.get("status") not in {"PASSED", "FAILED"}:
+        execution["status"] = "AUTH_UNCERTAIN"
+        execution["error"] = execution.get("error") or (
+            "suspected login page: no judgeable assertion was evaluated; "
+            "the result is likely blocked by authentication")
+    return execution
+
+
 def run(args) -> dict:
     workspace = Path(args.workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
@@ -214,20 +228,29 @@ def run(args) -> dict:
         collector = ApiEventCollector().attach(context)
         collector.begin_step("page-load", {"action": "page", "target": plan.url})
         page.goto(plan.url, wait_until="domcontentloaded", timeout=20000)
-        if looks_like_login(page):
+        # 登录判定改为加权评分:只有明确登录页才拦截/人工接管;
+        # 疑似(uncertain)不阻断业务页执行,信号如实带回报告供复核。
+        signal = login_signal(page)
+        login_meta = signal.to_dict()
+        if signal.level == "login":
             if not args.interactive_login:
                 return {"status": "AUTH_REQUIRED", "reason": "login page detected", "run_id": run_id,
-                        "plan": plan.to_dict()}
+                        "login_signal": login_meta, "plan": plan.to_dict()}
             if not args.headed:
                 return {"status": "AUTH_REQUIRED",
                         "reason": "login page detected; rerun with --headed for one-time human handoff",
-                        "run_id": run_id, "plan": plan.to_dict()}
+                        "run_id": run_id, "login_signal": login_meta, "plan": plan.to_dict()}
             if not wait_for_human_login(page):
                 return {"status": "AUTH_REQUIRED", "reason": "human login timed out", "run_id": run_id,
-                        "plan": plan.to_dict()}
+                        "login_signal": login_meta, "plan": plan.to_dict()}
             discovered_session = workspace / ".auth" / "discovered-session.json"
             discovered_session.parent.mkdir(parents=True, exist_ok=True)
             context.storage_state(path=str(discovered_session))
+            login_meta = login_signal(page).to_dict()
+            login_meta["human_handoff"] = True
+        elif signal.level == "uncertain":
+            login_meta["warning"] = (
+                "疑似登录态但信号不足,未阻断执行;若后续无可判定断言,按 AUTH_UNCERTAIN 呈现")
         def _make_runtime():
             return AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
                                 write_scope=request.write_scope,
@@ -260,6 +283,9 @@ def run(args) -> dict:
         flushed = collector.flush(run_dir / "evidence")
         if "api" in plan.requested_layers or collector.events:
             execution.setdefault("evidence", []).append(str(flushed["path"]))
+        # 疑似登录页上一条可判定断言都没评出来、且不是确定结论:
+        # 与其笼统报 BLOCKED/INCONCLUSIVE,不如如实说"很可能是登录态问题"(AUTH_UNCERTAIN)。
+        _mark_auth_uncertain(execution, signal.level)
     hardening = harden_run(workspace=workspace, plan=plan.to_dict(), result=execution) \
         if request.persist_regression else {
             "status": "NOT_SAVED",
@@ -320,6 +346,7 @@ def run(args) -> dict:
                       "message": "no approved baseline; review the captured after.png before recording it"}
     report = {"status": execution["status"], "run_id": run_id, "plan": plan.to_dict(),
               "execution": execution, "layers": layer_status, "hardening": hardening,
+              "login_signal": login_meta,
               "capabilities": {
                   "scenarios": generate_scenarios(request.instruction),
                   "scenario_drafts": scenario_execution_drafts(request),
@@ -390,7 +417,7 @@ def main() -> int:
     # 退出码:只有整体 PASSED 才 0;PARTIAL/未完成类非 0(CI 可据此阻断),FAILED → 1。
     if status == "PASSED":
         return 0
-    if status in {"NEEDS_INPUT", "AUTH_REQUIRED", "BLOCKED", "PARTIAL"}:
+    if status in {"NEEDS_INPUT", "AUTH_REQUIRED", "AUTH_UNCERTAIN", "BLOCKED", "PARTIAL"}:
         return 4
     return 1
 

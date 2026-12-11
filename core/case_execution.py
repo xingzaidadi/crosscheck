@@ -245,7 +245,7 @@ def load_compiled_cases(path: str | Path) -> list[dict]:
 
 _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
             "BLOCKED": "BLOCKED", "ENV_ERROR": "ENV_ERROR", "NEEDS_INPUT": "DEFERRED",
-            "AUTH_REQUIRED": "BLOCKED"}
+            "AUTH_REQUIRED": "BLOCKED", "AUTH_UNCERTAIN": "BLOCKED"}
 
 
 def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
