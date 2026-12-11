@@ -80,6 +80,60 @@ def test_select_first_row_and_go_to_page():
         assert _hit(page) == "p2"
 
 
+def _checkbox_rows(*names: str) -> str:
+    """模拟 migou 组件库表格:input 被 aria-hidden 且不渲染,可见框是 label。"""
+    cells = ""
+    for index, name in enumerate(names, 1):
+        cells += (
+            "<tr><td><input type=checkbox aria-hidden=true style='display:none'></td>"
+            f"<td><label role=checkbox style='display:inline-block;width:16px;height:16px;"
+            f"background:#ccc' onclick=\"hit('label{index}')\"></label></td>"
+            f"<td>{name}</td></tr>")
+    return f"<table><tbody><tr><td></td></tr>{cells}</tbody></table>"
+
+
+def test_select_first_row_clicks_visible_checkbox_label_over_hidden_input():
+    # 点 aria-hidden 的 input 在真机上必然超时;可见的是 label[role=checkbox]。
+    with _page(_checkbox_rows("模板A", "模板B")) as page:
+        result = execute_structured_action(page, {"action": "select_first_row"})
+        assert result["ok"] is True, result
+        assert _hit(page) == "label1"
+
+
+def test_select_first_row_falls_back_to_hi_v5_checkbox_class():
+    html = ("<table><tbody><tr>"
+            "<td><input type=checkbox aria-hidden=true style='display:none'></td>"
+            "<td><span class=hi-v5-checkbox style='display:inline-block;width:16px;height:16px;"
+            "background:#ccc' onclick=\"hit('class-box')\"></span></td><td>模板A</td>"
+            "</tr></tbody></table>")
+    with _page(html) as page:
+        result = execute_structured_action(page, {"action": "select_first_row"})
+        assert result["ok"] is True, result
+        assert _hit(page) == "class-box"
+
+
+def test_select_row_clicks_visible_checkbox_label_over_hidden_input():
+    with _page(_checkbox_rows("模板A", "模板B")) as page:
+        result = execute_structured_action(page, {"action": "select_row", "text": "模板B"})
+        assert result["ok"] is True, result
+        assert _hit(page) == "label2"
+
+
+def test_select_first_row_waits_for_async_dialog_rows():
+    # 真机点「新建」后弹窗先出现,表格数据异步 1 秒才到;立刻扫描会误判"没有行"。
+    html = ("<div role=dialog style='display:block;width:400px;height:200px'>"
+            "<table><tbody id=tb><tr><td></td></tr></tbody></table></div>"
+            "<script>setTimeout(function(){document.getElementById('tb').insertAdjacentHTML("
+            "'beforeend',\"<tr><td><input type=checkbox aria-hidden=true style='display:none'></td>"
+            "<td><label role=checkbox style='display:inline-block;width:16px;height:16px;"
+            "background:#ccc' onclick=\\\"hit('late')\\\"></label></td><td>模板A</td></tr>\");},900);"
+            "</script>")
+    with _page(html) as page:
+        result = execute_structured_action(page, {"action": "select_first_row"})
+        assert result["ok"] is True, result
+        assert _hit(page) == "late"
+
+
 def test_switch_tabs_reports_missing_labels_as_inconclusive():
     html = ("<div role=tablist><div role=tab onclick=\"hit('A')\">全部</div>"
             "<button onclick=\"hit('B')\">待处理</button></div>")

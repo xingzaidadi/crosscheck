@@ -392,3 +392,37 @@ def test_generic_check_statement_still_selects_first_row():
                              BASELINE_ENTRY)
     assert {"action": "select_first_row"} in intent.actions, intent.actions
     assert not any(item["action"] == "select_row" for item in intent.actions), intent.actions
+
+
+def test_input_box_phrasing_compiles_to_text_action():
+    # 真机用例常见写法:「在“成本测算编号”输入框输入“CREQ...”」,不是“输入X为Y”。
+    intent = build_ui_intent(
+        raw(steps_text="在“成本测算编号”输入框输入“CREQ2026120800010”\n点击“查询”",
+            expected_text="表格至少 1 行"),
+        "https://test.example/list",
+    )
+    assert {"action": "text", "label": "成本测算编号",
+            "value": "CREQ2026120800010"} in intent.actions, intent.actions
+    assert not intent.missing_inputs
+    # 输入之后仍要真的点“查询”,不能因为步骤里出现“输入框”就把查询点击吞掉。
+    assert {"action": "click", "text": "查询"} in intent.actions, intent.actions
+
+
+def test_input_box_phrasing_accepts_unquoted_value():
+    intent = build_ui_intent(
+        raw(steps_text="在“名称”输入框输入 AUTOTEST_P0_20261211", expected_text=""),
+        "https://test.example/list",
+    )
+    assert {"action": "text", "label": "名称",
+            "value": "AUTOTEST_P0_20261211"} in intent.actions, intent.actions
+
+
+def test_check_first_record_is_row_selection_not_field_check():
+    # “勾选第一条记录”是表格行选择;生成 check(label=第一条记录) 会在真机上找不到控件。
+    intent = build_ui_intent(
+        raw(steps_text="点击“新建”\n勾选第一条记录\n点击“确定”", expected_text=""),
+        "https://test.example/list",
+    )
+    kinds = [item["action"] for item in intent.actions]
+    assert "select_first_row" in kinds, intent.actions
+    assert not any(item.get("action") in {"check", "select_row"} for item in intent.actions), intent.actions

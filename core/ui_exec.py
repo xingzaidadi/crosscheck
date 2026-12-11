@@ -725,6 +725,35 @@ def _menu_item(page, text: str):
     return None
 
 
+def _click_row_checkbox(row) -> bool:
+    """点表格行内的勾选框,点中了返回 True。
+
+    组件库把真正的 input[type=checkbox] 置 aria-hidden 且不渲染,可见的是
+    label[role=checkbox] / .hi-v5-checkbox,直接点 input 必然等不到可见而超时。
+    先按可见框的几种形态找,只有确实没有勾选框时才退回点首个单元格。
+    """
+    has_box = False
+    for selector in ("label[role=checkbox]", ".hi-v5-checkbox", "[role=checkbox]"):
+        box = row.locator(selector).first
+        if box.count():
+            has_box = True
+            if box.is_visible():
+                box.click(timeout=3000)
+                return True
+    box = row.locator("input[type=checkbox]").first
+    if box.count():
+        has_box = True
+        if box.is_visible():
+            box.click(timeout=3000)
+            return True
+    if not has_box:
+        cell = row.locator("td").first
+        if cell.count() and cell.is_visible():
+            cell.click(timeout=3000)
+            return True
+    return False
+
+
 def _execute_structured_action(page, action: dict[str, Any], page_model: dict[str, Any] | None = None) -> dict[str, Any]:
     kind = action.get("action")
     page_model = page_model or {}
@@ -828,12 +857,9 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
                 if target_row is None:
                     pause(page, WAIT.tick)
             if target_row is not None:
-                box = target_row.locator("input[type=checkbox], [role=checkbox]").first
-                if box.count() and box.is_visible():
-                    box.click(timeout=3000)
-                else:
-                    cell = target_row.locator("td").first
-                    (cell if cell.count() else target_row).click(timeout=3000)
+                if not _click_row_checkbox(target_row):
+                    return {"action": kind, "target": action, "ok": False,
+                            "error": "数据行的勾选框不可点击"}
                 return {"action": kind, "target": action, "ok": True, "error": ""}
             fallback = scope.get_by_text(text, exact=False).first if text else None
             if fallback is not None and fallback.count() and fallback.is_visible():
@@ -845,26 +871,34 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
         if kind == "select_first_row":
             # 组件库表格首行常是 aria-hidden 的 0 高占位行(虚拟滚动),直接取
             # `table tbody tr` 会点到无复选框的占位行而超时。有可见弹框时在弹框内找,
-            # 并跳过不可见/无复选框的行,取第一条真正的数据行。
+            # 并跳过不可见/无复选框的行,取第一条真正的数据行。弹窗数据是异步拉取的
+            # (真机点「新建」后先出空壳、约 1 秒才有行),扫不到要在预算内重试。
             scope = page
             dialog = page.locator("[role=dialog]").last
+            if dialog.count():
+                try:
+                    dialog.wait_for(state="visible", timeout=5000)
+                except Exception as exc:  # noqa: BLE001  没有弹窗时按整页处理
+                    observe_swallowed("ui_exec.select_first_row.dialog", exc)
             if dialog.count() and dialog.is_visible():
                 scope = dialog
+            deadline = time.time() + 8
             rows = scope.locator("table tbody tr")
-            target_box = None
-            for index in range(min(rows.count(), 30)):
-                row = rows.nth(index)
-                if not row.is_visible():
-                    continue
-                box = row.locator("input[type=checkbox], [role=checkbox]").first
-                if box.count():
-                    target_box = box
+            while True:
+                for index in range(min(rows.count(), 30)):
+                    row = rows.nth(index)
+                    if not row.is_visible():
+                        continue
+                    if not row.locator(
+                            "input[type=checkbox], [role=checkbox], .hi-v5-checkbox").count():
+                        continue
+                    row.scroll_into_view_if_needed(timeout=3000)
+                    if _click_row_checkbox(row):
+                        return {"action": kind, "target": action, "ok": True, "error": ""}
+                if time.time() >= deadline:
                     break
-            if target_box is None:
-                raise RuntimeError("表格中没有可勾选的数据行")
-            target_box.scroll_into_view_if_needed(timeout=3000)
-            target_box.click(timeout=3000)
-            return {"action": kind, "target": action, "ok": True, "error": ""}
+                pause(page, WAIT.tick)
+            raise RuntimeError("表格中没有可勾选的数据行")
         if kind == "go_to_page":
             page_number = str(action.get("page") or 2)
             # 组件库页码常是 <li>/<a>(hi-v5-pagination),role=button 匹配不到;

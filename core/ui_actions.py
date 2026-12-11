@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -421,10 +422,53 @@ def _resolve_recorded(page, locators: list[dict], ui=None, llm_resolver=None):
     return None, ""
 
 
+def _resolve_recorded_check(page, locators: list[dict]):
+    """check/uncheck 的兜底:录到的 CSS 常指向组件库里被隐藏的真实 input。
+
+    可见的勾选框是包住 input 的 <label>(或 aria 隐藏 + 自绘方块)。按同一 CSS 找到
+    input 后改点它可见的 label,返回 (locator, 策略) 或 (None, "")。
+    """
+    for item in locators or []:
+        if str(item.get("by")) != "css":
+            continue
+        selector = str(item.get("selector") or "")
+        if not selector:
+            continue
+        try:
+            box = page.locator(selector).first
+            if not box.count():
+                continue
+            if box.is_visible():
+                return box, "css"
+            label = box.locator("xpath=ancestor::label[1]")
+            if label.count() and label.first.is_visible():
+                return label.first, "css-label"
+        except Exception as exc:  # noqa: BLE001  某一级探测失败,继续下一级
+            observe_swallowed("ui_actions._resolve_recorded_check", exc)
+    return None, ""
+
+
 def _recorded(page, a, ui=None, llm_resolver=None) -> dict:
-    """回放录制动作(click/fill/select/check/uncheck);返回 {"locator": 命中的策略名}。"""
+    """回放录制动作(click/fill/select/check/uncheck);返回 {"locator": 命中的策略名}。
+
+    录制只记录"当时长什么样";回放时目标可能还没渲染出来(点「新建」后弹窗数据、
+    确定后编辑页都是异步的),所以在预算内轮询定位,而不是一次失败就判死。
+    """
     op = str(a.get("op") or "click")
-    locator, by = _resolve_recorded(page, a.get("locators") or [], ui, llm_resolver)
+    locators = a.get("locators") or []
+    deadline = time.time() + 8
+    while True:
+        locator, by = _resolve_recorded(page, locators, ui, llm_resolver)
+        if locator is not None and op not in ("check", "uncheck"):
+            break
+        if op in ("check", "uncheck"):
+            box, box_by = _resolve_recorded_check(page, locators)
+            if box is not None:
+                locator, by = box, box_by
+                break
+        if locator is not None or time.time() >= deadline:
+            break
+        pause(page, WAIT.tick)
     if locator is None:
         target = str(a.get("target") or "")
         if op == "click" and target:
@@ -441,10 +485,28 @@ def _recorded(page, a, ui=None, llm_resolver=None) -> dict:
             locator.select_option(label=value, timeout=5000)
         except Exception:  # noqa: BLE001  可见文本不匹配时按 value 选
             locator.select_option(value=value, timeout=5000)
-    elif op == "check":
-        locator.check(timeout=5000)
-    elif op == "uncheck":
-        locator.uncheck(timeout=5000)
+    elif op in ("check", "uncheck"):
+        if by == "css-label":
+            locator.click(timeout=5000)
+            # 读回隐藏 input 的选中态:点到全选/错误 label 时不能静默假通过。
+            for item in locators:
+                if str(item.get("by")) != "css" or not item.get("selector"):
+                    continue
+                try:
+                    box = page.locator(str(item["selector"])).first
+                    if box.count():
+                        checked = box.is_checked()
+                        if checked != (op == "check"):
+                            raise RuntimeError(f"勾选后状态未生效：{item['selector'][:120]}")
+                except RuntimeError:
+                    raise
+                except Exception as exc:  # noqa: BLE001  读回失败不阻塞回放
+                    observe_swallowed("ui_actions.recorded_check_readback", exc)
+                break
+        elif op == "check":
+            locator.check(timeout=5000)
+        else:
+            locator.uncheck(timeout=5000)
     else:
         raise RuntimeError(f"未知录制操作 {op}")
     return {"locator": by}

@@ -70,6 +70,31 @@ def _wait_for_rendered(page: Any, timeout_ms: int) -> None:
             observe_swallowed("ui_replay.wait_loading_hidden", exc)
 
 
+def _loading_visible(page: Any) -> bool:
+    """页面是否仍显示「加载中」占位:首屏附加缓冲只在这种情况下才值得继续等。"""
+    for selector in _LOADING_SELECTORS:
+        try:
+            if page.locator(selector).first.is_visible():
+                return True
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_replay.loading_visible", exc)
+    return False
+
+
+def _settle_after_render(page: Any, wait_ms: int) -> None:
+    """_wait_for_rendered 已等到网络空闲 + loading 消失,这里不再无条件睡满 wait_ms。
+
+    wait_ms 只当作额外上限:页面若又冒出 loading 占位,按 tick 轮询等它消失;
+    页面已稳定就立即开始执行,避免每个用例白白多花 1 秒。
+    """
+    budget = max(0, int(wait_ms or 0)) / 1000
+    if budget <= 0:
+        return
+    deadline = time.time() + budget
+    while time.time() < deadline and _loading_visible(page):
+        pause(page, WAIT.micro)
+
+
 def _reinforce_text(page: Any, action: dict[str, Any], args: Any) -> None:
     """填写后页面仍可能异步重渲染表单(真机新建流程:模板数据加载完清空名称),
     等页面稳定后核对字段值,被清空则重填,最多三次。
@@ -373,7 +398,7 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
         collector.begin_step("page-load", {"action": "page", "target": intent.page_url})
         response = page.goto(intent.page_url, wait_until="domcontentloaded", timeout=args.timeout_ms)
         _wait_for_rendered(page, args.timeout_ms)
-        page.wait_for_timeout(args.wait_ms)
+        _settle_after_render(page, args.wait_ms)
         before = case_dir / "before.png"
         page.screenshot(path=str(before), full_page=True)
         body_text = page.locator("body").inner_text()
@@ -442,6 +467,18 @@ def _run_case(browser, raw_case, args, run_dir: Path) -> dict[str, Any]:
                         previous_click = True
                         continue
                 rows = replay(page, [action])
+                if (action.get("action") == "text" and rows
+                        and rows[-1].get("ok") is False):
+                    # 点击「确定」后站点异步建单/渲染编辑页,填写动作常先于表单出现;
+                    # 单次定位失败不代表用例失败,在该预算内等页面绕过 loading 再填。
+                    deadline = time.time() + min(int(args.timeout_ms), 8000) / 1000
+                    while time.time() < deadline:
+                        _wait_for_rendered(page, min(int(args.timeout_ms), 4000))
+                        pause(page, WAIT.tick)
+                        retry = replay(page, [action])
+                        if retry and retry[-1].get("ok") is not False:
+                            rows = retry
+                            break
                 action_results.extend(rows)
                 if action.get("action") == "text":
                     _reinforce_text(page, action, args)

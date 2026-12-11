@@ -197,3 +197,61 @@ def test_case_replays_from_recorded_asset_regardless_of_prose(tmp_path):
         assert result["verdict"] == "PASS", result
         kinds = [row.get("action") for row in result["execution"]["actions_replayed"]]
         assert kinds and all(kind == "recorded" for kind in kinds), kinds
+
+
+# ---------------------------------------------------------------- 真机同类结构(migou)
+
+def test_recorded_check_clicks_visible_label_over_hidden_input():
+    """migou 表格的勾选框:真实 input 被隐藏,可见的是包住它的 label。
+
+    录制只能捕到隐藏 input 的 CSS(它没有可访问名称)。回放若直接 check() 隐藏 input
+    会超时;应识别出「input 不可见」并点击它的可见 label。
+    """
+    html = ("<table><tbody><tr><td>"
+            "<label role=checkbox style='display:inline-block;width:16px;height:16px;background:#ccc'>"
+            "<input type=checkbox aria-hidden=true style='display:none'></label>"
+            "</td><td>模板A</td></tr></tbody></table>")
+    server, url = _serve(html)
+    try:
+        with _chrome() as browser:
+            page = browser.new_context().new_page()
+            page.goto(url)
+            step = {"action": "recorded", "op": "check", "target": "",
+                    "locators": [{"by": "css", "selector": "table tbody tr td label input"}]}
+            results = replay(page, [step])
+            assert results[0]["ok"] is True, results
+            assert page.locator("input[type=checkbox]").is_checked()
+            page.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_recorded_step_waits_for_async_target():
+    """点「新建」后弹窗/编辑页异步渲染,录制的下一步目标晚 700ms 才出现。
+
+    回放不能一次定位失败就判死,应在预算内轮询等目标出现。
+    """
+    html = ("<!doctype html><html><head><meta charset=utf-8></head><body>"
+            "<button id=open>新建</button><div id=host></div>"
+            "<script>document.getElementById('open').onclick = () => {"
+            "  setTimeout(() => { document.getElementById('host').innerHTML ="
+            "    '<input id=name placeholder=请输入名称>'; }, 700);"
+            "};</script></body></html>")
+    server, url = _serve(html)
+    try:
+        with _chrome() as browser:
+            page = browser.new_context().new_page()
+            page.goto(url)
+            click = {"action": "recorded", "op": "click", "target": "新建",
+                     "locators": [{"by": "role", "role": "button", "name": "新建"},
+                                  {"by": "css", "selector": "#open"}]}
+            fill = {"action": "recorded", "op": "fill", "target": "", "value": "AUTO",
+                    "locators": [{"by": "css", "selector": "#name"}]}
+            results = replay(page, [click, fill])
+            assert all(row["ok"] for row in results), results
+            assert page.locator("#name").input_value() == "AUTO"
+            page.close()
+    finally:
+        server.shutdown()
+        server.server_close()

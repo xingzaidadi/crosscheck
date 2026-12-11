@@ -97,6 +97,23 @@ INPUT_VERB = re.compile(r"(?<!点击)(?:输入(?!框)|填写(?!页)|填入|检�
 BOUND_VALUE = re.compile(r"(?<![因认行作])为\s*[^\s，。；]|：\s*[^\s，。；]|:\s*[^\s，。；]")
 QUOTED_VALUE_AFTER_VERB = re.compile(
     r"(?:输入|填写|填入|检索)\s*[“‘\"'《【][^”’\"'》】]{1,80}[”’\"'》】]")
+# 「在“X”输入框输入“Y”/输入 Y」:控件名在输入框前,值在动词后(可带可不带引号)。
+INPUT_BOX_INPUT = re.compile(
+    r"(?:在)?\s*[“‘\"《【]?([^”’\"》】“‘《【\s：:，,。；;]{1,40})[”’\"》】]?\s*"
+    r"(?:输入框|搜索框|文本框)\s*(?:中|里)?\s*"
+    r"(?:输入|填写|填入)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,80})")
+# 不带引号的「输入测试名称」只是说明要填什么,不是可执行的取值;引号内的才算显式值。
+_GENERIC_INPUT_VALUE = re.compile(
+    r"^(?:测试|示例|样例|默认)?(?:名称|值|内容|数据|文本|编号|描述|数量|金额|日期|地址)$")
+
+
+def _input_box_value_is_concrete(match: re.Match, text: str) -> bool:
+    """输入框句式里,值是否是可执行的显式取值(带引号或不是泛指的占位说法)。"""
+    value = match.group(2).strip()
+    if not value:
+        return False
+    quoted = text[match.start(2) - 1:match.start(2)] in "“‘\"《【'"
+    return quoted or not _GENERIC_INPUT_VALUE.match(value)
 # 「正常ID但因接口错误失败时…」这类条件性预期,当前用例并没有构造该条件,
 # 不能当作无条件断言执行;留在 unresolved 里让结论保持 INCONCLUSIVE。
 CONDITIONAL_EXPECTATION = re.compile(r"^(?:正常|若|如果|当|假如|仅当)[^。；\n]{0,40}(?:时|情况下)")
@@ -208,6 +225,12 @@ def _action_labels(value: str) -> list[str]:
     return list(dict.fromkeys(normalized))
 
 
+def _is_first_row_pick(raw: str) -> bool:
+    """「勾选第一条记录/首条数据」是表格行选择,不是名叫“第一条记录”的表单复选框。"""
+    text = str(raw or "").strip().strip("“”‘’\"'「」《》【】")
+    return bool(re.match(r"^(?:数据|模板|记录|行|条目)?(?:第一条|首条|第一行|首个)", text))
+
+
 def _structured_actions(value: str) -> list[dict]:
     actions: list[dict] = []
     text = str(value or "")
@@ -280,6 +303,15 @@ def _structured_actions(value: str) -> list[dict]:
     ):
         actions.append({"action": "text", "label": match.group(1).strip(),
                         "value": match.group(2).strip()})
+    # 「在“成本测算编号”输入框输入“CREQ...”」:控件名在“输入框”前,值在动词之后。
+    # 旧规则只认「输入X为Y」,真实用例几乎都写成输入框句式,结果一条动作都编译不出来。
+    for match in INPUT_BOX_INPUT.finditer(text):
+        label, value = match.group(1).strip(), match.group(2).strip()
+        if not label or not value or not _input_box_value_is_concrete(match, text):
+            continue
+        candidate = {"action": "text", "label": label, "value": value}
+        if candidate not in actions:
+            actions.append(candidate)
     for match in re.finditer(
         r"(?:选择|选取)\s*[“‘\"《【]?([^”’\"》】：:，,\s]{1,40})[”’\"》】]?\s*(?:为|成|:|：)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,80})",
         text,
@@ -320,6 +352,13 @@ def _structured_actions(value: str) -> list[dict]:
         actions.append({"action": "hover", "text": match.group(1).strip()})
     for match in re.finditer(r"(?:勾选|选中|check)\s*([^，。；\n]{1,40})", text, re.I):
         raw = match.group(1).strip()
+        # 「勾选第一条记录」是表格首行选择:check 会去按 label 找表单复选框,
+        # 带引号的“第一条记录”还会走 select_row 按文本找行,两条路在真机都选不中。
+        if _is_first_row_pick(raw):
+            candidate = {"action": "select_first_row"}
+            if candidate not in actions:
+                actions.append(candidate)
+            continue
         # 「勾选模板“标准模板”」「选中“标准模板”模板」是弹窗/表格里按文本选一行,
         # 不是表单复选框字段(check 走 resolve_input 找 label 控件,选不中表格行)。
         row_pick = re.match(
@@ -419,7 +458,9 @@ def _missing_inputs(text: str) -> list[str]:
             continue        # 否定/留空是刻意构造的前置,不算缺输入
         if not INPUT_VERB.search(line):
             continue
-        if BOUND_VALUE.search(line) or QUOTED_VALUE_AFTER_VERB.search(line):
+        if BOUND_VALUE.search(line) or QUOTED_VALUE_AFTER_VERB.search(line) \
+                or any(_input_box_value_is_concrete(match, line)
+                       for match in INPUT_BOX_INPUT.finditer(line)):
             continue
         missing.append(line)
     return missing
@@ -522,7 +563,10 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
                        if item.get("action") in {"select", "text", "date", "radio", "search_select"}
                        and item.get("value")}
     for label in _action_labels(steps):
-        if label in {"搜索", "查询"} and re.search(r"搜索框|查询框|输入框", steps):
+        # 跳过的是“查询”作为输入控件名的情况(点它会聚焦输入框),不是查询按钮:
+        # 输入后照常点击查询,否则真实查询用例永远不触发检索。
+        if label in {"搜索", "查询"} and re.search(
+                rf"[“‘\"《【]{re.escape(label)}[”’\"》】]\s*(?:输入框|搜索框|文本框)", steps):
             continue
         if label in consumed_values:
             continue        # 已作为下拉/输入值消费,不再重复生成点击

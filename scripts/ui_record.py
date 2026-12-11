@@ -29,6 +29,25 @@ from core.ui_record import (  # noqa: E402
     save_recorded,
 )
 from core.workspace import set_workspace  # noqa: E402
+from core.write_policy import validate_write_policy  # noqa: E402
+
+
+def _write_guard(artifact: dict, allow_write: bool, write_scope: str | None) -> dict | None:
+    """含写资产的回放守卫:--allow-write + 非生产 --write-scope 缺一不可。
+
+    返回 None 表示放行;否则返回可直接输出的 BLOCKED 说明。
+    """
+    if not artifact.get("write_risk"):
+        return None
+    if not allow_write:
+        return {"status": "BLOCKED",
+                "reason": "录制资产含写操作，需要显式 --allow-write"}
+    errors = validate_write_policy(write_scope)
+    if errors:
+        return {"status": "BLOCKED",
+                "reason": "写作用域缺失、不完整或指向生产环境，写操作已拦截",
+                "errors": errors}
+    return None
 
 
 def _recorded_dir(workspace: Path, out: str) -> Path:
@@ -66,6 +85,9 @@ def main() -> int:
     parser.add_argument("--headed", action="store_true", help="回放时显示浏览器窗口")
     parser.add_argument("--write-risk", action="store_true", help="标记该录制包含写操作")
     parser.add_argument("--allow-write", action="store_true", help="允许回放含写操作的录制资产")
+    parser.add_argument("--write-scope",
+                        help="含写资产回放必须声明:environment=非生产环境; marker=测试数据标记; "
+                             "actions=允许动作; cleanup=清理策略")
     parser.add_argument("--replay", action="store_true", help="回放录制资产")
     parser.add_argument("--record", action="store_true", help="有头浏览器交互式录制")
     args = parser.parse_args()
@@ -81,10 +103,10 @@ def main() -> int:
             print(json.dumps({"status": "NEEDS_INPUT", "reason": str(exc), "asset": str(path)},
                              ensure_ascii=False, indent=2))
             return 1
-        if artifact.get("write_risk") and not args.allow_write:
-            print(json.dumps({"status": "BLOCKED", "asset": str(path),
-                              "reason": "录制资产含写操作，需要显式 --allow-write"},
-                             ensure_ascii=False, indent=2))
+        guard = _write_guard(artifact, args.allow_write, args.write_scope)
+        if guard is not None:
+            guard["asset"] = str(path)
+            print(json.dumps(guard, ensure_ascii=False, indent=2))
             return 1
         target_url = artifact.get("page_url") or args.url
         if not target_url:
