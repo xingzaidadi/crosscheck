@@ -1,0 +1,81 @@
+schema_version: 2
+case_id: EBY-XL-08
+title: 详情接口行信息
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 详情接口返回行需求描述 123 与数量 1.0000
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 详情接口行需求描述
+  operator: equals
+  expected: '123'
+  proof: api
+  strength: L3
+  source: 详情接口返回行需求描述 123
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.itemList.0.demandDesc
+- id: A-002
+  subject: 详情接口行数量
+  operator: equals
+  expected: '1.0000'
+  proof: api
+  strength: L3
+  source: 详情接口返回行数量 1.0000
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.itemList.0.quantity
+- id: A-003
+  subject: 行信息
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示行需求描述 123
+  exec:
+    kind: visible_fields
+    fields:
+    - 需求描述
+    - '123'
+- id: A-004
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入需求详情页
+  exec:
+    kind: detail_page
+    value: 详情
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '详情接口返回行需求描述 123
+
+    详情接口返回行数量 1.0000
+
+    详情页展示行需求描述 123
+
+    进入需求详情页'

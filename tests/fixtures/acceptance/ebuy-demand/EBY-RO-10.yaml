@@ -1,0 +1,69 @@
+schema_version: 2
+case_id: EBY-RO-10
+title: 按需求单号前缀筛选
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 需求单号前缀可命中多条需求
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ20261211
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 按需求单号前缀筛选后至少展示 1 条需求
+  exec:
+    kind: grid_row_count
+    value: 1
+    expected: true
+- id: A-002
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: REQ20261211
+  proof: ui
+  strength: L2
+  source: 筛选框保留输入的需求单号前缀
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: REQ20261211
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 前缀筛选后列表页正常加载
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ20261211。
+
+    3. 点击“查询”。'
+  expected: '按需求单号前缀筛选后至少展示 1 条需求
+
+    筛选框保留输入的需求单号前缀
+
+    前缀筛选后列表页正常加载'

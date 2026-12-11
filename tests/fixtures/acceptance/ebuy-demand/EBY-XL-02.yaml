@@ -1,0 +1,91 @@
+schema_version: 2
+case_id: EBY-XL-02
+title: 列表首屏查询接口契约
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 列表首屏请求 pageNum=1/pageSize=10,接口返回一致
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+oracles:
+- id: A-001
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 列表首次加载展示 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-003
+  subject: 接口请求参数
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 列表首次查询接口携带页码 1 与每页 10 条
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /demand/api/demand/page
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+- id: A-004
+  subject: 接口页码
+  operator: equals
+  expected: 1
+  proof: api
+  strength: L3
+  source: 列表接口返回页码为 1
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.pageNum
+- id: A-005
+  subject: 接口每页条数
+  operator: equals
+  expected: 10
+  proof: api
+  strength: L3
+  source: 列表接口返回每页条数为 10
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.pageSize
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 1. 打开需求管理列表。
+  expected: '列表页正常加载
+
+    列表首次加载展示 10 条需求
+
+    列表首次查询接口携带页码 1 与每页 10 条
+
+    列表接口返回页码为 1
+
+    列表接口返回每页条数为 10'

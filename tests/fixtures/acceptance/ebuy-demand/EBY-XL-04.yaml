@@ -1,0 +1,87 @@
+schema_version: 2
+case_id: EBY-XL-04
+title: 筛选结果首条记录字段
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 筛选接口首条记录的名称与状态和页面一致
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 接口首条记录需求名称
+  operator: equals
+  expected: 消息测试驳回
+  proof: api
+  strength: L3
+  source: 筛选接口首条记录需求名称正确
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.records.0.requestTitle
+- id: A-002
+  subject: 接口首条记录状态
+  operator: equals
+  expected: ACCEPTING
+  proof: api
+  strength: L3
+  source: 筛选接口首条记录状态为受理中
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /demand/api/demand/page
+    field_path: data.records.0.requestStatus
+- id: A-003
+  subject: 筛选结果
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果行展示需求名称与受理中状态
+  exec:
+    kind: visible_fields
+    fields:
+    - 消息测试驳回
+    - 受理中
+- id: A-004
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: REQ2026121100013
+  proof: ui
+  strength: L2
+  source: 筛选框保留需求单号
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: REQ2026121100013
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ2026121100013。
+
+    3. 点击“查询”。'
+  expected: '筛选接口首条记录需求名称正确
+
+    筛选接口首条记录状态为受理中
+
+    筛选结果行展示需求名称与受理中状态
+
+    筛选框保留需求单号'

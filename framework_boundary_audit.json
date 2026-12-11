@@ -1,0 +1,10 @@
+{
+  "business_word_hits": [],
+  "checked": [
+    "core business terms",
+    "core suite path coupling"
+  ],
+  "passed": true,
+  "schema_version": 1,
+  "suite_path_references": []
+}

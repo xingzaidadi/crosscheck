@@ -24,6 +24,8 @@ class LoginConfig:
     liveness_url: str | None = None          # 判活打开的页;空则用 base_url
     logged_in_selector: str | None = None    # 该选择器存在即判"已登录";空则看是否被打回 /login
     steps: list[dict] = field(default_factory=list)  # B 模式的声明式填表步骤
+    mfa: dict[str, Any] = field(default_factory=dict)
+    session_ttl_minutes: int | None = None
 
 
 @dataclass
@@ -41,6 +43,12 @@ class Profile:
         """登录态按站点隔离:<workspace>/.auth/<site>.json。"""
         return str(auth_dir() / f"{self.site}.json")
 
+    @property
+    def credential_site(self) -> str:
+        """凭据取用站点。同一 host 下多系统共用一套 SSO 账号时,
+        可在 profile 里写 credential_site: <另一站点名>,避免重复维护凭据。"""
+        return str((self.raw or {}).get("credential_site") or self.site)
+
 
 def _coerce(data: dict[str, Any], source: Path) -> Profile:
     login_raw = data.get("login") or {}
@@ -50,6 +58,8 @@ def _coerce(data: dict[str, Any], source: Path) -> Profile:
         liveness_url=login_raw.get("liveness_url"),
         logged_in_selector=login_raw.get("logged_in_selector"),
         steps=login_raw.get("steps") or [],
+        mfa=login_raw.get("mfa") or {},
+        session_ttl_minutes=login_raw.get("session_ttl_minutes"),
     )
     db_raw = data.get("db") or {}
     return Profile(

@@ -1,0 +1,67 @@
+schema_version: 2
+case_id: EBY-RO-18
+title: 取消关闭筛选抽屉
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 点击取消关闭筛选抽屉,列表保持 10 条
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: 全部筛选
+- action: click
+  target: 取消
+oracles:
+- id: A-001
+  subject: 筛选抽屉
+  operator: equals
+  expected: false
+  proof: ui
+  strength: L2
+  source: 点击取消后筛选抽屉关闭
+  exec:
+    kind: dialog_open
+    expected: false
+- id: A-002
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 关闭筛选抽屉后页面正常
+  exec:
+    kind: page_health
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 关闭筛选抽屉后列表仍展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击“全部筛选”。
+
+    3. 点击“取消”。'
+  expected: '点击取消后筛选抽屉关闭
+
+    关闭筛选抽屉后页面正常
+
+    关闭筛选抽屉后列表仍展示 10 条'

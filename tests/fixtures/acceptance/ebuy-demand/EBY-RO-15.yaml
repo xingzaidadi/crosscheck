@@ -1,0 +1,51 @@
+schema_version: 2
+case_id: EBY-RO-15
+title: 详情页只读无编辑入口
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 需求详情页字段只读,不提供编辑/保存/提交入口
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入需求详情页
+  exec:
+    kind: detail_page
+    value: 详情
+- id: A-002
+  subject: 详情页只读
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页字段为只读,不提供编辑入口
+  exec:
+    kind: readonly
+    expected: true
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '进入需求详情页
+
+    详情页字段为只读,不提供编辑入口'

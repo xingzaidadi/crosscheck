@@ -12,6 +12,9 @@ import json
 import time
 from pathlib import Path
 
+from core.knowledge import KnowledgeBase
+from core.browser_session import SessionOptions, open_session
+from core.observability import notify
 from core.workspace import kb_dir
 
 # 注入页面的监听:记录交互事件到 window.__ccRec,带最近 form-item 标签 + 控件信息
@@ -92,19 +95,14 @@ def events_to_page_model(events: list[dict]) -> list[dict]:
 def record(page_url: str, *, session_file: str | None = None, feature: str = "ui_flow",
            wait_ms: int = 60000) -> list[dict]:
     """有头浏览器录一次:注入监听 → 人操作 → 收事件 → 蒸馏 page_model。需交互式环境。"""
-    from playwright.sync_api import sync_playwright
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
-        ctx_kwargs = {}
-        if session_file and Path(session_file).exists():
-            ctx_kwargs["storage_state"] = session_file
-        ctx = browser.new_context(**ctx_kwargs)
-        page = ctx.new_page()
+    storage = session_file if session_file and Path(session_file).exists() else None
+    with open_session(SessionOptions(headless=False, storage_state=storage)) as session:
+        page = session.page
         page.goto(page_url, wait_until="domcontentloaded")
         page.evaluate(RECORD_JS)
         import sys as _sys
         if _sys.stdin and _sys.stdin.isatty():
-            print("【录制】在页面上完成一次操作,完成后回终端按回车…")
+            notify("【录制】在页面上完成一次操作,完成后回终端按回车…")
             try:
                 input()
             except EOFError:
@@ -112,7 +110,6 @@ def record(page_url: str, *, session_file: str | None = None, feature: str = "ui
         else:
             page.wait_for_timeout(wait_ms)
         events = page.evaluate("() => window.__ccRec || []")
-        ctx.close(); browser.close()
     return events_to_page_model(events)
 
 
@@ -123,3 +120,18 @@ def save_page_model(feature: str, model: list[dict]) -> Path:
         {"feature": feature, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": model},
         ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+def save_operating_procedure(feature: str, page_url: str, model: list[dict], *,
+                             source: str = "ui_record", status: str = "pending") -> Path:
+    """Persist a recorded flow as reviewable reusable project knowledge."""
+    knowledge = KnowledgeBase(kb_dir().parent)
+    return knowledge.write_pending({
+        "knowledge_id": f"K-OP-{feature}-{abs(hash(page_url)) % 100000000:08d}",
+        "type": "operating_procedure",
+        "storage_kind": "operating_procedures",
+        "scope": {"feature": feature},
+        "statement": {"page_url": page_url, "steps": model},
+        "source": {"type": source, "page_url": page_url},
+        "governance": {"approval_status": status, "mandatory": False, "confidence": 0.6},
+    })

@@ -1,0 +1,62 @@
+schema_version: 2
+case_id: EBY-RO-04
+title: 勾选第一条需求
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 勾选列表第一行后选中计数为 1,列表条数不变
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: select_first_row
+oracles:
+- id: A-001
+  subject: 选中行数
+  operator: equals
+  expected: 1
+  proof: ui
+  strength: L2
+  source: 勾选第一条需求后选中 1 条
+  exec:
+    kind: selected_row_count
+    value: 1
+- id: A-002
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 勾选需求后页面仍正常
+  exec:
+    kind: page_health
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 勾选需求不改变列表条数
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 勾选第一条需求。'
+  expected: '勾选第一条需求后选中 1 条
+
+    勾选需求后页面仍正常
+
+    勾选需求不改变列表条数'

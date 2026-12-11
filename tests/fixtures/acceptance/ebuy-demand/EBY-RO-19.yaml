@@ -1,0 +1,73 @@
+schema_version: 2
+case_id: EBY-RO-19
+title: 无结果筛选后清空恢复列表
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 无结果筛选后清空,恢复全量列表
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ0000000000000
+- action: click
+  target: 查询
+- action: click
+  target: 清空
+oracles:
+- id: A-001
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: ''
+  proof: ui
+  strength: L2
+  source: 清空无结果筛选后筛选框为空
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: ''
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空无结果筛选后恢复 10 条需求
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-003
+  subject: 需求管理列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 无结果筛选清空后页面正常
+  exec:
+    kind: page_health
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 REQ0000000000000。
+
+    3. 点击“查询”。
+
+    4. 点击“清空”。'
+  expected: '清空无结果筛选后筛选框为空
+
+    清空无结果筛选后恢复 10 条需求
+
+    无结果筛选清空后页面正常'

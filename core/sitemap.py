@@ -3,7 +3,8 @@
 产出页面目录喂给建模——少问用户要东西(只给一个根 URL,不用逐页报)。
 
 做法:打开根页 → 收导航候选(a[href]、菜单/页签、SPA 路由)→ 规整成同站绝对路由 →
-逐个访问(有上限)→ 复用响应拦截抓每页的 XHR/fetch 接口 → 汇成 {page,url,apis} 目录。
+逐个访问(有上限)→ 复用响应拦截抓每页的 XHR/fetch 接口、采集页面结构(表头/表单字段)→
+汇成 {page,url,apis,structure} 目录。
 目录落 workspace/knowledge_base/sitemap/<site>.json,供路由/建模取用。
 normalize_routes 是纯函数(可离线测);discover 用 Playwright 实爬。
 """
@@ -11,6 +12,8 @@ from __future__ import annotations
 
 import json
 import time
+from core.observability import observe_swallowed
+from core.wait_policy import WAIT, pause
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -72,19 +75,47 @@ def normalize_routes(hrefs: list[str], base_url: str) -> list[str]:
     return out
 
 
+def same_site_pages(catalog: dict) -> list[dict]:
+    """目录里与根同主机(或相对路径)的页面。登录态失效时爬虫会落到外站登录页,那不是被测系统的页面。纯函数。"""
+    host = urlparse(str((catalog or {}).get("root") or "")).netloc
+    return [p for p in (catalog or {}).get("pages") or []
+            if isinstance(p, dict) and urlparse(str(p.get("url") or "")).netloc in ("", host)]
+
+
+def page_structure(page) -> dict:
+    """当前页面的结构:表格表头(组件库表头/表体分表也认)+ 表单字段。复用框架已有探针,零业务。
+    采集失败不影响爬页,返回空结构。"""
+    from core.discovery.fields import discover_fields
+    from core.discovery.page_probe import _DUMP_JS
+    out: dict = {"tables": [], "fields": []}
+    try:
+        for t in page.evaluate(_DUMP_JS) or []:
+            heads = [h.strip() for h in (t.get("headers") or []) if (h or "").strip()]
+            if heads and heads not in out["tables"]:
+                out["tables"].append(heads)
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("sitemap.page_structure", exc)
+    try:
+        out["fields"] = [{"label": f.get("label", ""), "control": f.get("control", ""),
+                          "required": bool(f.get("required"))}
+                         for f in discover_fields(page) or [] if f.get("label")]
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("sitemap.page_structure", exc)
+    return out
+
+
 def discover(root_url: str, session_file: str | None = None, *, max_pages: int = 12,
              url_pattern: str = "", headless: bool = True, wait_ms: int = 2500) -> dict:
     """从根 URL 爬一层:收候选路由 → 逐个访问抓接口 → 返回 {root, pages:[{title,url,apis}]}。"""
-    from playwright.sync_api import sync_playwright
+    from core.browser_session import SessionOptions, open_session
 
     pages_out, apis_by_url = [], {}
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        ctx_kw = {"viewport": {"width": 1440, "height": 900}}
-        if session_file and Path(session_file).exists():
-            ctx_kw["storage_state"] = session_file
-        ctx = browser.new_context(**ctx_kw)
-        page = ctx.new_page()
+    state = session_file if session_file and Path(session_file).exists() else None
+    options = SessionOptions(headless=headless, storage_state=state,
+                             viewport={"width": 1440, "height": 900})
+    with open_session(options) as session:
+        ctx = session.context
+        page = session.page
 
         cur = {"url": None}
 
@@ -108,8 +139,8 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                     apis_by_url[cur["url"]].append(
                         {"method": req.method, "path": urlparse(resp.url).path,
                          "url": resp.url, "request_body": body})
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("sitemap.on_resp", exc)
         ctx.on("response", on_resp)
 
         cur["url"] = root_url
@@ -118,6 +149,11 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
         except Exception:  # noqa: BLE001
             page.goto(root_url, wait_until="domcontentloaded")
         page.wait_for_timeout(wait_ms)
+        landed = page.url
+        if urlparse(landed).netloc != urlparse(root_url).netloc:
+            # 根页被跳到外站(多为统一登录):登录态无效,不把登录页当成被测页面落盘
+            return {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": "AUTH_REQUIRED", "landed": landed, "pages": []}
         cands = page.evaluate(_COLLECT_JS)
         routes = normalize_routes([c["href"] for c in cands], root_url)[:max_pages]
 
@@ -127,9 +163,11 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                 page.goto(u, wait_until="networkidle", timeout=20000)
                 page.wait_for_timeout(wait_ms)
                 title = page.title()
+                structure = page_structure(page)
             except Exception:  # noqa: BLE001
-                title = ""
-            pages_out.append({"title": title, "url": u, "apis": apis_by_url.get(u, [])})
+                title, structure = "", {"tables": [], "fields": []}
+            pages_out.append({"title": title, "url": u, "apis": apis_by_url.get(u, []),
+                              "structure": structure})
 
         # 交互式发现(SPA 菜单无 href):点每个导航项,记点击后的真实 URL + 触发的接口
         seen = {p["url"] for p in pages_out}
@@ -140,7 +178,7 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
         for t in navs[:max_pages]:
             try:
                 page.goto(root_url, wait_until="domcontentloaded")
-                page.wait_for_timeout(1200)
+                pause(page, WAIT.region)
                 cur["url"] = f"nav:{t}"
                 page.get_by_text(t, exact=True).first.click(timeout=4000)
                 page.wait_for_timeout(wait_ms)
@@ -149,12 +187,15 @@ def discover(root_url: str, session_file: str | None = None, *, max_pages: int =
                 # 只记"点击后 URL 真变了"的(排除 收起/切tab 这类不导航的噪音)
                 if real and real != root_url and real not in seen:
                     seen.add(real)
-                    pages_out.append({"title": page.title(), "url": real, "nav": t, "apis": apis})
-            except Exception:  # noqa: BLE001
-                pass
+                    pages_out.append({"title": page.title(), "url": real, "nav": t, "apis": apis,
+                                      "structure": page_structure(page)})
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("sitemap.discover", exc)
 
-        ctx.close(); browser.close()
-    return {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
+    catalog = {"root": root_url, "discovered_at": time.strftime("%Y-%m-%d %H:%M:%S"), "pages": pages_out}
+    catalog["pages"] = same_site_pages(catalog)
+    catalog["status"] = "OK" if catalog["pages"] else "EMPTY"
+    return catalog
 
 
 def save_sitemap(site: str, catalog: dict) -> Path:

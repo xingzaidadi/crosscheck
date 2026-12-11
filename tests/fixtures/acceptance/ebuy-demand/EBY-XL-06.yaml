@@ -1,0 +1,83 @@
+schema_version: 2
+case_id: EBY-XL-06
+title: 详情接口核心字段
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 详情接口返回单号/名称/状态且与页面一致
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 详情接口需求单号
+  operator: equals
+  expected: REQ2026121100013
+  proof: api
+  strength: L3
+  source: 详情接口返回需求单号正确
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.demandRequestCode
+- id: A-002
+  subject: 详情接口需求名称
+  operator: equals
+  expected: 消息测试驳回
+  proof: api
+  strength: L3
+  source: 详情接口返回需求名称正确
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.requestTitle
+- id: A-003
+  subject: 详情接口需求状态
+  operator: equals
+  expected: ACCEPTING
+  proof: api
+  strength: L3
+  source: 详情接口返回需求状态为受理中
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.requestStatus
+- id: A-004
+  subject: 详情头部
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示需求单号与需求名称
+  exec:
+    kind: visible_fields
+    fields:
+    - REQ2026121100013
+    - 消息测试驳回
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '详情接口返回需求单号正确
+
+    详情接口返回需求名称正确
+
+    详情接口返回需求状态为受理中
+
+    详情页展示需求单号与需求名称'

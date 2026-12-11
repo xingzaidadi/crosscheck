@@ -5,7 +5,11 @@
 """
 from __future__ import annotations
 
+import json
+import threading
 import time
+import traceback
+from pathlib import Path
 
 from .interfaces import Adapter, CaseResult, TestCase, Verdict
 from .knowledge import KnowledgeBase
@@ -14,6 +18,11 @@ from .snapshot import SnapshotGuard
 from .verifier import Verifier
 from .cleaner import Cleaner
 from .reporter import Reporter
+from .failure_class import classify_verdict, classify_exception
+from .observability import bind_context, reset_context, get_logger
+from .run_events import append_event
+
+_ERROR_LOCK = threading.Lock()
 
 
 class Executor:
@@ -34,6 +43,47 @@ class Executor:
         self.reporter = reporter
 
     def run_case(self, case: TestCase) -> CaseResult:
+        # run_id / case_id 进入上下文,后续任何日志行都自带归属,便于跨线程排障。
+        token = bind_context(case_id=case.case_id,
+                             run_id=getattr(self.reporter, "run_id", None))
+        try:
+            return self._run_case(case)
+        finally:
+            reset_context(token)
+
+    def _record_error(self, case: TestCase, exc: BaseException) -> None:
+        """异常原文 + traceback 落盘,报告只留摘要,排障时能追到具体栈。"""
+        run_dir = getattr(self.reporter, "run_dir", None)
+        failure = classify_exception(exc)
+        get_logger("executor").warning("case %s raised %s", case.case_id, type(exc).__name__,
+                                       exc_info=exc, structured={"failure_class": failure.value})
+        if not run_dir:
+            return
+        payload = {
+            "case_id": case.case_id,
+            "type": type(exc).__name__,
+            "message": str(exc),
+            "failure_class": failure.value,
+            "traceback": traceback.format_exc(),
+        }
+        path = Path(run_dir) / "errors.json"
+        try:
+            with _ERROR_LOCK:
+                existing = []
+                if path.exists():
+                    try:
+                        existing = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        existing = []
+                if not isinstance(existing, list):
+                    existing = [existing]
+                existing.append(payload)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            get_logger("executor").debug("failed to write errors.json", exc_info=True)
+
+    def _run_case(self, case: TestCase) -> CaseResult:
         t0 = time.time()
         marker = make_marker(case.case_id)
 
@@ -42,6 +92,7 @@ class Executor:
 
         self.cleaner.register(case, marker)       # 登记将造数据
 
+        caught_exc: BaseException | None = None
         try:
             # 3. 前置哨兵快照(相关表清单 + max(id) + count)
             self.guard.snapshot_before(case.expected)
@@ -60,8 +111,10 @@ class Executor:
             elif diff_verdict is Verdict.FAIL and verdict is Verdict.PASS:
                 verdict, details = Verdict.FAIL, diff_details
 
-        except Exception as e:  # noqa: BLE001  骨架:先兜住,细分留 TODO
+        except Exception as e:  # noqa: BLE001  骨架:先兜住,按异常类型细分 failure_class
+            caught_exc = e
             verdict, details = Verdict.ENV_ERROR, [f"执行异常: {e}"]
+            self._record_error(case, e)
 
         finally:
             self.adapter.teardown()
@@ -72,12 +125,31 @@ class Executor:
         # 9. 回写知识库(新发现映射/规则,标记待审) —— TODO
         # self.kb.write_back_pending(...)
 
+        failure = classify_verdict(verdict.value, cleanup_ok=cleanup_ok, exc=caught_exc)
         result = CaseResult(
             case_id=case.case_id,
             verdict=verdict,
             details=details,
             cleanup_ok=cleanup_ok,
             duration_s=round(time.time() - t0, 2),
+            failure_class=failure.value if failure else "",
         )
+        event_dir = getattr(self.reporter, "run_dir", None)
+        if event_dir:
+            append_event(event_dir, run_id=str(getattr(self.reporter, "run_id", case.case_id)),
+                         case_id=case.case_id,
+                         state="succeeded" if verdict is Verdict.PASS else "failed",
+                         failure_class=result.failure_class, detail="; ".join(details))
+        knowledge_ids = list((getattr(case, "raw", {}) or {}).get("knowledge_dependencies") or [])
+        if knowledge_ids:
+            self.kb.capture_run_feedback(
+                [item.get("knowledge_id") for item in knowledge_ids if item.get("knowledge_id")],
+                ok=verdict is Verdict.PASS,
+                run_id=case.case_id,
+            )
+        if verdict is not Verdict.PASS:
+            self.kb.learn_failure(case_id=case.case_id, category=verdict.value,
+                                  details=details, scope={"feature": getattr(case, "feature", "")},
+                                  run_id=case.case_id)
         self.reporter.add(result)
         return result

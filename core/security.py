@@ -1,11 +1,22 @@
 """Security boundaries shared by database cleanup and workspace script execution."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 
 _IDENTIFIER = re.compile(r"^[^\W\d][\w$]*$", re.UNICODE)
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+def workspace_scripts_allowed() -> bool:
+    """workspace 里的 Python(插件/检查脚本)默认不执行。
+
+    只有显式确认来源可信后才放行:环境变量 ``VTA_ALLOW_WORKSPACE_SCRIPTS=1``
+    或调用方传入 ``--allow-workspace-scripts``(脚本侧自行同样判断)。
+    """
+    return os.environ.get("VTA_ALLOW_WORKSPACE_SCRIPTS", "").strip().lower() in _TRUTHY
 
 
 def validate_sql_identifier(value: str, *, label: str = "SQL identifier") -> str:

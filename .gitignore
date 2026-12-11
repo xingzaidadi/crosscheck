@@ -19,6 +19,22 @@ __pycache__/
 venv/
 /dist/
 *.zip
+/build/
+*.egg-info/
+.coverage
+.coverage.*
+htmlcov/
 
 # uicapture 离线测试的生成产物(截图/视频/trace),不提交
 tests/fixtures/_uicap_out/
+
+# 本地运行产物(不进仓库):MiCO 状态、自动驱动残留、非回归记录
+/.mico/
+_autodrive_*/
+_nonreg.txt
+_partial_db.txt
+_scorecard_demo/
+
+# 覆盖率分线生成物
+coverage.json
+coverage_gate_report.json

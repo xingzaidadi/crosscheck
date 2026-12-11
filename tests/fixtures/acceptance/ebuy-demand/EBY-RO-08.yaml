@@ -1,0 +1,71 @@
+schema_version: 2
+case_id: EBY-RO-08
+title: 按需求名称筛选
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 按需求名称搜索命中目标需求
+preconditions: []
+action:
+  capability: ui.demand-management
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: 消息测试驳回
+- action: click
+  target: 查询
+oracles:
+- id: A-001
+  subject: 需求单号/需求名称
+  operator: equals
+  expected: 消息测试驳回
+  proof: ui
+  strength: L2
+  source: 筛选框保留输入的需求名称
+  exec:
+    kind: field_value_equals
+    value: 需求单号/需求名称
+    expected: 消息测试驳回
+- id: A-002
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 按需求名称筛选后至少展示 1 条需求
+  exec:
+    kind: grid_row_count
+    value: 1
+    expected: true
+- id: A-003
+  subject: 筛选结果
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果展示目标需求名称
+  exec:
+    kind: visible_fields
+    fields:
+    - 消息测试驳回
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 在“需求单号/需求名称”输入 消息测试驳回。
+
+    3. 点击“查询”。'
+  expected: '筛选框保留输入的需求名称
+
+    按需求名称筛选后至少展示 1 条需求
+
+    筛选结果展示目标需求名称'

@@ -1,0 +1,81 @@
+schema_version: 2
+case_id: EBY-XL-07
+title: 详情接口需求人与部门
+traceability:
+  requirements:
+  - EBY-DEMAND
+  rules: []
+  risks: []
+intent:
+  under_test: 详情接口返回实际需求人谢雨乐与部门编码 IT000060
+preconditions: []
+action:
+  capability: ui.demand-detail
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: click
+  target: REQ2026121100013
+oracles:
+- id: A-001
+  subject: 详情接口实际需求人
+  operator: equals
+  expected: 谢雨乐
+  proof: api
+  strength: L3
+  source: 详情接口返回实际需求人谢雨乐
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.applicantUserName
+- id: A-002
+  subject: 详情接口需求部门编码
+  operator: equals
+  expected: IT000060
+  proof: api
+  strength: L3
+  source: 详情接口返回需求部门编码 IT000060
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /demand/api/demand/detail/{id}
+    field_path: data.departmentCode
+- id: A-003
+  subject: 基本信息
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示实际需求人与需求部门
+  exec:
+    kind: visible_fields
+    fields:
+    - 谢雨乐
+    - 集团信息技术部/财经数字化部/成本产品中心
+- id: A-004
+  subject: 需求详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入需求详情页
+  exec:
+    kind: detail_page
+    value: 详情
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: '1. 打开需求管理列表。
+
+    2. 点击需求单号 REQ2026121100013 进入详情。'
+  expected: '详情接口返回实际需求人谢雨乐
+
+    详情接口返回需求部门编码 IT000060
+
+    详情页展示实际需求人与需求部门
+
+    进入需求详情页'

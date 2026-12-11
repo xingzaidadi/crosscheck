@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import re
+from core.observability import observe_swallowed
+from core.wait_policy import WAIT, pause
 
 _NOISE_WRAP = ("date-picker", "calendar", "picker__calendar")
 
@@ -115,7 +117,7 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
     """实开页面:做触发动作 → 抓接口响应 → dump 所有表结构 → build_extract。
     actions: [{click:{selector}}|{goto:url}|{wait_ms:ms}] 轻量触发序列。
     返回 {extract, api_rows, tables, api_total}。零业务:哪个页面/接口由调用方给。"""
-    from playwright.sync_api import sync_playwright
+    from core.browser_session import SessionOptions, open_session
 
     cap = {"rows": None, "total": None}
 
@@ -134,13 +136,11 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
                     return v
         return []
 
-    with sync_playwright() as p:
-        b = p.chromium.launch(headless=headless)
-        kw = {"viewport": {"width": 1600, "height": 900}}
-        if session_file:
-            kw["storage_state"] = session_file
-        ctx = b.new_context(**kw)
-        pg = ctx.new_page()
+    options = SessionOptions(headless=headless, storage_state=session_file,
+                             viewport={"width": 1600, "height": 900})
+    with open_session(options) as session:
+        ctx = session.context
+        pg = session.page
 
         def on_resp(resp):
             if api_pattern and api_pattern in resp.url and cap["rows"] is None:
@@ -149,8 +149,8 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
                     cap["rows"] = _rows_from(d)
                     data = d.get("data") if isinstance(d, dict) else {}
                     cap["total"] = data.get("total") if isinstance(data, dict) else None
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("page_probe.on_resp", exc)
         ctx.on("response", on_resp)
 
         pg.goto(page_url, wait_until="networkidle", timeout=30000)
@@ -163,13 +163,11 @@ def probe_page_extract(page_url: str, *, session_file: str | None = None,
                     pg.goto(a["goto"], wait_until="networkidle", timeout=20000)
                 elif "wait_ms" in a:
                     pg.wait_for_timeout(int(a["wait_ms"]))
-                pg.wait_for_timeout(1500)
-            except Exception:  # noqa: BLE001
-                pass
-        pg.wait_for_timeout(1200)
+                pause(pg, WAIT.list)
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("page_probe.probe_page_extract", exc)
+        pause(pg, WAIT.region)
         tables = pg.evaluate(_DUMP_JS)
-        ctx.close()
-        b.close()
 
     extract = build_extract(tables, cap["rows"] or [], api_rows_path=api_rows_path)
     return {"extract": extract, "api_rows": cap["rows"] or [], "tables": tables, "api_total": cap["total"]}
@@ -224,21 +222,21 @@ def probe_detail_fields(page_url: str, *, session_file: str | None = None,
                         api_rows_path: str = "data", wait_ms: int = 3500,
                         headless: bool = True) -> dict:
     """实探详情页:触发(点进详情)→抓详情接口(data 为单对象)→dump 标签-值对→build_detail_extract。"""
-    from playwright.sync_api import sync_playwright
+    from core.browser_session import SessionOptions, open_session
+
     cap = {"obj": None}
-    with sync_playwright() as p:
-        b = p.chromium.launch(headless=headless)
-        kw = {"viewport": {"width": 1600, "height": 900}}
-        if session_file:
-            kw["storage_state"] = session_file
-        ctx = b.new_context(**kw); pg = ctx.new_page()
+    options = SessionOptions(headless=headless, storage_state=session_file,
+                             viewport={"width": 1600, "height": 900})
+    with open_session(options) as session:
+        ctx = session.context
+        pg = session.page
 
         def on_resp(resp):
             if api_pattern and api_pattern in resp.url and cap["obj"] is None:
                 try:
                     d = resp.json(); cap["obj"] = d.get("data") if isinstance(d, dict) else None
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    observe_swallowed("page_probe.on_resp", exc)
         ctx.on("response", on_resp)
         pg.goto(page_url, wait_until="networkidle", timeout=30000); pg.wait_for_timeout(wait_ms)
         for a in (actions or []):
@@ -247,12 +245,11 @@ def probe_detail_fields(page_url: str, *, session_file: str | None = None,
                     pg.locator(a["click"]["selector"]).first.click(timeout=4000)
                 elif "wait_ms" in a:
                     pg.wait_for_timeout(int(a["wait_ms"]))
-                pg.wait_for_timeout(1500)
-            except Exception:  # noqa: BLE001
-                pass
-        pg.wait_for_timeout(1200)
+                pause(pg, WAIT.list)
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("page_probe.probe_detail_fields", exc)
+        pause(pg, WAIT.region)
         det = pg.evaluate(_DETAIL_JS)
-        ctx.close(); b.close()
     obj = cap["obj"] if isinstance(cap["obj"], dict) else {}
     ex = build_detail_extract(det.get("pairs", []), obj, label_sel=det.get("label_sel", ""),
                               content_sel=det.get("content_sel", ""), api_rows_path=api_rows_path)
