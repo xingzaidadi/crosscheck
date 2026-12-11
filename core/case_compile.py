@@ -21,6 +21,12 @@ HAS_VALUE = re.compile(r"为|成\s|：|:")
 NAV_HINT = re.compile(r"(进入|访问|打开)\s*([^\s，。；/]+)")
 _STEP_NUMBER = re.compile(r"^\s*(?:\d+[.、)]|[-*])\s*")
 COMPOUND = re.compile(r"并|然后|以及|并且")
+# 字面量保真:步骤原文里的业务标识(订单号/需求单号)与引号值必须出现在编译产物里。
+# 旧正则先按动词切词,会把「点击订单 ORD-1003」编成「点击：订单」,标识静默丢失,
+# 执行时点到别处却仍然报了结论。丢失即阻断,不能靠猜。
+LITERAL_ID = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]{2,}[-_]?\d{3,}(?![A-Za-z0-9_])")
+LITERAL_QUOTED = re.compile(r"[“「\"《]([^”」\"》\n]{2,40})[”」\"》]")
+DISPLAY_HINT = re.compile(r"显示|展示|可见|出现|存在")
 
 # ── 跨层 typed 提取(P0-1) ────────────────────────────────────────────
 STATUS_CODE = re.compile(r"(?:状态码|响应码|返回码|status)\s*(?:为|是|等于|=)?\s*(\d{3})", re.I)
@@ -136,6 +142,67 @@ def _contract_fields(line: str) -> list[str]:
             if FIELD_NAME.match(part):
                 fields.append(part)
     return list(dict.fromkeys(fields))
+
+
+def _literals(text: str) -> list[str]:
+    """抽取原文里不能丢的具体值:业务标识 + 引号包裹的值。"""
+    tokens = [match.group(0) for match in LITERAL_ID.finditer(str(text or ""))]
+    tokens.extend(match.group(1).strip() for match in LITERAL_QUOTED.finditer(str(text or "")))
+    return list(dict.fromkeys(token for token in tokens if token))
+
+
+def _executable_text(payload, *, drop: tuple[str, ...] = ("source", "line", "id")) -> str:
+    """只收集**会被执行**的字段:target/value/expected/subject/exec 等。
+
+    原文 ``source``/``line`` 只是溯源文本,把标识留在溯源里不算"编译进断言"——
+    否则「点击订单 ORD-1003」编成 ``click: 订单`` 却因为 source 里带着 ORD-1003
+    而被漏报。
+    """
+    if isinstance(payload, dict):
+        return " ".join(_executable_text(value)
+                        for key, value in payload.items() if key not in drop)
+    if isinstance(payload, list):
+        return " ".join(_executable_text(item) for item in payload)
+    return str(payload if payload is not None else "")
+
+
+def _lost_literal_issues(steps_text: str, expected_text: str,
+                         steps: list[dict], oracles: list[dict]) -> list[dict]:
+    """步骤/预期里写死的标识必须进入某条可执行步骤或断言,否则报 LOST_LITERAL。
+
+    典型反例:步骤「点击订单 ORD-1003」被切成 ``click target=订单``,标识消失且
+    旧编译不报任何 issue,执行时点到别处也可能给出结论。
+    """
+    harvested = _executable_text({"steps": steps, "oracles": oracles}).lower()
+    issues: list[dict] = []
+    for origin, text in (("步骤", steps_text), ("预期", expected_text)):
+        for line in _lines(text):
+            for token in _literals(line):
+                if token.lower() not in harvested:
+                    issues.append(_issue(
+                        "LOST_LITERAL",
+                        f"{origin}里的具体标识「{token}」没有进入可执行步骤或断言", line))
+    return issues
+
+
+def _display_oracle_for_line(line: str) -> list[dict]:
+    """「列表显示 ORD-1002」→ 针对该标识的可见性断言(弱证据,不单独判绿)。
+
+    旧编译对这类行直接报 NOT_OBSERVABLE 并丢掉标识,等于把一条真实预期清零;
+    现在保留断言,由门禁口径决定它只能作辅助证据。
+    """
+    if not DISPLAY_HINT.search(line):
+        return []
+    oracles: list[dict] = []
+    for token in _literals(line)[:5]:
+        oracles.append({
+            "subject": token, "operator": "contains", "expected": True,
+            "proof": "ui", "strength": "L1", "kind": "visibility",
+            "exec": {"kind": "visibility", "value": token, "expected": True,
+                     "source": line, "fields": []},
+            "source": line,
+        })
+    return oracles
 
 
 def _api_oracles_for_line(line: str, http_match) -> list[dict]:
@@ -333,8 +400,17 @@ def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
         mapped = [item for item in mapped if item]
         if mapped:
             oracles.extend(mapped)
-        elif line not in routed:
+            continue
+        observed = _display_oracle_for_line(line)
+        if observed:
+            oracles.extend(observed)
+            issues.append(_issue("WEAK_SCOPE", "只按页面文字可见判断，未限定行/列", line))
+            continue
+        if line not in routed:
             issues.append(_issue("NOT_OBSERVABLE", "无法转成可判定的页面断言", line))
+
+    # 做完断言再核对字面量:标识可能落在断言里(如 visibility),步骤里丢了才算真丢失。
+    issues.extend(_lost_literal_issues(steps_text, expected_text, steps, oracles))
 
     for index, oracle in enumerate(oracles, 1):
         oracle["id"] = f"A-{index:03d}"

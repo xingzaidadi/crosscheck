@@ -296,6 +296,9 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "risk": str(case.get("risk") or ""),
         "strict_oracles": len(strict_oracles(case)),
         "weak_oracles": len(weak_oracles(case)),
+        # 编译诊断随报告走:读者能直接看到"这条为什么没执行/为什么只算辅助证据"。
+        "compiled_issues": [dict(item) for item in (case.get("issues") or [])
+                            if isinstance(item, dict)],
         "source_module": source.get("module") or (case.get("intent") or {}).get("target_object"),
         "source_preconditions": "\n".join(case.get("preconditions") or []),
         "source_steps": source.get("steps") or "",
