@@ -2,7 +2,7 @@
 
 接入前先阅读 `docs/COMPATIBILITY.md`。内置正式范围是企业 Web、Chromium、REST/JSON 和 MySQL；超出范围先做插件 PoC，不得直接承诺支持。
 
-开始前先按根目录 README 安装 Python 3.10+、全部依赖和 Chromium,并运行 `python scripts/preflight_install.py`。
+开始前先按根目录 README 安装 Python 3.11+、全部依赖和 Chromium,并运行 `python scripts/preflight_install.py`。
 
 新项目先导入到 `<workspace>/suites/<suite-id>`，补齐 canonical YAML 后用 `run_suite.py` 执行。旧 Excel/run_batch 流程只用于迁移兼容，不是新项目主路径。
 

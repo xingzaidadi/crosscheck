@@ -14,8 +14,8 @@ except Exception:
 
 
 def main() -> int:
-    if sys.version_info < (3, 10):
-        print("ERROR: 需要 Python 3.10+")
+    if sys.version_info < (3, 11):
+        print("ERROR: 需要 Python 3.11+")
         return 1
     missing = []
     for module in REQUIRED:

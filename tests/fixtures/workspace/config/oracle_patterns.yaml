@@ -1,0 +1,70 @@
+# oracle 自动抽取规则(workspace 侧,守 core 零业务铁律)
+#
+# core/oracle_autogen.py 只做"按规则抽取";领域文本模式放这里。
+# 每条 pattern:
+#   match:         预期文本正则(命中即产一条候选)
+#   layer:         ui | api | db
+#   operator:      复用 core.oracle.py 算子(equals/exists/matches/in/gte...)
+#   subject_hint:  候选点路径(逗号分隔,按序挑在抓包样本里存在的)
+#   expected_from: group<N> 取正则分组 / literal:<v> 字面量 / none 无法确定
+#   expected:      expected_from=literal 时用
+#
+# 红线:只产 status=candidate,绝不自动过闸;抽不出的用例交人审或档位B(LLM)。
+# 这些模式都是确定性 键=值 / 结构化断言,不是模糊语义猜测(守宁缺毋滥)。
+patterns:
+  # ── HTTP/业务返回码 ──
+  - match: '(?:返回\s*)?code\s*[=＝]\s*(\d{3})'
+    layer: api
+    operator: equals
+    subject_hint: code,response_json.code,data.code,status
+    expected_from: group1
+  - match: '(?:状态码|HTTP)\s*[=＝:：]?\s*(\d{3})'
+    layer: api
+    operator: equals
+    subject_hint: status,response_json.status,code
+    expected_from: group1
+
+  # ── 版本/数量等显式数字字段 ──
+  - match: 'version\s*[=＝]\s*(\d+)'
+    layer: api
+    operator: equals
+    subject_hint: version,data.version,response_json.version
+    expected_from: group1
+
+  # ── 形如 xxxStatus=ENUM 的状态枚举(驼峰 + 大写枚举值) ──
+  - match: '([A-Za-z][A-Za-z0-9_]*[Ss]tatus)\s*[=＝]\s*([A-Z][A-Z_]+)'
+    layer: api
+    operator: equals
+    subject_hint: requestStatus,data.requestStatus,status,data.status
+    expected_from: group2
+
+  # ── 显式 英文键=英文/数字值(通用结构化断言) ──
+  - match: '\b([a-z][a-zA-Z0-9_]{2,30})\s*[=＝]\s*([A-Za-z0-9_\-]+)\b'
+    layer: api
+    operator: equals
+    subject_hint: data,response_json
+    expected_from: group2
+
+  # ── 库侧:is_deleted / deleted 等软删标记 ──
+  - match: '(is_deleted|deleted)\s*[=＝]\s*(\d+|true|false)'
+    layer: db
+    operator: equals
+    subject_hint: is_deleted,deleted
+    expected_from: group2
+
+  # ── 库侧:落库/写入/记录 <字段>=<值>(确定性 键=值 落库断言;subject 取文本捕获组) ──
+  # 例:「写入分配记录 assign_action=INITIAL_ASSIGN」「落库 amount=50.00」。
+  # 只认紧跟落库动词(8 字符内)的显式 字段=值,不碰「数据按请求落库」这类无具体键值的散文。
+  - match: '(?:落库|写入(?:库)?|记录)[^，。；\n]{0,8}?([a-zA-Z][a-zA-Z0-9_]{2,40})\s*[=＝]\s*([A-Za-z0-9_.\-]+)'
+    layer: db
+    operator: equals
+    subject_from: group1
+    expected_from: group2
+
+  # ── 库侧:记录/提交/生成快照 <命名表>(确定性命名表存在性;subject 取文本捕获组) ──
+  # 例:「记录提交快照 demand_request_snapshot」。只认 snake_case 命名表,不碰泛指「快照」。
+  - match: '(?:记录|提交|生成)\s*快照\s*([a-z][a-z0-9_]*(?:_[a-z0-9]+)+)'
+    layer: db
+    operator: exists
+    subject_from: group1
+    expected_from: none
