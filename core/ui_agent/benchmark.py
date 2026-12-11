@@ -22,9 +22,12 @@ SCENARIOS = [
     },
     {
         "id": "tabs",
-        "instruction": "切换“处理中”；确认“处理中订单”显示",
+        # 严格断言必须绑定到"切换后才出现的内容":仅靠“处理中订单”文字可见的
+        # 弱断言不再允许单独判绿,这里用等值断言要求页签内容真实渲染。
+        "instruction": "切换“处理中”；确认“处理中订单”显示；确认“状态”为“处理中”",
         "html": """<button role="tab" onclick="panel.hidden=false">处理中</button>
-        <section id="panel" hidden><h1>处理中订单</h1></section>""",
+        <section id="panel" hidden><h1>处理中订单</h1>
+          <div><span>状态</span><span>处理中</span></div></section>""",
     },
     {
         "id": "first-record",
@@ -34,9 +37,10 @@ SCENARIOS = [
     },
     {
         "id": "direct-detail",
-        "instruction": "点击详情；确认“客户信息”显示",
+        "instruction": "点击详情；确认“客户信息”显示；确认“SKU”为“A100”",
         "html": """<button onclick="detail.hidden=false">详情</button>
-        <section id="detail" hidden><h1>客户信息</h1></section>""",
+        <section id="detail" hidden><h1>客户信息</h1>
+          <div><span>SKU</span><span>A100</span></div></section>""",
     },
     {
         "id": "readonly-page",

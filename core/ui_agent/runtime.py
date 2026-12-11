@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -27,6 +28,56 @@ from core.wait_policy import WAIT, pause
 # 页面毫无变化 → FAILED。绝不把"点了没反应"当 PASSED。
 
 _NAV_TARGET_TERMS = ("详情", "明细", "记录", "detail", "record")
+
+
+# ── observe 不得单独 PASS ────────────────────────────────────────────
+# 只"打开页面看一看"不能证明用例描述的操作真的发生过。审计里出现过
+# "用例写着点击页签,编译后只剩观察,弱断言命中底部文字 → 判 PASSED"。
+# 这里补第二道闸:没有执行过任何页面动作、且用例本身要求动作时,
+# 即使严格断言全过也只能 INCONCLUSIVE——报告可以给证据,但不能给结论。
+_OBSERVE_ONLY_ACTIONS = {"observe", "prepare_filter", "wait"}
+_NAV_ONLY_ACTIONS = _OBSERVE_ONLY_ACTIONS | {"page", "goto"}
+_ACTION_VERB = re.compile(
+    r"点击|点选|单击|选择|勾选|输入|填写|筛选|查询|搜索|提交|切换|跳转|进入|上传|下载|拖拽")
+
+
+# 纯页面核验(编译用例只声明打开页面)允许观察即判;散文用例只要描述了动作就必须真做。
+_COMPILED_INSTRUCTION = re.compile(r"^compiled:")
+
+
+def _action_name(row: dict) -> str:
+    """row["action"] 有两种形态:计划动作 dict,或结构化执行结果回写的动作名字符串。"""
+    action = row.get("action")
+    if isinstance(action, dict):
+        return str(action.get("action") or "")
+    return str(action or "")
+
+
+def _executed_page_actions(result: "AgentRuntimeResult") -> int:
+    count = 0
+    for row in result.actions:
+        if not isinstance(row, dict) or not row.get("ok"):
+            continue
+        if _action_name(row) in _OBSERVE_ONLY_ACTIONS:
+            continue
+        count += 1
+    return count
+
+
+def _observe_only_without_action(result: "AgentRuntimeResult", plan) -> bool:
+    """断言全过但整轮只有观察:这时的 PASSED 是"看页面"冒充"做用例"。"""
+    if _executed_page_actions(result) > 0:
+        return False
+    declared = [str(item.get("action") or "") for item in (plan.actions or [])
+                if isinstance(item, dict)]
+    if any(name not in _NAV_ONLY_ACTIONS for name in declared):
+        # 计划里声明了动作却一条都没执行成功——同样不能判绿。
+        return True
+    instruction = str(getattr(plan, "source_instruction", "") or "")
+    if _COMPILED_INSTRUCTION.match(instruction):
+        # 编译产物:steps 是唯一契约,只有 page 步骤时打开页面核验就是用例本身。
+        return False
+    return bool(_ACTION_VERB.search(instruction))
 
 
 def _navigation_intent(decision) -> bool:
@@ -413,6 +464,11 @@ class AgentRuntime:
                 result.error = result.error or (
                     "no strict (gating) UI assertion was executed; "
                     "weak checks are auxiliary evidence only")
+            elif goals_complete and assertions_passed and _observe_only_without_action(result, plan):
+                result.status = "INCONCLUSIVE"
+                result.error = result.error or (
+                    "observe-only run: strict assertions passed but no page action was "
+                    "executed, so the result cannot be attributed to the case steps")
             elif goals_complete and assertions_passed:
                 result.status = "PASSED"
             else:
