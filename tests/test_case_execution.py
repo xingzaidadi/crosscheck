@@ -66,6 +66,8 @@ def test_steps_become_executable_actions():
     ]
     actions = steps_to_actions(steps)
     assert actions == [
+        # 多段 page 步骤必须按序真实导航(否则断言会落在第一页上)。
+        {"action": "goto", "url": "https://x.test/list"},
         # prepare_filter 是无字段/无值的占位步骤:观察现状,不假装改页面。
         {"action": "observe", "target": "current_page"},
         {"action": "click", "text": "筛选"},
@@ -80,9 +82,9 @@ def test_steps_become_executable_actions():
     ]
 
 
-def test_page_step_is_url_not_action():
+def test_page_step_becomes_ordered_goto():
     actions = steps_to_actions([{"action": "page", "target": "https://x.test/a"}])
-    assert actions == []
+    assert actions == [{"action": "goto", "url": "https://x.test/a"}]
 
 
 # ── compiled oracle keeps its executable identity ───────────────────

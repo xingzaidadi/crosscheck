@@ -32,6 +32,10 @@ def ui_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any]:
         if str(step.get("action") or "") == "page":
             ui.setdefault("page_url", str(step.get("value") or step.get("target") or ""))
     actions = steps_to_actions(steps)
+    # 首个 page 已由 page_url 完成导航,不再重复 goto(多段 page 仍按序保留)。
+    if (actions and actions[0].get("action") == "goto"
+            and str(actions[0].get("url") or "") == str(ui.get("page_url") or "")):
+        actions.pop(0)
     if actions:
         ui["actions"] = actions
     return ui

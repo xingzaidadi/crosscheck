@@ -65,6 +65,21 @@ def _visible_text_matches(page, value: Any, *, exact: bool = True) -> bool | Non
     return None if result is None else bool(result)
 
 
+def _labelled_input(page, label: str):
+    """按 label/aria-label/placeholder 属性精确找可见输入框;找不到返回 None。"""
+    if not label.strip():
+        return None
+    try:
+        for selector in (f'input[label="{label}"]', f'input[aria-label="{label}"]',
+                         f'input[placeholder="请输入{label}"]', f'input[placeholder="{label}"]'):
+            node = page.locator(selector)
+            if node.count() and node.first.is_visible():
+                return node.first
+    except Exception as exc:  # noqa: BLE001  定位失败走原有 label 路径
+        observe_swallowed("ui_exec._labelled_input", exc)
+    return None
+
+
 def _label_locator(page, label: str):
     """Resolve a field label, tolerating decorations the DOM adds.
 
@@ -299,33 +314,105 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
     elif oracle["kind"] == "field_value_equals":
         label = str(oracle.get("value") or "")
         expected = str(oracle.get("expected") or "")
-        label_locator = _label_locator(page, label)
-        scope = label_locator.locator("xpath=ancestor-or-self::*[self::label or self::td or self::th or self::div][1]")
-        actual = ""
-        located = False  # 是否真正定位到了目标字段(控件或相邻文本)
-        if label_locator.count() and scope.count():
-            control = scope.locator("input, textarea, select").first
-            if control.count():
+        # 查询区输入框常无可见 label,只有 label/placeholder 属性:直接读该输入框。
+        # 属性路径取不到值(不存在该属性输入框)时,回退到标签绑定路径,不能吞掉 else 分支。
+        actual = None
+        control = _labelled_input(page, label)
+        if control is not None:
+            try:
                 actual = control.input_value()
-                located = True
-            else:
-                text = scope.inner_text().replace(label, "", 1).strip(" ：:\n\t")
-                if text:
-                    actual = text
-                    located = True
-        if not located:
-            sibling = label_locator.locator("xpath=following::*[1]")
-            if label_locator.count() and sibling.count():
-                actual = sibling.inner_text().strip()
-                located = True
-        # 铁律『不假通过』:定位不到目标字段控件 → INCONCLUSIVE(ok=None),绝不让
-        # "取不到值(actual='')恰好等于期望空值(expected='')"冒充 PASS。只有真正定位到
-        # 字段时,空值期望才算被客观验证为空。
-        if not located:
-            ok = None
-        else:
-            # 归一化只放宽空白/全半角(「I D」≈「ID」),等值语义保持不变。
+            except Exception as exc:  # noqa: BLE001  回退标签路径
+                observe_swallowed("ui_exec.field_attr_input", exc)
+                actual = None
+        if actual is not None:
             ok = _norm_text(actual) == _norm_text(expected)
+        else:
+            label_locator = _label_locator(page, label)
+            scope = label_locator.locator("xpath=ancestor-or-self::*[self::label or self::td or self::th or self::div][1]")
+            actual = ""
+            located = False  # 是否真正定位到了目标字段(控件或相邻文本)
+            if label_locator.count() and scope.count():
+                control = scope.locator("input, textarea, select").first
+                if control.count():
+                    actual = control.input_value()
+                    located = True
+                else:
+                    text = scope.inner_text().replace(label, "", 1).strip(" ：:\n\t")
+                    if text:
+                        actual = text
+                        located = True
+            if not located:
+                sibling = label_locator.locator("xpath=following::*[1]")
+                if label_locator.count() and sibling.count():
+                    actual = sibling.inner_text().strip()
+                    located = True
+            # 铁律『不假通过』:定位不到目标字段控件 → INCONCLUSIVE(ok=None),绝不让
+            # "取不到值(actual='')恰好等于期望空值(expected='')"冒充 PASS。只有真正定位到
+            # 字段时,空值期望才算被客观验证为空。
+            if not located:
+                ok = None
+            else:
+                # 归一化只放宽空白/全半角(「I D」≈「ID」),等值语义保持不变。
+                ok = _norm_text(actual) == _norm_text(expected)
+    elif oracle["kind"] == "tab_selected":
+        # 页签选中态:标签文本所在元素或最近 4 层祖先带 aria-selected/aria-current
+        # 或 active/selected/current 类名,即视为选中。找不到标签 → INCONCLUSIVE。
+        label = str(oracle.get("value") or "").strip()
+        expected = bool(oracle.get("expected", True))
+        actual = None
+        try:
+            node = page.get_by_text(label, exact=True)
+            if node.count():
+                actual = bool(node.first.evaluate(
+                    """el => { let n = el; for (let i = 0; i < 4 && n; i++, n = n.parentElement) {
+                           const a = (n.getAttribute && (n.getAttribute('aria-selected') || n.getAttribute('aria-current'))) || '';
+                           if (a === 'true' || a === 'page' || a === 'active') return true;
+                           const c = String((n.className && n.className.toString && n.className.toString()) || '');
+                           if (/active|selected|current|checked/i.test(c)) return true;
+                       } return false; }"""))
+        except Exception:  # noqa: BLE001  量测失败按未判定处理
+            actual = None
+        ok = None if actual is None else (actual is expected)
+    elif oracle["kind"] == "grid_row_count":
+        # 表格/列表真实数据行数下限。表头、空态、隐藏行不计;量测不到表格 → INCONCLUSIVE。
+        try:
+            minimum = int(oracle.get("value") or 0)
+        except (TypeError, ValueError):
+            minimum = 0
+        expected = bool(oracle.get("expected", True))
+        actual = None
+        try:
+            actual = page.evaluate(
+                """() => {
+                    const rows = new Set();
+                    document.querySelectorAll("table tbody tr, [role='row'], [class*='table-row']").forEach(r => {
+                        if (!r.offsetParent) return;
+                        if (r.querySelector && r.querySelector('th')) return;
+                        const c = String((r.className && r.className.toString && r.className.toString()) || '');
+                        if (/header|empty|placeholder|no-data/i.test(c)) return;
+                        const t = (r.innerText || '').trim();
+                        if (!t || /^(暂无数据|无数据|没有数据|No Data)$/i.test(t)) return;
+                        let p = r.parentElement, dup = false;
+                        rows.forEach(x => { if (x === r || x.contains(r) || r.contains(x)) dup = true; });
+                        if (!dup) rows.add(r);
+                    });
+                    return rows.size;
+                }""")
+        except Exception:  # noqa: BLE001
+            actual = None
+        ok = None if actual is None else ((int(actual) >= minimum) is expected)
+    elif oracle["kind"] == "dialog_open":
+        # 弹框开/合:可见的 dialog/modal/drawer 容器数量。容器不存在即"已关闭",
+        # 这是确定性量测,不是内容缺失。
+        try:
+            count = page.locator(
+                "[role=dialog]:visible, dialog:visible, .modal:visible, .drawer:visible, "
+                ".hi-v5-modal:visible, .hi-v5-drawer:visible, .hi-v5-drawer-content:visible").count()
+            actual = count > 0
+            ok = actual is bool(oracle.get("expected", True))
+        except Exception:  # noqa: BLE001
+            actual = None
+            ok = None
     elif oracle["kind"] == "formula_equals":
         from core.formula_oracle import (
             compare_numeric, evaluate_formula, formula_identifiers, numeric_value)
@@ -518,9 +605,58 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
             target.click(timeout=5000)
             return {"action": kind, "target": action, "ok": True, "error": ""}
         if kind == "select_first_row":
-            row = page.locator("table tbody tr").first
-            row.locator("input[type=checkbox], [role=checkbox]").first.click(timeout=3000)
-            return {"action": kind, "target": action, "ok": True, "error": ""}
+            # 表格可能是 table,也可能是 hi-v5/虚拟滚动 div 网格;弹框表格优先在弹框内选,
+            # 否则会去勾背景列表的行,弹框里的"确定"拿不到已选数据。
+            scope = page
+            dialog = page.locator("[role='dialog'], dialog, .modal, .drawer").last
+            try:
+                if dialog.count() and dialog.is_visible():
+                    scope = dialog
+            except Exception:  # noqa: BLE001
+                scope = page
+            row_selectors = ("table tbody tr", "tbody tr.hi-v5-table-row",
+                             "[class*='table-row']", "[role='row']")
+            for selector in row_selectors:
+                rows = scope.locator(selector)
+                try:
+                    count = min(rows.count(), 10)
+                except Exception:  # noqa: BLE001
+                    count = 0
+                for index in range(count):
+                    row = rows.nth(index)
+                    box = row.locator(
+                        "input[type=checkbox], [role=checkbox], .hi-v5-checkbox, "
+                        "[class*='checkbox' i]").first
+                    try:
+                        if box.count() and box.is_visible():
+                            box.click(timeout=3000)
+                            return {"action": kind, "target": action, "ok": True,
+                                    "actual": {"selector": selector, "row": index}}
+                    except Exception as exc:  # noqa: BLE001
+                        last_error = str(exc)[:200]
+                        continue
+            # 退化:范围内第一个"非表头"的可见复选框(表头通常是全选)。
+            boxes = scope.locator(
+                "input[type=checkbox]:visible, [role=checkbox]:visible, "
+                ".hi-v5-checkbox:visible, [class*='checkbox' i]:visible")
+            try:
+                total = min(boxes.count(), 12)
+            except Exception:  # noqa: BLE001
+                total = 0
+            for index in range(total):
+                box = boxes.nth(index)
+                try:
+                    if box.evaluate("el => !!el.closest('thead, [class*=header]')"):
+                        continue
+                    box.click(timeout=3000)
+                    return {"action": kind, "target": action, "ok": True,
+                            "actual": {"fallback_checkbox": index}}
+                except Exception as exc:  # noqa: BLE001
+                    last_error = str(exc)[:200]
+                    continue
+            return {"action": kind, "target": action, "ok": False,
+                    "error": "未找到可勾选的数据行复选框",
+                    "actual": {"last_error": locals().get("last_error", "")}}
         if kind == "go_to_page":
             page_number = str(action.get("page") or 2)
             # 组件库页码常是 <li>/<a>(hi-v5-pagination),role=button 匹配不到;

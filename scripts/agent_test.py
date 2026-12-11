@@ -139,7 +139,9 @@ def run(args) -> dict:
     request = AgentTestRequest(
         url=args.url, instruction=instruction, role=args.role,
         risk_policy=args.risk_policy, allow_write=args.allow_write,
-        write_scope=args.write_scope or "", persist_regression=not args.no_persist,
+        write_scope=args.write_scope or "",
+        allow_destructive=bool(getattr(args, "allow_destructive", False)),
+        persist_regression=not args.no_persist,
     )
     missing = validate_request(request)
     run_id = args.run_id or f"agent_test_{time.strftime('%Y%m%d_%H%M%S')}"
@@ -228,8 +230,9 @@ def run(args) -> dict:
             context.storage_state(path=str(discovered_session))
         def _make_runtime():
             return AgentRuntime(policy=request.risk_policy, allow_write=request.allow_write,
-                                write_scope=request.write_scope, max_steps=args.max_steps,
-                                collector=collector)
+                                write_scope=request.write_scope,
+                                allow_destructive=request.allow_destructive,
+                                max_steps=args.max_steps, collector=collector)
 
         scenario_matrix = None
         if getattr(args, "scenarios", False):
@@ -364,6 +367,8 @@ def main() -> int:
     parser.add_argument("--session")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
     parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--allow-destructive", action="store_true",
+                        help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
     parser.add_argument("--max-steps", type=int, default=20)

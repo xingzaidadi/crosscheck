@@ -111,6 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent_test.add_argument("--session")
     agent_test.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
     agent_test.add_argument("--allow-write", action="store_true")
+    agent_test.add_argument("--allow-destructive", action="store_true",
+                            help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
     agent_test.add_argument("--write-scope")
     agent_test.add_argument("--run-id")
     agent_test.add_argument("--max-steps", type=int, default=20)
@@ -462,7 +464,8 @@ def dispatch(args: argparse.Namespace) -> int:
             print(json.dumps(history_summary(args.workspace), ensure_ascii=False, indent=2))
             return 0
         return _run("scripts/agent_test.py", _forward(args, ["url", "instruction", "workspace", "role",
-                                                                "session", "risk_policy", "allow_write", "write_scope",
+                                                                "session", "risk_policy", "allow_write",
+                                                                "allow_destructive", "write_scope",
                                                                 "run_id", "max_steps", "scenarios", "headed", "save_regression", "no_persist",
                                                                 "no_session_refresh", "interactive_login"])
                      + sum((["--answer", answer] for answer in args.answer or []), []))

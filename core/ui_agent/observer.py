@@ -30,8 +30,19 @@ OBSERVE_JS = r"""
     walk(document);
     return out;
   };
-  const controls = queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
-    .filter(visible).slice(0, 200).map((e, index) => ({
+  // 弹框控件优先:背景页控件很多时,固定截断 200 会把弹框里的"确定/取消/筛选"
+  // 全部截掉,规划器只能看见背景同名按钮 → 误点背景或 BLOCKED。纯通用排序,
+  // 与业务无关:可见弹框内的元素排前面,其余保持文档序(stable sort)。
+  const dialogRoots = queryDeep('[role="dialog"],dialog,.modal,.drawer').filter(visible);
+  const inDialog = (e) => dialogRoots.some(root => root === e || root.contains(e));
+  const prioritizeDialog = (list) => list
+    .map((e, order) => ({e, order, d: inDialog(e) ? 1 : 0}))
+    .sort((a, b) => (b.d - a.d) || (a.order - b.order))
+    .map(item => item.e);
+  const controls = prioritizeDialog(
+      queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
+        .filter(visible))
+    .slice(0, 200).map((e, index) => ({
       index,
       tag: e.tagName.toLowerCase(),
       role: e.getAttribute('role') || '',
@@ -46,10 +57,10 @@ OBSERVE_JS = r"""
     }));
   const headings = queryDeep('h1,h2,h3,[role="heading"]')
     .filter(visible).slice(0, 50).map(e => (e.innerText || '').trim()).filter(Boolean);
-  const rows = queryDeep('table tbody tr,[role="row"]')
-    .filter(visible).slice(0, 20).map((e, index) => ({index, text: (e.innerText || '').trim().slice(0, 300)}));
-  const fields = queryDeep('input,textarea,select')
-    .filter(visible).slice(0, 100).map((e, index) => ({
+  const rows = prioritizeDialog(queryDeep('table tbody tr,[role="row"]').filter(visible))
+    .slice(0, 20).map((e, index) => ({index, text: (e.innerText || '').trim().slice(0, 300)}));
+  const fields = prioritizeDialog(queryDeep('input,textarea,select').filter(visible))
+    .slice(0, 100).map((e, index) => ({
       index, tag: e.tagName.toLowerCase(), type: e.getAttribute('type') || '',
       label: e.getAttribute('aria-label') || labelFor(e) || e.getAttribute('placeholder') || e.getAttribute('title') || '',
       name: e.getAttribute('name') || e.getAttribute('id') || '',

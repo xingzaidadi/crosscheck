@@ -27,6 +27,11 @@ from core.manual_confirmations import resolve_manual
 # Compiled step action -> executor action. ``page`` is navigation, handled by
 # the plan URL, so it is not replayed as an action.
 STEP_ACTION_MAP = {
+    # page 步骤必须按顺序真实导航:v2 用例常有多段 URL(无效 ID/无参数/恢复参数),
+    # 过去只取首条喂给 plan.url,后续 page 步骤被丢弃,断言落在错误页面上。
+    # URL 既可能写在 target,也可能写在 value(v2 原生 page 步骤),两者都认。
+    "page": lambda s: {"action": "goto",
+                       "url": str(s.get("target") or s.get("value") or "")},
     "click": lambda s: {"action": "click", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
@@ -63,8 +68,6 @@ def steps_to_actions(steps: list[dict] | None) -> list[dict]:
         if not isinstance(step, dict):
             continue
         kind = str(step.get("action") or "")
-        if kind == "page":
-            continue
         if kind == "prepare_filter":
             actions.append({"action": "observe", "target": "current_page"})
             continue
@@ -164,8 +167,8 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     base_url = url
     page_step = next((step for step in case.get("steps") or []
                       if isinstance(step, dict) and step.get("action") == "page"), None)
-    if page_step and page_step.get("target"):
-        base_url = str(page_step["target"])
+    if page_step and (page_step.get("target") or page_step.get("value")):
+        base_url = str(page_step.get("target") or page_step.get("value"))
     if not base_url:
         base_url = str((case.get("action") or {}).get("inputs", {}).get("url") or "")
     plan = AgentTestPlan(
@@ -177,6 +180,12 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     )
     plan.actions = steps_to_actions(case.get("steps")) or [
         {"action": "observe", "target": "current_page"}]
+    # 首个 page 步骤已由 plan.url 完成导航,不再重复 goto。
+    if (plan.actions and plan.actions[0].get("action") == "goto"
+            and str(plan.actions[0].get("url") or "") == plan.url):
+        plan.actions.pop(0)
+        if not plan.actions:
+            plan.actions = [{"action": "observe", "target": "current_page"}]
     plan.oracles = oracles_to_plan_oracles(case.get("oracles"))
     # 编译出的 API/DB 断言必须实际执行,否则又会回到"存在但从未运行"。
     layers = ["ui"]

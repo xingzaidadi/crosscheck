@@ -66,42 +66,62 @@ def _is_dangerous(control: dict[str, Any]) -> bool:
     return any(term.lower() in value for term in WRITE_TERMS)
 
 
-def _score_control(control: dict[str, Any], target: str, instruction: str) -> float:
+def _compact_control_name(name: str, target: str) -> bool:
+    """控件名是否小到可以被当作"目标控件本身",而非包含目标的巨型容器。
+
+    真实按钮/链接名与目标同量级;整页文本块含换行、且远长于目标——这种节点即使
+    文本里恰好出现"新建"也不等于"新建按钮"。
+    """
+    if "\n" in name or "\r" in name:
+        return False
+    return len(name.strip()) <= max(len(target.strip()) * 3, len(target.strip()) + 8, 24)
+
+
+def _score_control(control: dict[str, Any], target: str, instruction: str,
+                   *, allow_write: bool = False) -> float:
     name = _control_name(control)
-    if not name or control.get("disabled") or _is_dangerous(control):
+    if not name or control.get("disabled"):
         return -1.0
+    # 写按钮(新建/提交/保存/删除…)默认不参与自主规划;仅在调用方已拿到写授权、
+    # 且目标本身就是该按钮时才允许命中。最终是否真执行仍由 runtime 的
+    # risk_policy.assess_action 二次把关,planner 只决定"选哪个控件"。
+    dangerous = _is_dangerous(control)
     target_lower = target.lower()
     name_lower = name.lower()
-    if equivalent(name, target):
-        return 100.0
-    if target_lower and name_lower in target_lower:
-        return 70.0
-    if target_lower and target_lower in name_lower:
-        # 子串命中要防"短目标落进巨型容器文本":如目标"全部"恰好出现在整段左侧导航
-        # ("首页\n首页\n…全部…")里,该容器会以 70 分冒充匹配,planner 选中后按这段
-        # 乱码名去点击必然失败。只有当控件名**不是远大于目标的大块文本**(容器名长度未
-        # 超目标数倍、且不含换行把多个标签拼在一起)时,才认子串命中。真正的"全部"页签
-        # 名就是"全部",长度相当,照样命中;巨型导航块被排除,退回下面的 token 重合打分。
-        compact_name = "\n" not in name and len(name_lower) <= max(len(target_lower) * 3, len(target_lower) + 6)
-        if compact_name:
-            return 70.0
-    target_tokens = set(_tokens(target))
-    instruction_tokens = set(_tokens(instruction))
-    name_tokens = set(_tokens(name))
-    overlap = len(name_tokens & target_tokens)
-    context_overlap = len(name_tokens & instruction_tokens)
-    role = str(control.get("role") or control.get("tag") or "").lower()
-    role_bonus = 4 if role in NAV_ROLES or role in {"a", "button"} else 0
-    return overlap * 20 + context_overlap * 3 + role_bonus
+    score = 0.0
+    if equivalent(name, target) and (_compact_control_name(name, target)
+                                     or normalize(name) == normalize(target)):
+        # equivalent 的"包含"关系会让整页容器(文本里恰好出现"新建")也判等价。
+        # 只有名称紧凑、或归一后完全相等的控件才是满分控件本身;巨型容器降级
+        # 走 token 打分,真实按钮(名短)继续满分。
+        score = 100.0
+    elif target_lower and name_lower in target_lower:
+        score = 70.0
+    elif target_lower and target_lower in name_lower and _compact_control_name(name, target):
+        score = 70.0
+    else:
+        target_tokens = set(_tokens(target))
+        instruction_tokens = set(_tokens(instruction))
+        name_tokens = set(_tokens(name))
+        overlap = len(name_tokens & target_tokens)
+        context_overlap = len(name_tokens & instruction_tokens)
+        role = str(control.get("role") or control.get("tag") or "").lower()
+        role_bonus = 4 if role in NAV_ROLES or role in {"a", "button"} else 0
+        score = overlap * 20 + context_overlap * 3 + role_bonus
+    if dangerous and not allow_write:
+        return -1.0
+    return score
 
 
-def action_visible(action: dict[str, Any], observation: dict[str, Any]) -> bool:
+def action_visible(action: dict[str, Any], observation: dict[str, Any],
+                   *, allow_write: bool = False) -> bool:
     kind = str(action.get("action") or "")
     if kind == "reach":
         target = str(action.get("target") or "")
         body = str(observation.get("body_text") or "")
         if target and (target in body or any(
-            _score_control(item, target, target) >= 70 for item in observation.get("controls") or []
+            _score_control(item, target, target, allow_write=allow_write) >= 70
+            for item in observation.get("controls") or []
         )):
             return True
         # 已在目标列表页:目标文字含"列表/清单/list/page"等列表语义,且页面已渲染出
@@ -133,7 +153,8 @@ def action_visible(action: dict[str, Any], observation: dict[str, Any]) -> bool:
     target = str(action.get("text") or action.get("label") or action.get("name") or "")
     if not target:
         return True
-    return any(_score_control(item, target, target) >= 70 for item in observation.get("controls") or [])
+    return any(_score_control(item, target, target, allow_write=allow_write) >= 70
+               for item in observation.get("controls") or [])
 
 
 def _is_detail_goal(action: dict[str, Any]) -> bool:
@@ -176,9 +197,11 @@ class PlannerDecision:
 
 
 class ObservationPlanner:
-    def __init__(self, instruction: str, actions: list[dict[str, Any]], resolver=None):
+    def __init__(self, instruction: str, actions: list[dict[str, Any]], resolver=None,
+                 *, allow_write: bool = False):
         self.instruction = instruction
         self.resolver = resolver
+        self.allow_write = allow_write
         self.state = PlannerState(pending_actions=[dict(item) for item in actions])
 
     def update_observation(self, observation: dict[str, Any]) -> None:
@@ -209,11 +232,10 @@ class ObservationPlanner:
                 .95,
                 desired_action=desired,
             )
-        if self.state.stagnant_rounds >= 3:
-            return PlannerDecision("blocked", None, "page state did not change after bounded exploration", 1.0)
         if self.state.pending_actions:
             desired = self.state.pending_actions[0]
-            if desired.get("action") == "reach" and action_visible(desired, observation):
+            if desired.get("action") == "reach" and action_visible(
+                    desired, observation, allow_write=self.allow_write):
                 target = str(desired.get("target") or "")
                 # 铁律『不假通过』——审计 #2a:菜单名出现在 body_text ≠ 已到达目标页。
                 # 旧逻辑 `target in body_text` 就只发 observe(不点击),把"看见菜单名"误当
@@ -254,7 +276,17 @@ class ObservationPlanner:
                         "using the first editable query field for the requested value", .78,
                         desired_action=desired,
                     )
-            if action_visible(desired, observation) and desired.get("action") != "reach":
+            if desired.get("action") == "click" and desired.get("optional") \
+                    and int(observation.get("dialogs") or 0) > 0 \
+                    and str(desired.get("text") or "") in {"查询", "搜索", "筛选", "重置"}:
+                # 弹框开着时,背景页面的"查询"点不得:mask 会把弹框关掉,后续选择/确定
+                # 全部落空。可选查询本就是场景补全,弹框内没有就不再点。
+                return PlannerDecision(
+                    "execute", {"action": "observe", "target": "current_page"},
+                    "optional background query skipped while a modal is open", .8,
+                    desired_action=desired)
+            if action_visible(desired, observation, allow_write=self.allow_write) \
+                    and desired.get("action") != "reach":
                 candidates = self._rank_candidates(desired, observation)
                 if desired.get("action") == "click" and str(desired.get("text") or "") in {"详情", "查看详情", "明细"}:
                     return PlannerDecision("execute", desired, "detail navigation control is visible", .95,
@@ -263,6 +295,11 @@ class ObservationPlanner:
                 return PlannerDecision("execute", resolved_action,
                                        "desired action is visible in current observation", .95,
                                        desired_action=desired, candidates=candidates)
+            # 停滞闸只拦"看不见、只能靠探索"的目标;待办动作本身可见可执行时
+            # (如弹框里的"确定")不受前几轮页面签名未变影响,否则会把正常写流程误判 BLOCKED。
+            if self.state.stagnant_rounds >= 3:
+                return PlannerDecision("blocked", None,
+                                       "page state did not change after bounded exploration", 1.0)
             gateway = self._gateway_for(desired, observation)
             # Provider 通电:确定性网关**弱匹配**(只有巧合性词重合、无别名/子串命中)时,
             # 先问一次可选 provider(默认未注册→None→仍走确定性网关)。强匹配不浪费调用。
@@ -405,13 +442,23 @@ class ObservationPlanner:
         if str(desired.get("action") or "") != "click":
             return dict(desired)
         original = str(desired.get("text") or "")
-        best = next((item for item in candidates
-                     if item.get("score", 0) >= 70 and not item.get("dangerous")
-                     and not item.get("attempted")), None)
-        if best and best["name"] != original:
-            action = dict(desired)
-            action["text"] = best["name"]
-            return action
+        eligible = [item for item in candidates
+                    if item.get("score", 0) >= 70
+                    and (not item.get("dangerous") or self.allow_write)
+                    and not item.get("attempted")]
+        if eligible:
+            # 同分时优先"名字归一后等于目标"的控件,其次取名字最短的控件。
+            # 否则容器(文本里含目标词、排在观察结果最前)会抢在真实按钮前被选中,
+            # 运行时拿着整段页面文字去点击必然失败——TC08「新建」误点整页容器即此。
+            best = max(eligible, key=lambda item: (
+                item.get("score", 0),
+                normalize(item.get("name")) == normalize(original),
+                -len(str(item.get("name"))),
+            ))
+            if best["name"] != original:
+                action = dict(desired)
+                action["text"] = best["name"]
+                return action
         return dict(desired)
 
     def _rank_candidates(self, desired: dict[str, Any], observation: dict[str, Any]) -> list[dict[str, Any]]:
@@ -423,14 +470,15 @@ class ObservationPlanner:
             name = _control_name(control)
             if not name:
                 continue
-            score = _score_control(control, target, self.instruction)
+            score = _score_control(control, target, self.instruction,
+                                   allow_write=self.allow_write)
             ranked.append({
                 "name": name,
                 "score": round(float(score), 2),
                 "attempted": name in self.state.attempted_gateways,
                 "dangerous": _is_dangerous(control),
             })
-        ranked.sort(key=lambda item: item["score"], reverse=True)
+        ranked.sort(key=lambda item: (item["score"], -len(item["name"])), reverse=True)
         return ranked[:12]
 
     def _gateway_for(self, desired: dict[str, Any], observation: dict[str, Any]) -> dict[str, Any] | None:

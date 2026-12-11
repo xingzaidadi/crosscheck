@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from core.business_skill import write_context
-from scripts.ui_run import _prepare_auto_binding_candidates, _profile_for_url
+from scripts.ui_run import _prepare_auto_binding_candidates, _profile_for_url, _run_case_driven
 from scripts.ui_test import run
 import argparse
 
@@ -68,3 +68,40 @@ def test_write_execution_requires_explicit_scope(tmp_path: Path):
     ))
     assert result["status"] == "NEEDS_INPUT"
     assert result["missing_information"][0]["field"] == "write_scope"
+
+
+# ── ui-run 接线:必须走用例驱动(新编译器 + agent 执行)链路 ─────────
+
+
+def test_ui_run_delegates_to_case_driven_pipeline(monkeypatch, tmp_path: Path):
+    import scripts.case_run as case_run
+
+    seen = {}
+
+    def fake_execute(args, report_dir=None):
+        seen["args"] = args
+        seen["report_dir"] = report_dir
+        return {"status": "COMPLETED", "report_dir": str(report_dir),
+                "counts": {"PASS": 1}, "cases": [{"case_id": "TC01", "verdict": "PASS"}]}
+
+    monkeypatch.setattr(case_run, "execute", fake_execute)
+    cases = tmp_path / "cases.csv"
+    cases.write_text("name,steps_text,expected_text\nTC01 查询,查询订单,显示 A001\n",
+                     encoding="utf-8")
+    workspace = tmp_path / "ws"
+    run_dir = workspace / "reports" / "ui-tests" / "r1"
+    args = argparse.Namespace(
+        cases=str(cases), url="https://example.test/list", workspace=str(workspace),
+        session=None, run_id="r1", only="TC01", allow_write=False, write_scope=None,
+        headed=False,
+    )
+
+    result = _run_case_driven(args, workspace, run_dir, "session.json")
+
+    assert seen["args"].ui_only is True
+    assert seen["args"].compiled is False
+    assert seen["args"].session == "session.json"
+    assert seen["args"].url == "https://example.test/list"
+    assert seen["args"].only == "TC01"
+    assert Path(seen["report_dir"]) == run_dir
+    assert result["status"] == "COMPLETED"

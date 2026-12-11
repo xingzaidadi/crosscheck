@@ -99,3 +99,49 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ── 写按钮的候选选择:同名时不能选中"含该词的整页容器" ──────────────────
+
+
+def _container_control():
+    return {"tag": "div", "role": "",
+            "text": "成本测算（全球易购）\n待测算\n手工测算\n全部\n采购品类\n查询\n新建\n1\tCREQ2026112600001"}
+
+
+def test_full_page_container_does_not_outrank_real_button() -> None:
+    """容器文本里出现"新建"≠它是"新建"按钮:同分时必须选名称紧凑的真实控件。"""
+    container = _container_control()
+    button = {"tag": "button", "text": "新建", "role": "button"}
+    assert _score_control(container, "新建", "点击新建") < 70
+    assert _score_control(button, "新建", "点击新建") == 100.0
+
+
+def test_authorized_write_planner_selects_real_write_button() -> None:
+    planner = ObservationPlanner("点击新建", [{"action": "click", "text": "新建"}],
+                                 allow_write=True)
+    decision = planner.decide({"body_text": "", "controls": [
+        _container_control(),
+        {"tag": "button", "text": "新建", "role": "button"},
+    ], "tables": [{"rows": 1}], "fields": []})
+    assert decision.kind == "execute", decision.kind
+    assert decision.action["text"] == "新建", decision.action
+
+
+def test_read_only_planner_does_not_click_write_button() -> None:
+    """risk_policy 认定的写按钮(提交/保存/删除…)在无写授权时绝不能被选中。"""
+    planner = ObservationPlanner("点击提交", [{"action": "click", "text": "提交"}])
+    decision = planner.decide({"body_text": "", "controls": [
+        {"tag": "button", "text": "提交", "role": "button"},
+    ], "tables": [{"rows": 1}], "fields": []})
+    assert decision.action is None or decision.action.get("text") != "提交", decision.action
+
+
+def test_authorized_write_planner_can_select_submit_button() -> None:
+    planner = ObservationPlanner("点击提交", [{"action": "click", "text": "提交"}],
+                                 allow_write=True)
+    decision = planner.decide({"body_text": "", "controls": [
+        {"tag": "button", "text": "提交", "role": "button"},
+    ], "tables": [{"rows": 1}], "fields": []})
+    assert decision.kind == "execute", decision.kind
+    assert decision.action["text"] == "提交", decision.action

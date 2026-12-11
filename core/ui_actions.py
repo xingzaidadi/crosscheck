@@ -212,7 +212,13 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
         target = a.get("label") or a.get("column") or a.get("text") or a.get("name") or ""
         try:
             strat = ""
-            if act in ("text", "number", "textarea"):
+            if act == "goto":
+                # v2 page 步骤:按用例给定的 URL 真实导航。等待 domcontentloaded,
+                # 让后续断言在目标页面而不是上一页上评估。
+                page.goto(str(a.get("url") or a.get("value") or ""),
+                          wait_until="domcontentloaded", timeout=20000)
+                target = str(a.get("url") or a.get("value") or "")
+            elif act in ("text", "number", "textarea"):
                 strat = _text(page, a["label"], a.get("value", ""), ui, llm_resolver)
             elif act == "select":
                 _select(page, a["label"], a.get("value", ""), ui)

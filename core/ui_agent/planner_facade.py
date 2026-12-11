@@ -39,8 +39,10 @@ class PlannerFacade:
     """ReAct 优先、确定性兜底的规划façade。接口与 ObservationPlanner 对齐。"""
 
     def __init__(self, instruction: str, actions: list[dict[str, Any]], *,
-                 resolver=None, react_provider=None, max_steps: int = 12):
-        self.deterministic = ObservationPlanner(instruction, actions, resolver=resolver)
+                 resolver=None, react_provider=None, max_steps: int = 12,
+                 allow_write: bool = False):
+        self.deterministic = ObservationPlanner(instruction, actions, resolver=resolver,
+                                                allow_write=allow_write)
         provider = react_provider if react_provider is not None else _react_provider()
         self.react = ReactLoop(instruction, provider=provider, max_steps=max_steps) if provider else None
         self._last_source = ""  # 记录上一步决策来源,供 mark_success/mark_blocked 正确路由

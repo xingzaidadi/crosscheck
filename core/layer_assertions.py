@@ -40,7 +40,13 @@ def _pattern(path: str) -> re.Pattern[str]:
 def _path_matches(url: str, path: str) -> bool:
     if not path:
         return True
-    return bool(_pattern(path).match(_parse_path(url)))
+    actual = _parse_path(url)
+    if str(path).startswith("/"):
+        return bool(_pattern(path).match(actual))
+    # 用例常只写端点尾段(如 POST cost-estimation/{id}/submit):按后缀匹配,
+    # 仍要求整段对齐(前有 / 或串首),不能用裸子串。
+    body = _pattern("/" + str(path).lstrip("/")).pattern
+    return bool(re.match("^(?:.*/)?" + body[1:], actual))
 
 
 def _method_matches(event: dict, method: str) -> bool:

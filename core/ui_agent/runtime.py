@@ -190,10 +190,12 @@ class AgentRuntimeResult:
 
 class AgentRuntime:
     def __init__(self, *, policy: str = "read_only", allow_write: bool = False,
-                 write_scope: str = "", max_steps: int = 20, collector=None):
+                 write_scope: str = "", allow_destructive: bool = False,
+                 max_steps: int = 20, collector=None):
         self.policy = policy
         self.allow_write = allow_write
         self.write_scope = write_scope
+        self.allow_destructive = allow_destructive
         self.max_steps = max_steps
         # 可选:统一网络证据采集器(ui_test/agent_test 共用),按动作打 step_id。
         self.collector = collector
@@ -237,7 +239,8 @@ class AgentRuntime:
             # ReAct(LLM 自主)优先、确定性兜底的统一规划façade:provider 默认未注册/未开时
             # 行为与改造前完全一致(全程确定性),开启后则"给自然语言就自己探页面、自己决定下一步"。
             planner = PlannerFacade(plan.source_instruction, plan.actions,
-                                    resolver=planner_provider())
+                                    resolver=planner_provider(),
+                                    allow_write=self.allow_write)
             reached_nav_keys: set[str] = set()
             nav_progress_made = False
             for index in range(1, self.max_steps + 1):
@@ -261,7 +264,8 @@ class AgentRuntime:
                 nav_target = _navigation_target_text(decision) if nav_intent else ""
                 nav_key = _navigation_key(decision) if nav_intent else ""
                 decision = assess_action(action, policy=self.policy, allow_write=self.allow_write,
-                                         write_scope=self.write_scope)
+                                         write_scope=self.write_scope,
+                                         allow_destructive=self.allow_destructive)
                 row = {"step": index, "action": action, "plan_kind": result.planner_decisions[-1]["kind"],
                        "risk": asdict(decision), "ok": False}
                 if not decision.allowed:
@@ -280,7 +284,7 @@ class AgentRuntime:
                     row.update({"ok": recovery["ok"], "strategy": recovery["strategy"]})
                     if not recovery["ok"]:
                         row["error"] = recovery.get("error")
-                elif action.get("action") in {"text", "number", "textarea", "select", "search_select",
+                elif action.get("action") in {"goto", "text", "number", "textarea", "select", "search_select",
                                                "cascader", "date", "grid_cell", "hover", "check", "uncheck",
                                                "press", "fill", "upload", "download", "frame_click", "frame_fill"}:
                     runtime_action = dict(action)
@@ -297,6 +301,19 @@ class AgentRuntime:
                     row.update(executed)
                 result.actions.append(row)
                 if not row.get("ok"):
+                    # 可选动作(如场景描述里补出的"查询")点不到时不阻断主流程:
+                    # 如实留痕 ok=False + skipped_optional,继续执行后续选择/确定。
+                    if action.get("optional") and row.get("plan_kind") != "explore":
+                        row["skipped_optional"] = True
+                        planner.mark_success(PlannerDecision(
+                            kind=result.planner_decisions[-1]["kind"], action=action,
+                            reason="optional action not found; continue",
+                            confidence=result.planner_decisions[-1]["confidence"],
+                            desired_action=result.planner_decisions[-1].get("desired_action"),
+                            source=result.planner_decisions[-1].get("source", ""),
+                        ))
+                        pause(page, WAIT.tick)
+                        continue
                     result.status = "BLOCKED" if row.get("plan_kind") == "explore" else "FAILED"
                     result.error = str(row.get("error") or "action failed")
                     break

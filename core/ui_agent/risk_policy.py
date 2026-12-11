@@ -53,7 +53,7 @@ def assess_reversible_edit(original_value, *, required: bool = True) -> Reversib
 
 
 def assess_action(action: dict, *, policy: str, allow_write: bool = False,
-                  write_scope: str = "") -> RiskDecision:
+                  write_scope: str = "", allow_destructive: bool = False) -> RiskDecision:
     text = " ".join(str(value) for value in action.values()).lower()
     action_name = str(action.get("action") or "").lower()
     method = str(action.get("method") or "").lower()
@@ -69,6 +69,12 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
                    or method_is_irreversible(method)
                    or any(term in text for term in DESTRUCTIVE_TERMS))
     if destructive:
+        # 破坏性动作默认永不放行;只有调用方在写授权之上再显式加上
+        # allow_destructive(独立旗标 + 非空 scope)才放行。测试环境里用于
+        # 删除用例本身,生产/共享环境不应打开这个旗标。
+        if policy == "authorized_write" and allow_write and write_scope.strip() and allow_destructive:
+            return RiskDecision(True, "authorized_destructive",
+                                "destructive action covered by explicit destructive scope")
         return RiskDecision(False, "destructive", "destructive actions require explicit external approval")
     if not is_write:
         return RiskDecision(True, "read_only", "safe autonomous action")
