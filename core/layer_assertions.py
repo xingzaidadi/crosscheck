@@ -107,7 +107,10 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
     """
     events = list(events or [])
     shape = dict(oracle.get("exec") or {})
-    for key in ("kind", "method", "path", "value", "expect_success", "path_template"):
+    # 执行计划里的 oracle 是扁平形状(编译期 exec 已展开),这里把判定所需键全部回填;
+    # 漏掉 field_path/expected_params 会让 api_field/api_params 在执行期判成 NEEDS_CONFIG。
+    for key in ("kind", "method", "path", "path_template", "field_path", "value",
+                "expect_success", "expected_params", "params", "present_only"):
         if oracle.get(key) is not None and not shape.get(key):
             shape[key] = oracle.get(key)
     kind = str(shape.get("kind") or "api_observed")
@@ -296,16 +299,18 @@ def _where_string(where: Any) -> str:
     return " AND ".join(parts)
 
 
-def evaluate_db_oracle(oracle: dict, workspace: str | Path) -> dict[str, Any]:
+def evaluate_db_oracle(oracle: dict, workspace: str | Path, db_name: str = "") -> dict[str, Any]:
     from core.ui_agent import connectors
 
     shape = dict(oracle.get("exec") or {})
-    for key in ("kind", "table", "column", "value", "where"):
+    for key in ("kind", "table", "column", "value", "where", "db"):
         if oracle.get(key) is not None and not shape.get(key):
             shape[key] = oracle.get(key)
     kind = str(shape.get("kind") or "db_observed")
     row = _base_row(oracle, kind, "db")
     table = str(shape.get("table") or "")
+    # 单条 oracle 可指定库名;未指定时沿用 profile 的只读库。
+    chosen_db = str(shape.get("db") or db_name or "")
     if kind == "db_scalar":
         column = str(shape.get("column") or "")
         expected = shape.get("value", oracle.get("expected"))
@@ -314,21 +319,23 @@ def evaluate_db_oracle(oracle: dict, workspace: str | Path) -> dict[str, Any]:
                     "message": "db_scalar missing table/column/value"}
         result = connectors.db_scalar_check(
             workspace, table=table, column=column, expected=expected,
-            where=_where_string(shape.get("where")))
+            where=_where_string(shape.get("where")), db_name=chosen_db)
         return {**row, **result, "kind": kind, "proof": "db", "id": row["id"],
                 "source": row["source"], "expected": expected}
     if kind == "db_row_exists":
         where = shape.get("where") if isinstance(shape.get("where"), dict) else {}
         if not table:
             return {**row, "status": "NEEDS_CONFIG", "message": "db_row_exists missing table"}
-        result = connectors.db_row_exists(workspace, table=table, where=where)
+        result = connectors.db_row_exists(workspace, table=table, where=where,
+                                          db_name=chosen_db)
         return {**row, **result, "kind": kind, "proof": "db", "id": row["id"],
                 "source": row["source"], "expected": "row exists"}
     return {**row, "status": "NEEDS_CONFIG",
             "message": f"oracle kind {kind!r} has no executable contract"}
 
 
-def evaluate_db_layer(oracles: list[dict] | None, workspace: str | Path) -> dict[str, Any]:
-    rows = [evaluate_db_oracle(oracle, workspace)
+def evaluate_db_layer(oracles: list[dict] | None, workspace: str | Path,
+                      db_name: str = "") -> dict[str, Any]:
+    rows = [evaluate_db_oracle(oracle, workspace, db_name=db_name)
             for oracle in oracles or [] if isinstance(oracle, dict)]
     return _aggregate("db", rows)

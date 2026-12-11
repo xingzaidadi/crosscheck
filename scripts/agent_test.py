@@ -302,7 +302,9 @@ def run(args) -> dict:
     if "db" in plan.requested_layers:
         db_oracles = [item for item in plan.oracles
                       if item.get("proof") == "db" or item.get("kind") in db_kinds]
-        layer_status["db"] = evaluate_db_layer(db_oracles, workspace)
+        # 用站点 profile 声明的只读库;oracle 自身的 db 字段优先(在层内处理)。
+        layer_status["db"] = evaluate_db_layer(
+            db_oracles, workspace, db_name=getattr(profile, "db_readonly", "") or "")
     if "event" in plan.requested_layers:
         layer_status["event"] = event_readiness(workspace)
     readiness = connector_readiness(workspace)

@@ -260,8 +260,8 @@ def test_db_row_exists_queries_read_only_connector(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_db_row_exists(workspace, *, table, where=None):
-        seen.update({"table": table, "where": where})
+    def fake_db_row_exists(workspace, *, table, where=None, db_name=""):
+        seen.update({"table": table, "where": where, "db_name": db_name})
         return {"status": "PASSED", "actual": 2, "table": table, "where": where}
 
     monkeypatch.setattr(connectors, "db_row_exists", fake_db_row_exists)
@@ -269,7 +269,8 @@ def test_db_row_exists_queries_read_only_connector(tmp_path, monkeypatch):
         [{"kind": "db_row_exists", "table": "price_library",
           "where": {"price_type": "BASE"}}], tmp_path)
     assert layer["status"] == "PASSED", layer
-    assert seen == {"table": "price_library", "where": {"price_type": "BASE"}}
+    assert seen == {"table": "price_library", "where": {"price_type": "BASE"},
+                    "db_name": ""}
 
 
 def test_report_case_carries_cross_layer_verdicts():
@@ -287,3 +288,81 @@ def test_report_case_carries_cross_layer_verdicts():
     assert item["layers"]["api"]["status"] == "FAILED"
     assert item["verdict"] == "FAIL"
 
+
+
+def test_db_oracle_forwards_named_database(tmp_path, monkeypatch):
+    import core.ui_agent.connectors as connectors
+
+    seen = {}
+
+    def fake_db_row_exists(workspace, *, table, where=None, db_name=""):
+        seen.update({"table": table, "where": where, "db_name": db_name})
+        return {"status": "PASSED", "actual": 1}
+
+    monkeypatch.setattr(connectors, "db_row_exists", fake_db_row_exists)
+    layer = evaluate_db_layer(
+        [{"kind": "db_row_exists", "table": "demand_request",
+          "where": {"demand_request_code": "REQ1"}, "db": "ebuy_demand"}],
+        tmp_path)
+    assert layer["status"] == "PASSED", layer
+    assert seen["db_name"] == "ebuy_demand"
+
+
+def test_db_layer_default_database_applies_when_oracle_omits_it(tmp_path, monkeypatch):
+    import core.ui_agent.connectors as connectors
+
+    seen = []
+    monkeypatch.setattr(
+        connectors, "db_scalar_check",
+        lambda workspace, *, table, column, expected, where="", db_name="":
+            seen.append(db_name) or {"status": "PASSED", "actual": expected})
+    layer = evaluate_db_layer(
+        [{"kind": "db_scalar", "table": "t", "column": "c", "value": "v"}],
+        tmp_path, db_name="ebuy_demand")
+    assert layer["status"] == "PASSED", layer
+    assert seen == ["ebuy_demand"]
+
+
+# ── 编译 v2 oracle → 扁平执行计划后,api_field/api_params 仍可判定 ──────
+
+def _flat_api_oracle(**exec_shape):
+    return {
+        "id": "A-1", "subject": "列表接口", "operator": "equals",
+        "expected": True, "proof": "api", "source": "接口返回正确",
+        "exec": exec_shape,
+    }
+
+
+def test_plan_api_field_keeps_field_path_after_flattening():
+    case = minimal_case(oracles=[_flat_api_oracle(
+        kind="api_field", method="POST", path_template="/demand/api/demand/page",
+        field_path="data.total", value=1)])
+    plan = build_plan_from_case(case)
+    events = [event(url="https://migou.test.mioffice.cn/demand/api/demand/page",
+                    body={"code": 200, "data": {"total": 1, "records": []}})]
+    layer = evaluate_api_layer([o for o in plan.oracles if o.get("proof") == "api"], events)
+    assert layer["status"] == "PASSED", layer
+    assert layer["results"][0]["actual"] == [1]
+
+
+def test_plan_api_params_keeps_expected_params_after_flattening():
+    case = minimal_case(oracles=[_flat_api_oracle(
+        kind="api_params", method="POST", path_template="/demand/api/demand/page",
+        expected_params={"keyword": "REQ2026121100013", "pageSize": 10})])
+    plan = build_plan_from_case(case)
+    events = [event(url="https://migou.test.mioffice.cn/demand/api/demand/page",
+                    request_body_json={"keyword": "REQ2026121100013", "pageSize": 10})]
+    layer = evaluate_api_layer([o for o in plan.oracles if o.get("proof") == "api"], events)
+    assert layer["status"] == "PASSED", layer
+    assert layer["results"][0]["actual"] == {"keyword": "REQ2026121100013", "pageSize": 10}
+
+
+def test_plan_api_params_reports_mismatch_not_needs_config():
+    case = minimal_case(oracles=[_flat_api_oracle(
+        kind="api_params", method="POST", path_template="/demand/api/demand/page",
+        expected_params={"keyword": "REQ2026121100013"})])
+    plan = build_plan_from_case(case)
+    events = [event(url="https://migou.test.mioffice.cn/demand/api/demand/page",
+                    request_body_json={"keyword": ""})]
+    layer = evaluate_api_layer([o for o in plan.oracles if o.get("proof") == "api"], events)
+    assert layer["status"] == "FAILED", layer

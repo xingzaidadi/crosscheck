@@ -176,6 +176,20 @@ def resolve_click_label(label: Any, page_text: Any) -> str | None:
     return None
 
 
+def detail_url_signals(url: str) -> tuple[bool, bool]:
+    """详情页的 URL 信号:(明确 detail/view 路由, 记录编码路由)。
+
+    真实系统常用"列表路径 + 记录编码"表示详情(如
+    ``/purchase/demand/management/REQ2026121100013``),不含 detail/view 字样;
+    只按路径段判断,查询串里的 keyword 不算记录路由。
+    """
+    value = str(url or "")
+    url_is_detail = bool(re.search(r"/(?:detail|view)\b|详情", value, re.I)) and bool(
+        re.search(r"[?&](?:id|code|no|bizId|recordId)=", value, re.I))
+    url_is_record = bool(re.search(r"/[A-Za-z]{2,}\d{4,}(?:[/?#]|$)", value))
+    return url_is_detail, url_is_record
+
+
 def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
     if oracle["kind"] == "page_health":
         body = page.locator("body")
@@ -204,8 +218,7 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         #  - 页面标题/大标题呈"记录编号/单记录详情"形态(如『成本测算:CREQ...』):
         #    headings 里出现含冒号且带编码(字母+数字)的单记录标题,是全页式详情的强信号。
         #    真实系统的详情页常是整页导航、标题为记录编号,不含字面"详情",旧断言据此误判。
-        url_is_detail = bool(re.search(r"/(?:detail|view)\b|详情", url, re.I)) and bool(
-            re.search(r"[?&](?:id|code|no|bizId|recordId)=", url, re.I))
+        url_is_detail, url_is_record = detail_url_signals(str(page.url or ""))
         heading_is_record = any(
             re.search(r"[：:].*[A-Za-z]{2,}\d{3,}", str(item)) for item in headings)
         actual = {
@@ -216,10 +229,12 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
             "readonly_field": page.locator(
                 "input[readonly], textarea[readonly], [aria-readonly='true']").count() > 0,
             "url_detail": url_is_detail,
+            "url_record": url_is_record,
             "record_heading": heading_is_record,
         }
         ok = bool(actual["heading"] or actual["dialog"] or actual["readonly_field"]
-                  or actual["url_detail"] or actual["record_heading"])
+                  or actual["url_detail"] or actual["url_record"]
+                  or actual["record_heading"])
     elif oracle["kind"] == "field_text_equals":
         label = str(oracle.get("value") or "")
         expected = str(oracle.get("expected") or "")
@@ -624,12 +639,28 @@ def _execute_structured_action(page, action: dict[str, Any], page_model: dict[st
                     count = 0
                 for index in range(count):
                     row = rows.nth(index)
-                    box = row.locator(
+                    # hi-v5 等组件把原生 input 隐藏、显示外层 .hi-v5-checkbox 作为可点区域,
+                    # 因此逐候选找"第一个可见"的勾选控件,不能直接取 .first(常是隐藏 input)。
+                    candidates = row.locator(
                         "input[type=checkbox], [role=checkbox], .hi-v5-checkbox, "
-                        "[class*='checkbox' i]").first
+                        "[class*='checkbox' i]")
+                    picked = None
                     try:
-                        if box.count() and box.is_visible():
-                            box.click(timeout=3000)
+                        total_candidates = min(candidates.count(), 8)
+                    except Exception:  # noqa: BLE001
+                        total_candidates = 0
+                    for ci in range(total_candidates):
+                        candidate = candidates.nth(ci)
+                        try:
+                            if candidate.is_visible():
+                                picked = candidate
+                                break
+                        except Exception as exc:  # noqa: BLE001
+                            observe_swallowed("ui_exec.select_first_row.visible", exc)
+                            continue
+                    try:
+                        if picked is not None:
+                            picked.click(timeout=3000)
                             return {"action": kind, "target": action, "ok": True,
                                     "actual": {"selector": selector, "row": index}}
                     except Exception as exc:  # noqa: BLE001

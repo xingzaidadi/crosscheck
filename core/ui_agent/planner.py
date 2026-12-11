@@ -6,8 +6,15 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from core.ui_agent.risk_policy import WRITE_TERMS
-from core.ui_agent.semantic import equivalent, normalize
+from core.ui_agent.semantic import ALIASES, equivalent, normalize
 from core.ui_agent.provider import SAFE_PROVIDER_ACTIONS, invoke_planner, normalize_proposal
+
+
+def _is_pure_alias(name: str) -> bool:
+    """名字归一后恰好等于某条通用别名(检索/查询/搜索…),不含额外限定词。"""
+    value = normalize(name)
+    return bool(value) and any(value == normalize(alias)
+                               for group in ALIASES for alias in group)
 
 
 STOP_WORDS = {
@@ -438,7 +445,13 @@ class ObservationPlanner:
         ``action_visible`` 可能因**同义词**(用例"检索"、控件"查询")判定目标可见,
         但原动作仍写着用例原词;若不改写,runtime 会拿原词去点、找不到控件。这里
         在确定性候选里取最高分(且安全)的控件名回填,让同义目标真能点中。非 click
-        动作或已精确同名时原样返回。"""
+        动作或已精确同名时原样返回。
+
+        改写只允许"纯同义词"桥接:候选名必须本身是别名组的成员(如 检索/查询)。
+        带限定词的特定控件(如"全部筛选")不能退化成组内另一个控件("查询")——
+        那会点错对象,把"打开筛选抽屉"执行成"再次查询"。原词不在候选里时保留原词,
+        由 runtime 的文本定位兜底;真找不到就如实失败,而不是点一个近似控件。
+        """
         if str(desired.get("action") or "") != "click":
             return dict(desired)
         original = str(desired.get("text") or "")
@@ -446,19 +459,27 @@ class ObservationPlanner:
                     if item.get("score", 0) >= 70
                     and (not item.get("dangerous") or self.allow_write)
                     and not item.get("attempted")]
-        if eligible:
-            # 同分时优先"名字归一后等于目标"的控件,其次取名字最短的控件。
-            # 否则容器(文本里含目标词、排在观察结果最前)会抢在真实按钮前被选中,
-            # 运行时拿着整段页面文字去点击必然失败——TC08「新建」误点整页容器即此。
-            best = max(eligible, key=lambda item: (
-                item.get("score", 0),
-                normalize(item.get("name")) == normalize(original),
-                -len(str(item.get("name"))),
-            ))
-            if best["name"] != original:
-                action = dict(desired)
-                action["text"] = best["name"]
-                return action
+        if not eligible:
+            return dict(desired)
+        # 1) 完全同名控件优先,不受同分/最短名影响。
+        exact = [item for item in eligible
+                 if normalize(item.get("name")) == normalize(original)]
+        if exact:
+            name = min(exact, key=lambda item: len(str(item.get("name"))))["name"]
+        else:
+            # 2) 只有原词本身是纯别名成员时才允许桥接到另一个纯别名成员。
+            if not _is_pure_alias(original):
+                return dict(desired)
+            alias_hits = [item for item in eligible
+                          if _is_pure_alias(str(item.get("name") or ""))]
+            if not alias_hits:
+                return dict(desired)
+            name = max(alias_hits, key=lambda item: (
+                item.get("score", 0), -len(str(item.get("name")))))["name"]
+        if name != original:
+            action = dict(desired)
+            action["text"] = name
+            return action
         return dict(desired)
 
     def _rank_candidates(self, desired: dict[str, Any], observation: dict[str, Any]) -> list[dict[str, Any]]:

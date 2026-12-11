@@ -250,3 +250,17 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_detail_url_signals_recognize_record_paths():
+    from core.ui_exec import detail_url_signals
+    # 真实系统:列表路径 + 记录编码,不含 detail/view 字样
+    assert detail_url_signals(
+        "https://migou.test.mioffice.cn/purchase/demand/management/REQ2026121100013") == (
+            False, True)
+    # 列表页本身(含 keyword 查询串)不是详情
+    assert detail_url_signals(
+        "https://migou.test.mioffice.cn/purchase/demand/management"
+        "?keyword=REQ2026121100013") == (False, False)
+    # 传统 detail?id= 路由
+    assert detail_url_signals("https://x.test/order/detail?id=123")[0] is True

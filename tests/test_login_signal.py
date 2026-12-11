@@ -164,7 +164,10 @@ def test_business_page_with_hidden_password_runs_instead_of_auth_required(tmp_pa
         interactive_login=True,
     )
     report = run(args)
-    assert report["status"] != "AUTH_REQUIRED"
+    # 业务页没有被误拦成 AUTH_REQUIRED,而是正常执行完。
+    assert report["status"] not in {"AUTH_REQUIRED", "AUTH_UNCERTAIN"}
     assert report["login_signal"]["level"] == "uncertain"
     assert report["login_signal"]["evidence"]["hidden_password"] == 1
-    assert report["status"] == "PASSED"
+    # "确认某某显示"是弱可见性断言,按既定口径不得单独判绿(见弱断言不门禁),
+    # 因此这里只会是"执行完成但无法判定"的 INCONCLUSIVE。
+    assert report["status"] == "INCONCLUSIVE"

@@ -84,6 +84,11 @@ def _step_from_action(action: dict) -> dict | None:
     if kind == "click":
         return {"action": "click", "target": action.get("text", "")}
     if kind == "text":
+        # 计划里显式标注 query/filter 的输入(搜索框、筛选条件)编译成 filter 步骤,
+        # 只读执行时不会被误判成"改表单"的写动作。
+        if str(action.get("purpose") or "").lower() in {"query", "filter"}:
+            return {"action": "filter", "target": action.get("label", ""),
+                    "value": action.get("value", "")}
         return {"action": "fill", "target": action.get("label", ""), "value": action.get("value", "")}
     if kind in {"select", "date"}:
         return {"action": kind, "target": action.get("label", ""), "value": action.get("value", "")}

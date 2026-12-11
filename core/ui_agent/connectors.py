@@ -54,26 +54,36 @@ def reconcile_ui_api(ui_text: str, api_payload: Any) -> dict[str, Any]:
             "message": "matched visible scalar values" if matched else "no conservative scalar match"}
 
 
-def db_connector(workspace: str | Path):
-    """Build a read-only DB client when the existing workspace config is valid."""
-    from core.config import db_params, readonly_dsn
+def db_connector(workspace: str | Path, db_name: str = ""):
+    """Build a read-only DB client from workspace/config/db.yaml.
+
+    Resolution order matches ``make_readonly_db_factory``: explicit ``db_name``,
+    then ``default_readonly``, then the legacy ``readonly.dsn`` sqlite form.
+    Without this, DB oracles only ever looked for a database literally named
+    "readonly" and reported NEEDS_CONFIG against a valid multi-DB workspace.
+    """
+    from core.config import db_config, db_params, readonly_dsn
     from db.client import DbClient
-    dsn = readonly_dsn()
-    params = db_params("readonly")
+
+    cfg = db_config()
+    chosen = str(db_name or cfg.get("default_readonly") or "").strip()
+    params = db_params(chosen) if chosen else None
+    dsn = readonly_dsn() if not params else ""
     if not dsn and not params:
         return None
     return DbClient(dsn_readonly=dsn or None, readonly_params=params or None)
 
 
 def db_scalar_check(workspace: str | Path, *, table: str, column: str, expected: Any,
-                    where: str = "") -> dict[str, Any]:
+                    where: str = "", db_name: str = "") -> dict[str, Any]:
     """Perform a validated, read-only scalar DB check."""
     from core.security import validate_sql_identifier
     validate_sql_identifier(table, label="table")
     validate_sql_identifier(column, label="column")
-    client = db_connector(workspace)
+    client = db_connector(workspace, db_name=db_name)
     if client is None:
-        return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured"}
+        return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured",
+                "db": db_name}
     try:
         query = f"SELECT {ident(column, label='column')} AS value FROM {ident(table, label='table')}"
         if where:
@@ -96,7 +106,7 @@ def _sql_literal(value: Any) -> str:
 
 
 def db_row_exists(workspace: str | Path, *, table: str,
-                  where: dict[str, Any] | None = None) -> dict[str, Any]:
+                  where: dict[str, Any] | None = None, db_name: str = "") -> dict[str, Any]:
     """Read-only existence check: ``SELECT COUNT(*)`` with validated identifiers.
 
     Values are escaped as SQL literals; table/column names go through
@@ -107,10 +117,10 @@ def db_row_exists(workspace: str | Path, *, table: str,
     conditions = dict(where or {})
     for column in conditions:
         validate_sql_identifier(column, label="column")
-    client = db_connector(workspace)
+    client = db_connector(workspace, db_name=db_name)
     if client is None:
         return {"status": "NEEDS_CONFIG", "message": "read-only database connector is not configured",
-                "table": table, "where": conditions}
+                "table": table, "where": conditions, "db": db_name}
     try:
         query = f"SELECT COUNT(*) AS value FROM {ident(table, label='table')}"
         if conditions:

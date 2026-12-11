@@ -12,7 +12,7 @@ SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "case-contrac
 
 STEP_ACTIONS = ("page", "click", "fill", "select", "date", "press", "check", "uncheck",
                 "hover", "switch_tabs", "go_to_page", "select_first_row",
-                "open_first_record", "prepare_filter", "frame_click")
+                "open_first_record", "prepare_filter", "filter", "frame_click")
 ORACLE_OPERATORS = ("exists", "equals", "contains", "matches")
 ORACLE_PROOFS = ("ui", "api", "db", "manual")
 ORACLE_STRENGTHS = ("L1", "L2", "L3")

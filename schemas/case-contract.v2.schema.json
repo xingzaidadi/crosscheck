@@ -44,7 +44,7 @@
         "type": "object",
         "required": ["action"],
         "properties": {
-          "action": {"enum": ["page", "click", "fill", "select", "date", "press", "check", "uncheck", "hover", "switch_tabs", "go_to_page", "select_first_row", "open_first_record", "prepare_filter", "frame_click"]},
+          "action": {"enum": ["page", "click", "fill", "select", "date", "press", "check", "uncheck", "hover", "switch_tabs", "go_to_page", "select_first_row", "open_first_record", "prepare_filter", "filter", "frame_click"]},
           "target": {"type": "string"},
           "value": {"type": ["string", "integer", "number", "boolean"]},
           "targets": {"type": "array", "items": {"type": "string"}},

@@ -57,7 +57,19 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
     text = " ".join(str(value) for value in action.values()).lower()
     action_name = str(action.get("action") or "").lower()
     method = str(action.get("method") or "").lower()
-    is_read_input = any(term in text for term in READ_INPUT_TERMS)
+    # 显式 purpose=query/filter 的输入(搜索框/筛选条件)是读取动作,不是改数据。
+    # 只对输入类动作生效,且不豁免 WRITE_TERMS / destructive 判定。
+    purpose = str(action.get("purpose") or "").strip().lower()
+    declared_read_input = (purpose in {"query", "filter"}
+                           and action_name in {"fill", "text", "select"})
+    # 输入值是用户要检索的数据,可能恰好含"驳回/删除"等业务词(如需求名称)。
+    # 对声明为查询的输入,只看控件标签与动作名判断写语义,不扫描填入的值;
+    # 控件本身若叫"驳回原因",仍会命中 WRITE_TERMS / destructive 而被拦下。
+    scanned = action
+    if declared_read_input:
+        scanned = {key: value for key, value in action.items() if key != "value"}
+    text = " ".join(str(value) for value in scanned.values()).lower()
+    is_read_input = declared_read_input or any(term in text for term in READ_INPUT_TERMS)
     # 携带 HTTP 方法的动作(action=="api" 或直接给了 method):
     #   - 安全方法只读,放行;其余方法一律视为写。
     method_is_write = bool(method) and method not in SAFE_METHODS

@@ -35,6 +35,10 @@ STEP_ACTION_MAP = {
     "click": lambda s: {"action": "click", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
+    # 筛选/搜索框输入是只读验收的一部分:显式 purpose=query,让风险策略把它
+    # 识别为读取输入(而不是被当成"改表单"的写动作拦下)。
+    "filter": lambda s: {"action": "text", "label": str(s.get("target") or ""),
+                         "value": str(s.get("value") or ""), "purpose": "query"},
     "select": lambda s: {"action": "select", "label": str(s.get("target") or ""),
                          "value": str(s.get("value") or "")},
     "date": lambda s: {"action": "date", "label": str(s.get("target") or ""),
