@@ -2,7 +2,9 @@
 
 回归审计场景:用例写着"点击处理中页签",编译退化成 observe + contains,
 底部文字一命中就 PASSED。这里从两层堵死:
-1) verifier:弱断言(contains/exists/visibility 等)一律 gating=False;
+1) verifier:没有显式 gating 的弱断言(contains/exists/visibility 等)默认 gating=False;
+   编译器按 operator 严格算子给出的显式 gating 必须保留(否则验收门禁计 strict、
+   运行时却不校验,形成假通过);
 2) runtime:整轮没有执行任何页面动作、而用例本身要求动作 → INCONCLUSIVE。
 """
 from types import SimpleNamespace
@@ -43,11 +45,32 @@ def test_strict_kinds_stay_gating():
     assert all(row["gating"] is True for row in rows)
 
 
-def test_explicit_non_gating_is_preserved():
-    rows = mark_gating([{"kind": "text_contains", "passed": True, "gating": True},
+def test_explicit_gating_is_preserved():
+    # 编译器已按 operator 严格算子给出显式 gating:运行时不得再按 kind 降级,
+    # 否则"严格断言"在验收门禁里计数、在运行时却不参与 PASS/FAIL(假通过)。
+    rows = mark_gating([{"kind": "text_matches", "passed": True, "gating": True},
                         {"kind": "field_value_equals", "passed": True, "gating": False}])
-    assert rows[0]["gating"] is False
+    assert rows[0]["gating"] is True
     assert rows[1]["gating"] is False
+
+
+def test_compiled_text_matches_oracle_is_gating():
+    from core.case_execution import oracles_to_plan_oracles
+
+    plan_oracles = oracles_to_plan_oracles([{
+        "id": "A-1", "subject": "结果总数", "operator": "matches",
+        "expected": True, "proof": "ui", "source": "页面分页显示共 228 条",
+        "exec": {"kind": "text_matches", "value": r"共\s*228\s*条"},
+    }])
+    rows = mark_gating([{**plan_oracles[0], "passed": True}])
+    assert rows[0]["gating"] is True
+
+    weak = oracles_to_plan_oracles([{
+        "id": "A-2", "subject": "可见", "operator": "contains",
+        "expected": True, "proof": "ui", "source": "页面出现文案",
+        "exec": {"kind": "text_contains", "value": "文案"},
+    }])
+    assert mark_gating([{**weak[0], "passed": True}])[0]["gating"] is False
 
 
 def test_kindless_rows_keep_default_gating():

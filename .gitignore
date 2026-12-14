@@ -38,3 +38,14 @@ _scorecard_demo/
 # 覆盖率分线生成物
 coverage.json
 coverage_gate_report.json
+
+# 根目录本地运行残留(日志/临时状态/Agent 上下文/审计输出),不提交
+/.full_run.log
+/.full_summary.txt
+/.pytest_full.log
+/.tmp_*
+/.smoke_*
+/.ui10_*
+/.audit_*
+/.agent_context/
+/migou-risk

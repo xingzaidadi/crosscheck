@@ -156,6 +156,26 @@ python run_verify.py reconcile --profile <你的站点>   # 用审过的映射�
 - workspace 中的 Python 文件拥有当前用户权限,不是安全沙箱。默认不执行;只有确认来源可信时才加 `--allow-workspace-scripts`。
 - 对外分发不要手工压缩仓库目录。执行 `python scripts/build_release.py`,它只打包 Git 跟踪文件并拒绝敏感路径。
 
+## 验收自检（v2 用例 → 执行 → 报告 + 质量分 + 判定）
+
+`scripts/acceptance_run.py` 一次完成"执行 + 自验收"：跑 v2 用例，生成 HTML/JSON 报告与六维
+运行质量分，并判定本次结果能否作为验收结论。源码目录用 `python scripts/acceptance_run.py`，
+安装 wheel 后用 `python -m scripts.acceptance_run`。
+
+```bash
+python scripts/acceptance_run.py --cases <v2用例目录> --url <被测页面URL> \
+  --workspace workspace --session workspace/.auth/<站点>.json --no-session-refresh \
+  --run-id acceptance-<站点>-<日期>
+```
+
+- 退出码：`0`=PASS，`1`=FAIL，`4`=INCONCLUSIVE；判定依据全部落在 `acceptance_verdict.json`。
+- 只有同时满足"全部 PASS、无跳过/缺参、弱断言 0、预期全可判定、跨层请求全部执行、质量分 ≥
+  `--min-quality`（默认 90）"才判 PASS；不允许手工改判定。
+- 断言门禁以 oracle 的 `operator` 为准：严格算子（`equals`/`not_equals`/`matches`/`gte`/`lte`/`in`）
+  参与 PASS/FAIL；`contains`/`exists` 类弱断言只作辅助证据，不会单独把用例判绿。
+- 用例里的期望值是对快照数据的断言（条数、单号、文案）；种子数据变化后必须同步更新，
+  否则表现为预期不可判定或 FAIL。
+
 ## 测试
 
 ```bash

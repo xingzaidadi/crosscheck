@@ -96,6 +96,25 @@ def test_unjudgeable_expectations_reject_run():
     assert any("不可判定" in reason for reason in verdict["reasons"])
 
 
+def test_unresolved_reason_names_the_offending_lines():
+    results = [
+        {"case_id": "A", "status": "PASSED",
+         "acceptance": {"expectations": {"rows": [
+             {"line": "页面分页显示共 228 条", "status": "unmatched"},
+             {"line": "正常", "status": "strict"},
+         ]}}},
+        {"case_id": "B", "status": "PASSED"},
+        {"case_id": "C", "status": "PASSED"},
+    ]
+    verdict = evaluate_suite_acceptance(summary(**{
+        "results": results,
+        "coverage": {"expectations": {"total": 12, "judgeable": 10,
+                                      "unresolved": 2, "coverage": 0.83}},
+    }))
+    assert verdict["verdict"] == "FAIL"
+    assert any("页面分页显示共 228 条" in reason for reason in verdict["reasons"])
+
+
 def test_requested_cross_layer_must_be_executed():
     verdict = evaluate_suite_acceptance(summary(
         run_quality={"facts": {"cross_layer_requested": 3, "executed_layers": 1}}))

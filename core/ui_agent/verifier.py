@@ -30,7 +30,7 @@ def _is_ui_oracle(item: dict) -> bool:
 
 
 # 弱断言:只能说明"页面某处出现了这串字/这个控件",不能证明业务结果。
-# 它们可以作证据,但永远不能单独把一条用例判绿——与 case_v2.STRICT_OPERATORS
+# 它们可以作证据,但默认不能单独把一条用例判绿——与 case_v2.STRICT_OPERATORS
 # 的口径保持一致(contains/exists 不在严格算子内)。
 WEAK_UI_KINDS = {
     "visibility", "text_contains", "text_matches", "url_contains",
@@ -39,12 +39,21 @@ WEAK_UI_KINDS = {
 
 
 def mark_gating(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按断言种类标 gating;显式 False 保持 False,弱断言一律 False。"""
+    """按断言种类标 gating;显式 gating 保持作者/编译器的决定。
+
+    v2 用例的编译器(case_execution.oracle_to_plan_oracle)已按 operator 严格
+    算子给出显式 gating:equals/not_equals/matches/gte/lte/in 为 True,其余为
+    False。运行时若再按 kind 静默降级,作者声明的严格断言会变成非门禁——
+    验收门禁仍把它们计为 strict,用例却能在断言失败时判 PASS,形成假通过。
+    因此这里只对没有显式 gating 的旧/自动 oracle 按 kind 保守降级。
+    """
     for row in rows:
+        if "gating" in row:
+            continue
         if str(row.get("kind") or "") in WEAK_UI_KINDS:
             row["gating"] = False
         else:
-            row.setdefault("gating", True)
+            row["gating"] = True
     return rows
 
 
