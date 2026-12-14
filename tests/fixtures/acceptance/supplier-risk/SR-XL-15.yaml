@@ -1,0 +1,83 @@
+schema_version: 2
+case_id: SR-XL-15
+title: 财务是否处理=否——页面/接口一致（financeHandled=false）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 财务是否处理选择"否"后查询请求携带 financeHandled=false，接口总条数与页面共 228 条一致
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 财务是否处理
+  value: 否
+  purpose: query
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-002
+  subject: 页面结果总数
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 页面分页显示共 228 条
+  exec:
+    kind: text_matches
+    value: '共\s*228\s*条'
+- id: A-003
+  subject: 查询接口携带财务是否处理过滤条件
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 列表查询接口请求体携带 financeHandled=false、页码与每页条数
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+      financeHandled: false
+- id: A-004
+  subject: 接口总条数
+  operator: equals
+  expected: 228
+  proof: api
+  strength: L3
+  source: 财务未处理当前共有 228 条
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    field_path: data.total
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-034 执行：风险评估列表工具栏；财务是否处理；否；查询。
+  expected: |-
+    筛选结果每页展示 10 条
+    页面分页显示共 228 条
+    列表查询接口请求体携带 financeHandled=false、页码与每页条数
+    财务未处理当前共有 228 条

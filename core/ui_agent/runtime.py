@@ -45,6 +45,34 @@ _ACTION_VERB = re.compile(
 _COMPILED_INSTRUCTION = re.compile(r"^compiled:")
 
 
+# 这些动作直接交给 ui_actions.replay 回放(含 expand_row 行展开)。
+_REPLAY_ACTIONS = {"goto", "text", "number", "textarea", "select", "search_select",
+                   "cascader", "date", "grid_cell", "hover", "check", "uncheck",
+                   "press", "fill", "upload", "download", "frame_click", "frame_fill",
+                   "expand_row"}
+
+
+def action_route(action: dict[str, Any]) -> str:
+    """决定一步动作走哪条执行通道。
+
+    - ``observe``:只记录页面状态;
+    - ``click``:普通文案点击走恢复式点击;带 row_text/selector 的行内点击必须
+      走 ui_actions(它支持限定到具体记录行,避免同名按钮点错行);
+    - ``replay``:ui_actions 直接回放(select/fill/expand_row 等);
+    - ``structured``:ui_exec 的结构化动作(翻页/切页签等)。
+    """
+    kind = str(action.get("action") or "")
+    if kind == "observe":
+        return "observe"
+    if kind == "click":
+        if action.get("row_text") or action.get("selector"):
+            return "replay"
+        return "click"
+    if kind in _REPLAY_ACTIONS:
+        return "replay"
+    return "structured"
+
+
 def _action_name(row: dict) -> str:
     """row["action"] 有两种形态:计划动作 dict,或结构化执行结果回写的动作名字符串。"""
     action = row.get("action")
@@ -325,9 +353,10 @@ class AgentRuntime:
                     result.status = "BLOCKED"
                     result.error = decision.reason
                     break
-                if action.get("action") == "observe":
+                route = action_route(action)
+                if route == "observe":
                     row["ok"] = True
-                elif action.get("action") == "click":
+                elif route == "click":
                     recovery = recover_and_click(
                         page, str(action.get("text") or ""),
                         record=lambda event: result.recovery_events.append({"step": index, **event}),
@@ -335,9 +364,7 @@ class AgentRuntime:
                     row.update({"ok": recovery["ok"], "strategy": recovery["strategy"]})
                     if not recovery["ok"]:
                         row["error"] = recovery.get("error")
-                elif action.get("action") in {"goto", "text", "number", "textarea", "select", "search_select",
-                                               "cascader", "date", "grid_cell", "hover", "check", "uncheck",
-                                               "press", "fill", "upload", "download", "frame_click", "frame_fill"}:
+                elif route == "replay":
                     runtime_action = dict(action)
                     if runtime_action.get("action") == "download":
                         runtime_action.setdefault("output_dir", str(output / "downloads"))

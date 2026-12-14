@@ -130,6 +130,43 @@ def test_select_fails_instead_of_clicking_table_cell_when_option_missing():
         assert page.locator("#picked").inner_text() == ""
 
 
+def test_select_skips_hidden_duplicate_form_item():
+    """筛选抽屉的表单项常被预渲染在 DOM(隐藏副本):同标签有隐藏与可见两份时,
+    必须操作可见的那份,否则点击会挂在隐藏项上超时(供应商风险-财务是否处理的真实场景)。"""
+    html = ("<div class='form-item' style='display:none'><span class='label'>财务是否处理</span>"
+            "<div role='picker'>请选择</div></div>"
+            "<div class='hi-v5-drawer'><div class='hi-v5-form-item'>"
+            "<span class='label'>财务是否处理</span>"
+            "<div role='picker' onclick=\"document.getElementById('pop').style.display='block'\">全部</div>"
+            "</div></div>"
+            "<div class='hi-v5-popper__content' id=pop style='display:none'>"
+            "<div class='hi-v5-select-option' onclick=\"document.getElementById('picked').innerText='否'\">否</div>"
+            "</div><div id=picked></div>")
+    with _page(html) as page:
+        ok = replay(page, [{"action": "select", "label": "财务是否处理", "value": "否"}])[0]
+        assert ok["ok"] is True, ok
+        assert page.locator("#picked").inner_text() == "否"
+
+
+def test_expand_row_uses_switcher_and_click_row_text_scopes():
+    """行展开与行内按钮:expand_row 点表格行 switcher 展开子表;click 的 row_text
+    把同名按钮限定到某一行的记录(履历页同名『处理/查看』的真实场景)。"""
+    html = ("<table><thead><tr><th>名称</th><th>操作</th></tr></thead><tbody>"
+            "<tr><td>甲</td><td><button class='hi-v5-table__switcher' "
+            "onclick=\"document.getElementById('sub').style.display='table-row'\">+</button></td></tr>"
+            "<tr id=sub style='display:none'><td>展开内容</td></tr>"
+            "<tr><td>乙</td><td><button onclick=\"document.getElementById('picked').innerText='乙'\">处理</button></td></tr>"
+            "</tbody></table><div id=picked></div>")
+    with _page(html) as page:
+        result = replay(page, [{"action": "expand_row"}])
+        assert result[0]["ok"] is True, result
+        assert page.locator("#sub").is_visible()
+        clicked = replay(page, [{"action": "click", "text": "处理", "role": "button",
+                                 "row_text": "乙"}])[0]
+        assert clicked["ok"] is True, clicked
+        assert page.locator("#picked").inner_text() == "乙"
+
+
 def test_select_uses_picker_trigger_inside_form_item():
     """hi-v5 表单项里 label 与 picker 并列:必须点 role=picker,不能点表单项本身(label 会吃掉点击)。"""
     html = ("<div class='form-item'><span class='label'>处理状态</span>"
