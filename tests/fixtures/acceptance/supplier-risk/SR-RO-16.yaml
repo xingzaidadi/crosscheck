@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-RO-16
+title: 风险接口人配置页默认渲染
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 接口人配置页展示 6 列、每页 20 条且共 9 条
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险接口人配置页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 接口人配置页展示对接人类型/姓名/账号/更新时间/更新人/操作 6 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 对接人类型
+    - 姓名
+    - 账号
+    - 更新时间
+    - 更新人
+    - 操作
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 接口人配置分页显示共 9 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 9 条
+- id: A-004
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 接口人配置展示全部 9 条记录
+  exec:
+    kind: grid_row_count
+    value: 9
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 接口人配置分页控件显示每页 20 条
+  exec:
+    kind: page_size
+    value: 20
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config。
+  expected: |-
+    风险接口人配置页正常加载
+    接口人配置页展示对接人类型/姓名/账号/更新时间/更新人/操作 6 列
+    接口人配置分页显示共 9 条
+    接口人配置展示全部 9 条记录
+    接口人配置分页控件显示每页 20 条

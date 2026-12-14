@@ -1,0 +1,100 @@
+schema_version: 2
+case_id: SR-RO-13
+title: 风险平台页默认渲染
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险平台页展示 9 列、每页 10 条、共 148 条
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/platform?supplierKeyword=&riskReview=&handlerName=&pageNum=1&pageSize=10
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台展示供应商与风险事件 9 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称
+    - 供应商编码
+    - 供应商风险等级
+    - 风险事件类型
+    - 风险事件
+    - 风险事件等级
+    - 风险事件详情
+    - 风险更新时间
+    - 品类
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台分页显示共 148 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 148 条
+- id: A-004
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台默认每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+- id: A-006
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台分页控件显示当前第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/platform?supplierKeyword=&riskReview=&handlerName=&pageNum=1&pageSize=10。
+  expected: |-
+    风险平台页正常加载
+    风险平台展示供应商与风险事件 9 列
+    风险平台分页显示共 148 条
+    风险平台默认每页展示 10 条
+    风险平台分页控件显示每页 10 条
+    风险平台分页控件显示当前第 1 页

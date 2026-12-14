@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-RO-06
+title: 风险类型=财务风险筛选（搜索型下拉）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险类型为搜索型选择器，选中财务风险后仅展示该类记录
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: search_select
+  target: 风险类型
+  value: 财务风险
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 财务风险筛选后列表展示全部 5 条记录
+  exec:
+    kind: grid_row_count
+    value: 5
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 结果列表展示风险类型财务风险
+  exec:
+    kind: visible_fields
+    fields:
+    - 财务风险
+- id: A-004
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+- id: A-005
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 财务风险筛选后分页控件显示当前第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；风险类型；查询。
+  expected: |-
+    筛选后风险评估列表页正常加载
+    财务风险筛选后列表展示全部 5 条记录
+    结果列表展示风险类型财务风险
+    分页控件显示每页 10 条
+    财务风险筛选后分页控件显示当前第 1 页

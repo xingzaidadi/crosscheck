@@ -264,3 +264,25 @@ def test_detail_url_signals_recognize_record_paths():
         "?keyword=REQ2026121100013") == (False, False)
     # 传统 detail?id= 路由
     assert detail_url_signals("https://x.test/order/detail?id=123")[0] is True
+
+
+def test_page_health_ignores_character_counter():
+    """供应商风险-新建页有“风险详情 0/500”字数计数器,不能据此判为 500 错误;
+    真正的错误文案仍要判失败。"""
+    with _page("<div>风险详情</div><textarea></textarea><span>0/500</span>") as page:
+        assert _passes(page, {"kind": "page_health", "value": "page"}) is True
+    with _page("<p>请求失败，状态码 500</p>") as page:
+        assert _passes(page, {"kind": "page_health", "value": "page"}) is False
+    with _page("<p>系统异常，请稍后重试</p>") as page:
+        assert _passes(page, {"kind": "page_health", "value": "page"}) is False
+
+
+def test_oracle_without_expected_defaults_to_true():
+    """v2 用例只把 expected 放在 oracle 顶层时,扁平化 exec 可能没有 expected;
+    判定层按“期望成立”处理,不能 KeyError 把整条用例打成 ENV_ERROR。"""
+    with _page("<div class='hi-pagination'><button>1</button></div>") as page:
+        assert _passes(page, {"kind": "pagination_page", "value": "1"}) is True
+    with _page("<span>10 条/页</span>") as page:
+        assert _passes(page, {"kind": "page_size", "value": 10}) is True
+    with _page("<p>只读</p>") as page:
+        assert _passes(page, {"kind": "readonly", "value": "page"}) is True

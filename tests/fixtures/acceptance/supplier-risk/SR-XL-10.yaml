@@ -1,0 +1,76 @@
+schema_version: 2
+case_id: SR-XL-10
+title: 风险平台——页面/接口一致
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险平台列表总数与查询接口一致（148 条）
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/platform?supplierKeyword=&riskReview=&handlerName=&pageNum=1&pageSize=10
+oracles:
+- id: A-001
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台分页显示共 148 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 148 条
+- id: A-002
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台默认每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-003
+  subject: 风险平台查询接口参数
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 风险平台查询接口携带 pageNum=1、pageSize=10
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /supplier/api/v1/risk/platform/events/query
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+- id: A-004
+  subject: 风险平台接口总条数
+  operator: equals
+  expected: 148
+  proof: api
+  strength: L3
+  source: 风险平台接口总条数为 148
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/platform/events/query
+    field_path: data.total
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/platform?supplierKeyword=&riskReview=&handlerName=&pageNum=1&pageSize=10。
+  expected: |-
+    风险平台分页显示共 148 条
+    风险平台默认每页展示 10 条
+    风险平台查询接口携带 pageNum=1、pageSize=10
+    风险平台接口总条数为 148

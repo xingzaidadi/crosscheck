@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-XL-08
+title: 清空筛选——页面/接口一致
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 清空筛选后请求回到第 1 页无过滤条件，总数恢复 239
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 处理状态
+  value: 风险关闭
+  purpose: query
+- action: click
+  target: 查询
+  role: button
+- action: click
+  target: 清空
+  role: button
+oracles:
+- id: A-001
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空后分页恢复显示共 239 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 239 条
+- id: A-002
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空后每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-003
+  subject: 清空后查询接口回到第 1 页
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 清空后列表查询接口携带 pageNum=1、pageSize=10
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+- id: A-004
+  subject: 清空后接口总条数
+  operator: equals
+  expected: 239
+  proof: api
+  strength: L3
+  source: 清空后接口总条数恢复为 239（2026-12-14 实测）
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    field_path: data.total
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；处理状态；查询；清空。
+  expected: |-
+    清空后分页恢复显示共 239 条
+    清空后每页展示 10 条
+    清空后列表查询接口携带 pageNum=1、pageSize=10
+    清空后接口总条数恢复为 239（2026-12-14 实测）

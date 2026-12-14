@@ -1,0 +1,63 @@
+schema_version: 2
+case_id: SR-RO-08
+title: 关闭全部筛选面板
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 全部筛选抽屉点击取消后可正常关闭，返回列表
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: click
+  target: 全部筛选
+  role: button
+- action: click
+  target: 取消
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 关闭后风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 弹层
+  operator: equals
+  expected: false
+  proof: ui
+  strength: L2
+  source: 点击取消后全部筛选抽屉关闭
+  exec:
+    kind: dialog_open
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 关闭抽屉后列表表头仍展示供应商名称
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；全部筛选；取消。
+  expected: |-
+    关闭后风险评估列表页正常加载
+    点击取消后全部筛选抽屉关闭
+    关闭抽屉后列表表头仍展示供应商名称

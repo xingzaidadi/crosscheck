@@ -1,0 +1,65 @@
+schema_version: 2
+case_id: SR-RO-19
+title: 无匹配供应商时展示空态
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 供应商名称无匹配时列表展示暂无数据并保留筛选值
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: filter
+  target: 供应商名称或编码
+  value: ZZZ不存在的供应商
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 空结果页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 筛选框
+  operator: equals
+  expected: ZZZ不存在的供应商
+  proof: ui
+  strength: L2
+  source: 筛选框保留不存在的供应商关键词
+  exec:
+    kind: field_value_equals
+    value: 供应商名称或编码
+    expected: ZZZ不存在的供应商
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 空结果列表展示暂无数据
+  exec:
+    kind: visible_fields
+    fields:
+    - 暂无数据
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；供应商名称或编码；查询。
+  expected: |-
+    空结果页正常加载
+    筛选框保留不存在的供应商关键词
+    空结果列表展示暂无数据

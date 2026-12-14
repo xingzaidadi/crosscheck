@@ -1,0 +1,73 @@
+schema_version: 2
+case_id: SR-RO-12
+title: 状态履历弹窗
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 点击行内状态履历按钮，弹窗展示该风险的状态变更记录
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: click
+  target: 状态履历
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 弹层
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 状态履历弹窗打开
+  exec:
+    kind: dialog_open
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 状态履历弹窗展示标题与空态说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 状态履历
+    - 暂无履历
+- id: A-004
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 状态履历弹窗展示关闭按钮
+  exec:
+    kind: visible_fields
+    fields:
+    - 关闭
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；状态履历。
+  expected: |-
+    风险评估列表页正常加载
+    状态履历弹窗打开
+    状态履历弹窗展示标题与空态说明
+    状态履历弹窗展示关闭按钮

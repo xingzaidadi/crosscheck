@@ -1,0 +1,96 @@
+schema_version: 2
+case_id: SR-XL-06
+title: 风险类型筛选——页面/接口一致（财务风险）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 财务风险筛选请求携带 riskType=FINANCIAL_RISK，总数与首条记录一致
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: search_select
+  target: 风险类型
+  value: 财务风险
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 财务风险筛选结果共 5 条
+  exec:
+    kind: grid_row_count
+    value: 5
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果展示财务风险
+  exec:
+    kind: visible_fields
+    fields:
+    - 财务风险
+- id: A-003
+  subject: 查询接口携带风险类型过滤条件
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 列表查询接口携带 riskType、页码与每页条数
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+      riskType: FINANCIAL_RISK
+- id: A-004
+  subject: 接口总条数
+  operator: equals
+  expected: 5
+  proof: api
+  strength: L3
+  source: 风险类型财务风险当前共有 5 条（2026-12-14 实测）
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    field_path: data.total
+- id: A-005
+  subject: 首条记录风险类型
+  operator: equals
+  expected: FINANCIAL_RISK
+  proof: api
+  strength: L3
+  source: 列表接口第一条记录风险类型为财务风险
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/events/query
+    field_path: data.records.0.riskType
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；风险类型；查询。
+  expected: |-
+    财务风险筛选结果共 5 条
+    筛选结果展示财务风险
+    列表查询接口携带 riskType、页码与每页条数
+    风险类型财务风险当前共有 5 条（2026-12-14 实测）
+    列表接口第一条记录风险类型为财务风险

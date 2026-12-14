@@ -1,0 +1,74 @@
+schema_version: 2
+case_id: SR-RO-11
+title: 打开风险处理转移弹窗
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 点击转移，弹出风险处理转移确认框（当前列表页未渲染行勾选控件，只读场景不执行勾选）
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: click
+  target: 转移
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 弹层
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击转移后风险处理转移弹窗打开
+  exec:
+    kind: dialog_open
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 转移弹窗展示转移说明与转移人输入框
+  exec:
+    kind: visible_fields
+    fields:
+    - 风险处理转移
+    - 选择转移人
+- id: A-004
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 转移弹窗展示取消与确定按钮
+  exec:
+    kind: visible_fields
+    fields:
+    - 取消
+    - 确定
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；转移（列表页无行勾选控件，只验证弹窗）。
+  expected: |-
+    风险评估列表页正常加载
+    点击转移后风险处理转移弹窗打开
+    转移弹窗展示转移说明与转移人输入框
+    转移弹窗展示取消与确定按钮

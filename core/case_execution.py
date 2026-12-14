@@ -32,15 +32,24 @@ STEP_ACTION_MAP = {
     # URL 既可能写在 target,也可能写在 value(v2 原生 page 步骤),两者都认。
     "page": lambda s: {"action": "goto",
                        "url": str(s.get("target") or s.get("value") or "")},
-    "click": lambda s: {"action": "click", "text": str(s.get("target") or "")},
+    # 行内按钮常与表头同名(如「状态履历」):v2 步骤可带 role,优先按角色+名称定位。
+    "click": lambda s: {"action": "click", "text": str(s.get("target") or ""),
+                        **({"role": str(s["role"])} if s.get("role") else {}),
+                        **({"name": str(s["name"])} if s.get("name") else {})},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
     # 筛选/搜索框输入是只读验收的一部分:显式 purpose=query,让风险策略把它
     # 识别为读取输入(而不是被当成"改表单"的写动作拦下)。
     "filter": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                          "value": str(s.get("value") or ""), "purpose": "query"},
+    # 列表页筛选下拉可用 purpose=query 声明为只读筛选输入(与 filter 步骤同口径);
+    # 不声明时仍按写动作参与风险策略判定。
     "select": lambda s: {"action": "select", "label": str(s.get("target") or ""),
-                         "value": str(s.get("value") or "")},
+                         "value": str(s.get("value") or ""),
+                         **({"purpose": str(s["purpose"])} if s.get("purpose") else {})},
+    # 搜索型选择器(hi-v5 tag-input/fn-search-select):点开→搜索→点选项。
+    "search_select": lambda s: {"action": "search_select", "label": str(s.get("target") or ""),
+                                "value": str(s.get("value") or "")},
     "date": lambda s: {"action": "date", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
     "press": lambda s: {"action": "press", "key": str(s.get("value") or "")},
@@ -129,6 +138,10 @@ def oracle_to_plan_oracle(oracle: dict) -> dict | None:
         exec_shape = {"kind": _fallback_kind(oracle),
                       "value": oracle.get("subject"),
                       "expected": oracle.get("expected")}
+    # v2 用例常把 expected 只写在 oracle 顶层;扁平化后执行层读不到会退默认值
+    # (dialog_open 默认期望弹框打开),必须镜像到 exec。
+    if oracle.get("expected") is not None:
+        exec_shape.setdefault("expected", oracle.get("expected"))
     exec_shape.setdefault("source", str(oracle.get("source") or ""))
     exec_shape["gating"] = str(oracle.get("operator")) in STRICT_OPERATORS
     exec_shape["v2_id"] = str(oracle.get("id") or "")

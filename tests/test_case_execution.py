@@ -350,3 +350,39 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_steps_support_search_select_and_click_role():
+    """供应商风险：风险类型是搜索型选择器；行内“状态履历”与表头同名，
+    必须带 role=button 才能点中行内按钮而不是表头。"""
+    actions = steps_to_actions([
+        {"action": "search_select", "target": "风险类型", "value": "财务风险"},
+        {"action": "click", "target": "状态履历", "role": "button"},
+        {"action": "click", "target": "查询"},
+    ])
+    assert actions == [
+        {"action": "search_select", "label": "风险类型", "value": "财务风险"},
+        {"action": "click", "text": "状态履历", "role": "button"},
+        {"action": "click", "text": "查询"},
+    ]
+    errors = validate_v2(minimal_case(steps=[
+        {"action": "search_select", "target": "风险类型", "value": "财务风险"},
+    ]))
+    assert not [e for e in errors if "search_select" in e], errors
+
+
+def test_ui_oracle_expected_survives_exec_flat():
+    """v2 只写顶层 expected 时,扁平化 exec 也要带上;否则 dialog_open 等按默认值
+    判定,把“弹框已关闭”误判成失败。"""
+    plan = oracle_to_plan_oracle({
+        "id": "o1", "proof": "ui", "source": "弹框已关闭",
+        "exec": {"kind": "dialog_open", "value": "dialog"},
+        "expected": False,
+    })
+    assert plan["expected"] is False
+    plan = oracle_to_plan_oracle({
+        "id": "o2", "proof": "ui", "source": "回到第 1 页",
+        "exec": {"kind": "pagination_page", "value": "1"},
+        "expected": True,
+    })
+    assert plan["expected"] is True

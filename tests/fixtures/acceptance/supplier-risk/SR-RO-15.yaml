@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-RO-15
+title: 风险处理员配置页默认渲染
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 处理员配置页展示 6 列且共 18 条
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险处理员配置页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理员配置页展示组织/关联HR组织结构/处理员/更新时间/更新人/操作 6 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 组织
+    - 关联HR组织结构
+    - 处理员
+    - 更新时间
+    - 更新人
+    - 操作
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理员配置分页显示共 18 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 18 条
+- id: A-004
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理员配置默认每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理员配置分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handler-config。
+  expected: |-
+    风险处理员配置页正常加载
+    处理员配置页展示组织/关联HR组织结构/处理员/更新时间/更新人/操作 6 列
+    处理员配置分页显示共 18 条
+    处理员配置默认每页展示 10 条
+    处理员配置分页控件显示每页 10 条

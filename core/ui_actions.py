@@ -47,9 +47,92 @@ def _select(page, label, value, ui) -> None:
     if native.count():
         native.first.select_option(label=str(value))
         return
-    it.click(timeout=3000)                    # 自定义下拉:点开
+    # hi-v5 等组件的表单项包着 label 与 picker:点表单项中心可能落在 label 上(被拦截),
+    # 优先点表单项内的实际触发器(role=picker/combobox/mock-input)。
+    trigger = it.locator(
+        '[role="picker"]:visible, [role="combobox"]:visible, [role="mock-input"]:visible, '
+        '[class*="select"]:visible')
+    if trigger.count():
+        trigger.first.click(timeout=3000)
+    else:
+        it.click(timeout=3000)                # 自定义下拉:点开
     pause(page, WAIT.tick)
-    page.get_by_text(str(value), exact=True).first.click(timeout=3000)
+    _pick_option(page, value)
+
+
+# 下拉弹层的通用特征:选项常 teleport 到 body,不在 form-item 里,文本还可能与表格单元格同名。
+_OVERLAY_SEL = (
+    '[role="listbox"]:visible, [role="menu"]:visible, '
+    '.ant-select-dropdown:visible, .el-select-dropdown:visible, '
+    '[class*="picker__popper"]:visible, [class*="select__dropdown"]:visible, '
+    '[class*="popper"]:visible, [class*="dropdown"]:visible'
+)
+
+
+def _last_visible(page, selector: str):
+    loc = page.locator(selector)
+    try:
+        count = loc.count()
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("ui_actions._last_visible", exc)
+        return None
+    return loc.nth(count - 1) if count else None
+
+
+def _option_text_matches(locator, value: str) -> list:
+    """可见选项里文本完全等于 value 的元素(逐项读 inner_text,不按全页文本命中)。"""
+    out = []
+    try:
+        count = locator.count()
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("ui_actions._option_text_matches", exc)
+        return out
+    for i in range(count):
+        item = locator.nth(i)
+        try:
+            if item.inner_text().strip() == value:
+                out.append(item)
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_actions._option_text_matches.item", exc)
+    return out
+
+
+def _pick_option(page, value) -> None:
+    """在已展开的下拉弹层里选 value。弹层展开但无此选项时失败,绝不回退去点页面上的同名表格单元格。"""
+    value = str(value or "").strip()
+    overlay = _last_visible(page, _OVERLAY_SEL)
+    if overlay is not None:
+        options = overlay.locator('[role="option"]:visible')
+        if not options.count():
+            options = overlay.locator('li:visible, [class*="option"]:visible, [class*="item"]:visible')
+        if value:
+            for element in _option_text_matches(options, value):
+                element.click(timeout=4000)
+                return
+            exact = overlay.get_by_text(value, exact=True)
+            if exact.count():
+                exact.first.click(timeout=4000)
+                return
+            raise RuntimeError(f"下拉弹层中没有选项『{value}』")
+        if options.count():
+            options.first.click(timeout=4000)
+            return
+        raise RuntimeError("下拉弹层已展开但没有可点选项")
+    # 没有可识别的弹层:兼容纯自定义下拉(如 <div onclick> 列表),排除表格行里的同名单元格
+    if not value:
+        raise RuntimeError("下拉已展开但未提供选项值,且无法定位弹层选项")
+    matches = page.get_by_text(value, exact=True)
+    for i in range(matches.count()):
+        element = matches.nth(i)
+        try:
+            if element.evaluate("e => !!e.closest('tr')"):
+                continue
+            element.click(timeout=3000)
+            return
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_actions._pick_option.fallback", exc)
+    raise RuntimeError(f"找不到下拉选项『{value}』(已排除表格单元格)")
+
 
 
 def _search_select(page, a, ui) -> None:
@@ -169,8 +252,9 @@ def _click(page, step, ui) -> None:
     attempts = []
     if step.get("selector"):
         attempts.append(lambda: page.locator(str(step["selector"])).first)
-    if step.get("role") and step.get("name"):
-        attempts.append(lambda: page.get_by_role(step["role"], name=step["name"]).first)
+    # 行内按钮与表头/正文同名时,role+名称是唯一能限定到按钮的定位方式(名称可来自 text)。
+    if step.get("role") and name:
+        attempts.append(lambda: page.get_by_role(step["role"], name=name, exact=True).first)
     if step.get("text"):
         attempts.append(lambda: page.get_by_text(str(step["text"]), exact=True).first)
     if name:
