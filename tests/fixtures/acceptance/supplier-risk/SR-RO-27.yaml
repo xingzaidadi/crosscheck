@@ -1,0 +1,87 @@
+schema_version: 2
+case_id: SR-RO-27
+title: 履历风险数据跳转风险履历编辑（UAT-060）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险履历展开后，洞见/风险数据记录的"处理"跳转供应商风险履历编辑页并带出风险详情
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/history
+- action: expand_row
+- action: click
+  target: 处理
+  role: button
+  row_text: v2造数-RED监控
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 跳转后的风险履历编辑页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 跳转地址
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险数据"处理"跳转至 /purchase/supplier/risk/history/edit
+  exec:
+    kind: url_contains
+    value: /purchase/supplier/risk/history/edit
+- id: A-003
+  subject: 编辑页标题
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 页面展示"编辑供应商风险履历"标题
+  exec:
+    kind: visible_fields
+    fields:
+    - 编辑供应商风险履历
+- id: A-004
+  subject: 风险处理区
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页含风险处理区与采购处理说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 风险处理
+    - 采购处理说明
+- id: A-005
+  subject: 记录上下文
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页带出跳转记录的风险详情 v2造数-RED监控
+  exec:
+    kind: text_matches
+    value: v2造数-RED监控
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-060 执行：供应商风险履历；展开记录；洞见/风险数据行点击处理。
+  expected: |-
+    跳转后的风险履历编辑页正常加载
+    风险数据"处理"跳转至 /purchase/supplier/risk/history/edit
+    页面展示"编辑供应商风险履历"标题
+    编辑页含风险处理区与采购处理说明
+    编辑页带出跳转记录的风险详情 v2造数-RED监控

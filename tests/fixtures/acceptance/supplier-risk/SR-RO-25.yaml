@@ -1,0 +1,87 @@
+schema_version: 2
+case_id: SR-RO-25
+title: 履历考核数据跳转考核应用处理（UAT-060）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险履历展开后，考核数据记录的"处理"跳转考核应用处理页并带出处理方案
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/history
+- action: expand_row
+- action: click
+  target: 处理
+  role: button
+  row_text: ASSESSMENT-TEST-001
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 跳转后的考核应用处理页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 跳转地址
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 考核数据"处理"跳转至 /purchase/supplier/assessment/application/handle
+  exec:
+    kind: url_contains
+    value: /purchase/supplier/assessment/application/handle
+- id: A-003
+  subject: 处理页标题
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 页面展示"考核应用处理"标题
+  exec:
+    kind: visible_fields
+    fields:
+    - 考核应用处理
+- id: A-004
+  subject: 处理方案区
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理页含处理方案与处理说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 处理方案
+    - 处理说明
+- id: A-005
+  subject: 记录上下文
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理页带出跳转记录的考核任务编码 ASSESSMENT-TEST-001
+  exec:
+    kind: text_matches
+    value: ASSESSMENT-TEST-001
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-060 执行：供应商风险履历；展开记录；考核数据行点击处理。
+  expected: |-
+    跳转后的考核应用处理页正常加载
+    考核数据"处理"跳转至 /purchase/supplier/assessment/application/handle
+    页面展示"考核应用处理"标题
+    处理页含处理方案与处理说明
+    处理页带出跳转记录的考核任务编码 ASSESSMENT-TEST-001

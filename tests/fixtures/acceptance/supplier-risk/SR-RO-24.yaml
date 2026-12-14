@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-RO-24
+title: 待处理+出口管制类风险记录进入处理页（UAT-026）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 处理状态=待处理且风险类型=出口管制类筛选出唯一记录，点击处理跳转风险评估编辑页并展示处理说明区
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 处理状态
+  value: 待处理
+  purpose: query
+- action: search_select
+  target: 风险类型
+  value: 出口管制类
+- action: click
+  target: 查询
+  role: button
+- action: click
+  target: 处理
+  role: button
+  row_text: 出口管制
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 点击处理后编辑页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 跳转地址
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理入口跳转至风险评估编辑页 /purchase/supplier/risk/handling/edit
+  exec:
+    kind: url_contains
+    value: /purchase/supplier/risk/handling/edit
+- id: A-003
+  subject: 处理说明区
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页风险处理区含采购处理说明与财务处理说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 采购处理说明
+    - 财务处理说明
+- id: A-004
+  subject: 法务处理与历史记录
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页含法务处理说明与查看历史记录入口
+  exec:
+    kind: visible_fields
+    fields:
+    - 法务处理说明
+    - 查看历史记录
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-026 执行：风险评估列表；处理状态=待处理；风险类型=出口管制类；查询；对命中的出口管制记录点击处理。
+  expected: |-
+    点击处理后编辑页正常加载
+    处理入口跳转至风险评估编辑页 /purchase/supplier/risk/handling/edit
+    编辑页风险处理区含采购处理说明与财务处理说明
+    编辑页含法务处理说明与查看历史记录入口

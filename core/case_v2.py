@@ -15,7 +15,7 @@ ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gt
 STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in"}
 STEP_ACTIONS = {"page", "click", "fill", "select", "search_select", "date", "press",
                 "switch_tabs", "go_to_page", "select_first_row", "open_first_record",
-                "prepare_filter", "filter", "check", "uncheck", "hover", "frame_click"}
+                "expand_row", "prepare_filter", "filter", "check", "uncheck", "hover", "frame_click"}
 STEP_VALUE_ACTIONS = {"fill", "filter", "select", "search_select", "date", "press"}
 STEP_TARGET_ACTIONS = {"click", "fill", "filter", "select", "date", "check", "uncheck", "hover", "frame_click"}
 # v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;

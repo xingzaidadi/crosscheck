@@ -35,7 +35,11 @@ STEP_ACTION_MAP = {
     # 行内按钮常与表头同名(如「状态履历」):v2 步骤可带 role,优先按角色+名称定位。
     "click": lambda s: {"action": "click", "text": str(s.get("target") or ""),
                         **({"role": str(s["role"])} if s.get("role") else {}),
-                        **({"name": str(s["name"])} if s.get("name") else {})},
+                        **({"name": str(s["name"])} if s.get("name") else {}),
+                        **({"selector": str(s["selector"])} if s.get("selector") else {}),
+                        **({"row_text": str(s["row_text"])} if s.get("row_text") else {})},
+    # 行展开(表格行 switcher 内嵌子表):target 可选,指定要展开的记录行。
+    "expand_row": lambda s: {"action": "expand_row", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or "")},
     # 筛选/搜索框输入是只读验收的一部分:显式 purpose=query,让风险策略把它

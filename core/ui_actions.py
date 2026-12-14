@@ -28,8 +28,32 @@ from core.wait_policy import WAIT, pause
 
 def _item(page, label: str, ui: dict):
     """按标签拿到表单项容器。用 .filter(has_text=) —— 注意 :has-text() 在逗号选择器里只绑最后一个
-    分支,会退化成"取第一个 form-item",这里避开那个坑。"""
-    return page.locator(ui["form_item"]).filter(has_text=label).first
+    分支,会退化成"取第一个 form-item",这里避开那个坑。
+
+    抽屉/弹窗的筛选表单常被预渲染成隐藏副本,且同一字段会命中"外层包装 .xx-form-item > 内层
+    .xx-form-label.xx-form-item"两级;外层中心被 .xx-drawer__overlay 遮罩拦截。这里只在可见项里
+    选 DOM 最深(最内层)的那个,保证点到的控件在遮罩之上。"""
+    items = page.locator(ui["form_item"]).filter(has_text=label)
+    try:
+        count = items.count()
+    except Exception as exc:  # noqa: BLE001
+        observe_swallowed("ui_actions._item.count", exc)
+        count = 0
+    best = None
+    best_depth = -1
+    for i in range(count):
+        item = items.nth(i)
+        try:
+            if not item.is_visible():
+                continue
+            depth = item.evaluate(
+                "e => { let d = 0, n = e; while (n.parentElement) { d += 1; n = n.parentElement; } return d; }")
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("ui_actions._item.visible", exc)
+            continue
+        if depth > best_depth:
+            best, best_depth = item, depth
+    return best if best is not None else items.first
 
 
 def _text(page, label, value, ui, llm_resolver=None) -> str:
@@ -247,20 +271,29 @@ def _grid_cell(page, column, value, ui, row: int = 0) -> None:
 
 def _click(page, step, ui) -> None:
     """按 role+name 或 text 点击;组件库按钮(图标/嵌套 span/空格文案)常让 role/exact 匹配落空,
-    故依次自愈:role+name → text 精确 → text 模糊 → `:has-text` 第一个可见可点元素。"""
+    故依次自愈:role+name → text 精确 → text 模糊 → `:has-text` 第一个可见可点元素。
+
+    row_text:把同名行内按钮限定到含该文本的表格行(履历页同名『处理/查看』按记录跳转)。"""
     name = step.get("name") or step.get("text") or ""
+    scope = page
+    row_text = str(step.get("row_text") or "").strip()
+    if row_text:
+        rows = page.locator("tbody tr").filter(has_text=row_text)
+        if not rows.count():
+            raise RuntimeError(f"找不到含『{row_text}』的表格行")
+        scope = rows.last              # 展开子表时包装行在前,最内层记录行在后
     attempts = []
     if step.get("selector"):
-        attempts.append(lambda: page.locator(str(step["selector"])).first)
+        attempts.append(lambda: scope.locator(str(step["selector"])).first)
     # 行内按钮与表头/正文同名时,role+名称是唯一能限定到按钮的定位方式(名称可来自 text)。
     if step.get("role") and name:
-        attempts.append(lambda: page.get_by_role(step["role"], name=name, exact=True).first)
+        attempts.append(lambda: scope.get_by_role(step["role"], name=name, exact=True).first)
     if step.get("text"):
-        attempts.append(lambda: page.get_by_text(str(step["text"]), exact=True).first)
+        attempts.append(lambda: scope.get_by_text(str(step["text"]), exact=True).first)
     if name:
-        attempts.append(lambda: page.get_by_text(name, exact=False).first)
+        attempts.append(lambda: scope.get_by_text(name, exact=False).first)
         # 只认可见的(组件库表格里同名按钮常有隐藏/虚拟行副本,.first 可能命中隐藏的)
-        attempts.append(lambda: page.locator(
+        attempts.append(lambda: scope.locator(
             f"button:has-text('{name}'):visible, a:has-text('{name}'):visible, "
             f"[role=button]:has-text('{name}'):visible").first)
     last = None
@@ -279,11 +312,32 @@ def _click(page, step, ui) -> None:
     # 兜底:强制点第一个可见同名元素(越过 antd 遮挡层/动画态)
     if name:
         try:
-            page.locator(f":is(button,a,[role=button]):has-text('{name}'):visible").first.click(timeout=2000, force=True)
+            scope.locator(f":is(button,a,[role=button]):has-text('{name}'):visible").first.click(timeout=2000, force=True)
             return
         except Exception as exc:  # noqa: BLE001
             observe_swallowed("ui_actions._click", exc)
     raise RuntimeError(f"点击失败(所有定位策略落空): {name!r} · {str(last)[:80]}")
+
+
+def _expand_row(page, step) -> None:
+    """展开表格行(hi-v5 行 switcher 内嵌子表):可选 text 指定行,缺省展开首行。"""
+    text = str(step.get("text") or "").strip()
+    rows = page.locator("tbody tr")
+    if text:
+        row = rows.filter(has_text=text).last
+        if not row.count():
+            raise RuntimeError(f"找不到含『{text}』的表格行")
+    else:
+        row = rows.first
+    switcher = row.locator(
+        ".hi-v5-table__switcher:visible, [class*='switcher']:visible, "
+        "td:first-child button:visible").first
+    if not switcher.count():
+        switcher = page.locator(".hi-v5-table__switcher:visible, [class*='switcher']:visible").first
+    if not switcher.count():
+        raise RuntimeError("找不到可展开的行开关")
+    switcher.click(timeout=5000)
+    pause(page, WAIT.render)
 
 
 def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None) -> list[dict]:
@@ -316,6 +370,8 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 _grid_cell(page, a["column"], a.get("value", ""), ui, int(a.get("row", 0)))
             elif act == "click":
                 _click(page, a, ui)
+            elif act == "expand_row":
+                _expand_row(page, a)
             elif act == "fill":
                 # 按 placeholder/selector 直填(搜索框等无 label 的输入);清空后填
                 if a.get("placeholder"):

@@ -1,0 +1,97 @@
+schema_version: 2
+case_id: SR-RO-29
+title: 风险平台考核管控字段映射（UAT-055）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险平台展开行后，考核管控子表按处理状态/使用部门/跟进人/风险复核/考核管控举措/处理说明/风险处理时间映射展示
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/platform
+- action: expand_row
+  target: 廊坊北诚印刷技术有限公司
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险平台展开行后页面正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 子表字段映射
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 展开子表表头含使用部门、跟进人、考核管控举措、处理说明、风险处理时间
+  exec:
+    kind: visible_fields
+    fields:
+    - 使用部门
+    - 跟进人
+    - 考核管控举措
+    - 处理说明
+    - 风险处理时间
+- id: A-003
+  subject: 管控举措取值
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 考核管控举措取值为“新项目限制参与、现有项目下单限制”
+  exec:
+    kind: text_matches
+    value: 新项目限制参与、现有项目下单限制
+- id: A-004
+  subject: 处理说明取值
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 处理说明取值为考核应用的处理说明
+  exec:
+    kind: text_matches
+    value: xxxx+yyyy
+- id: A-005
+  subject: 跟进人取值
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 跟进人取值为考核发起人刘四星
+  exec:
+    kind: text_matches
+    value: 刘四星
+- id: A-006
+  subject: 风险处理时间取值
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险处理时间取值为 2026-12-10 20:16
+  exec:
+    kind: text_matches
+    value: '2026-12-10 20:16'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-055 执行：风险平台；展开廊坊北诚印刷技术有限公司行；核对考核管控子表字段与取值。
+  expected: |-
+    风险平台展开行后页面正常加载
+    展开子表表头含使用部门、跟进人、考核管控举措、处理说明、风险处理时间
+    考核管控举措取值为“新项目限制参与、现有项目下单限制”
+    处理说明取值为考核应用的处理说明
+    跟进人取值为考核发起人刘四星
+    风险处理时间取值为 2026-12-10 20:16

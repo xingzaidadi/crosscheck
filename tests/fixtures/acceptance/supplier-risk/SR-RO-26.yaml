@@ -1,0 +1,87 @@
+schema_version: 2
+case_id: SR-RO-26
+title: 履历考核数据查看跳转考核应用详情（UAT-060）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险履历展开后，已冻结考核数据记录的"查看"跳转考核应用详情页并展示处理方案
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/history
+- action: expand_row
+- action: click
+  target: 查看
+  role: button
+  row_text: APP2026Q3-002
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 跳转后的考核应用详情页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 跳转地址
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 考核数据"查看"跳转至 /purchase/supplier/assessment/application/detail
+  exec:
+    kind: url_contains
+    value: /purchase/supplier/assessment/application/detail
+- id: A-003
+  subject: 详情页标题
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 页面展示"考核应用详情"标题
+  exec:
+    kind: visible_fields
+    fields:
+    - 考核应用详情
+- id: A-004
+  subject: 处理方案区
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页含处理方案与管控举措
+  exec:
+    kind: visible_fields
+    fields:
+    - 处理方案
+    - 管控举措
+- id: A-005
+  subject: 记录上下文
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页带出跳转记录的考核任务编码 APP2026Q3-002
+  exec:
+    kind: text_matches
+    value: APP2026Q3-002
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-060 执行：供应商风险履历；展开记录；已冻结考核数据行点击查看。
+  expected: |-
+    跳转后的考核应用详情页正常加载
+    考核数据"查看"跳转至 /purchase/supplier/assessment/application/detail
+    页面展示"考核应用详情"标题
+    详情页含处理方案与管控举措
+    详情页带出跳转记录的考核任务编码 APP2026Q3-002

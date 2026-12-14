@@ -1,0 +1,86 @@
+schema_version: 2
+case_id: SR-RO-23
+title: 财务是否处理=全部——恢复全量 239 条（UAT-034）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 财务是否处理切回"全部"后查询，列表恢复全量 239 条且分页稳定
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 财务是否处理
+  value: 全部
+  purpose: query
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 财务是否处理=全部筛选后风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选结果每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-003
+  subject: 结果总数
+  operator: matches
+  expected: true
+  proof: ui
+  strength: L2
+  source: 结果分页显示共 239 条
+  exec:
+    kind: text_matches
+    value: '共\s*239\s*条'
+- id: A-004
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+- id: A-005
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后分页控件显示当前第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT-034 执行：风险评估列表工具栏；财务是否处理；全部；查询。
+  expected: |-
+    财务是否处理=全部筛选后风险评估列表页正常加载
+    筛选结果每页展示 10 条
+    结果分页显示共 239 条
+    分页控件显示每页 10 条
+    筛选后分页控件显示当前第 1 页
