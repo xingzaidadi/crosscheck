@@ -1,0 +1,111 @@
+schema_version: 2
+case_id: SR-RO-09
+title: 风险评估详情页渲染
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 详情页展示风险基础信息、合作信息与风险处理区
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling/detail?id=251
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估详情页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入风险评估详情页
+  exec:
+    kind: detail_page
+    value: 风险评估详情
+- id: A-003
+  subject: 页面地址
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页地址包含 /handling/detail
+  exec:
+    kind: url_contains
+    value: /handling/detail
+- id: A-004
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示风险基础信息与风险处理模块
+  exec:
+    kind: visible_fields
+    fields:
+    - 风险评估详情
+    - 风险基础信息
+    - 合作信息
+    - 风险处理
+- id: A-005
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示供应商名称、编码与处理状态
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称
+    - 供应商编码
+    - 处理状态
+- id: A-006
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示供应商双十一测试供应商权限
+  exec:
+    kind: visible_fields
+    fields:
+    - 双十一测试供应商权限
+- id: A-007
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示附件与采购处理说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 附件
+    - 采购处理说明
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling/detail?id=251。
+  expected: |-
+    风险评估详情页正常加载
+    进入风险评估详情页
+    详情页地址包含 /handling/detail
+    详情页展示风险基础信息与风险处理模块
+    详情页展示供应商名称、编码与处理状态
+    详情页展示供应商双十一测试供应商权限
+    详情页展示附件与采购处理说明

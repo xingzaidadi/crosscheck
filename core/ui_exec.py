@@ -190,6 +190,12 @@ def detail_url_signals(url: str) -> tuple[bool, bool]:
     return url_is_detail, url_is_record
 
 
+_PAGE_ERROR_RE = re.compile(
+    r"internal server error|http\s*error|请求失败|接口异常|请求异常|系统异常|服务异常|"
+    r"系统繁忙|加载失败|页面不存在|(?:http|status|code|状态码|错误码)\s*[:：=]?\s*5\d{2}",
+    re.I)
+
+
 def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
     if oracle["kind"] == "page_health":
         body = page.locator("body")
@@ -198,7 +204,9 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
             "url": page.url,
             "title": page.title(),
             "body_length": len(body_text.strip()),
-            "has_error": bool(re.search(r"(?:500|internal server error|系统异常|服务异常|页面不存在)", body_text, re.I)),
+            # 只认真正的错误文案:单纯的 "500" 会命中字数计数器 "0/500"(新建页常见),
+            # 必须带错误语境(HTTP 状态 / 错误提示词)才算页面异常。
+            "has_error": bool(_PAGE_ERROR_RE.search(body_text)),
         }
         ok = bool(actual["url"] and actual["body_length"] > 0 and not actual["has_error"])
     elif oracle["kind"] == "detail_page":
@@ -280,7 +288,7 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
             "textarea:not([disabled]):not([readonly]), select:not([disabled]), [contenteditable='true']"
         )
         actual = edit_controls.count() == 0 and editable_fields.count() == 0
-        ok = actual is bool(oracle["expected"])
+        ok = actual is bool(oracle.get("expected", True))
     elif oracle["kind"] == "pagination_page":
         # 只有真实渲染了分页控件才谈得上"当前在第几页";空结果页/无分页组件时
         # 无从量测 → INCONCLUSIVE(ok=None),不能把"控件没出现"当成业务失败。
@@ -293,7 +301,7 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         else:
             target = container.get_by_text(str(oracle["value"]), exact=True)
             actual = target.count() > 0 and target.first.is_visible()
-            ok = actual is bool(oracle["expected"])
+            ok = actual is bool(oracle.get("expected", True))
     elif oracle["kind"] == "selected_row_count":
         actual = page.locator("input[type=checkbox]:checked, [aria-selected='true']").count()
         ok = actual == int(oracle["value"])
@@ -315,10 +323,10 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         if not locator.count():
             any_control = page.get_by_text(re.compile(r"\d+\s*条\s*[/／]\s*页"))
             actual = None if not any_control.count() else False
-            ok = None if actual is None else (actual is bool(oracle["expected"]))
+            ok = None if actual is None else (actual is bool(oracle.get("expected", True)))
         else:
             actual = locator.first.is_visible()
-            ok = actual is bool(oracle["expected"])
+            ok = actual is bool(oracle.get("expected", True))
     elif oracle["kind"] == "visible_fields":
         actual = {label: bool(_visible_text_matches(page, label, exact=True))
                   for label in oracle.get("fields") or []}

@@ -1,0 +1,70 @@
+schema_version: 2
+case_id: SR-RO-18
+title: 分页跳转到第 2 页
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 点击分页第 2 页后列表展示第 2 页数据
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: go_to_page
+  value: 2
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 第 2 页风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示当前第 2 页
+  exec:
+    kind: pagination_page
+    value: '2'
+- id: A-003
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 第 2 页展示 10 条记录
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-004
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；2。
+  expected: |-
+    第 2 页风险评估列表页正常加载
+    分页控件显示当前第 2 页
+    第 2 页展示 10 条记录
+    分页控件显示每页 10 条

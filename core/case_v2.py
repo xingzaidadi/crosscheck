@@ -13,10 +13,10 @@ ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gt
 # Only these operators may turn a run green. Weak checks (contains/exists) stay
 # as auxiliary evidence; a case with none of these is INCONCLUSIVE, not PASS.
 STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in"}
-STEP_ACTIONS = {"page", "click", "fill", "select", "date", "press", "switch_tabs",
-                "go_to_page", "select_first_row", "open_first_record",
+STEP_ACTIONS = {"page", "click", "fill", "select", "search_select", "date", "press",
+                "switch_tabs", "go_to_page", "select_first_row", "open_first_record",
                 "prepare_filter", "filter", "check", "uncheck", "hover", "frame_click"}
-STEP_VALUE_ACTIONS = {"fill", "filter", "select", "date", "press"}
+STEP_VALUE_ACTIONS = {"fill", "filter", "select", "search_select", "date", "press"}
 STEP_TARGET_ACTIONS = {"click", "fill", "filter", "select", "date", "check", "uncheck", "hover", "frame_click"}
 # v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;
 # db/event 仍需要 connector 给出具体执行目标(proof=db_assertion 等)。

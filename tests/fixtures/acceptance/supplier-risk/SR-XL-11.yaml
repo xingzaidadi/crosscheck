@@ -1,0 +1,65 @@
+schema_version: 2
+case_id: SR-XL-11
+title: 供应商风险履历——页面/接口一致
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险履历页总数与查询接口一致（19 条）
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/history
+oracles:
+- id: A-001
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险履历分页显示共 19 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 19 条
+- id: A-002
+  subject: 风险履历查询接口参数
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 风险履历查询接口携带 pageNum=1、pageSize=10
+  exec:
+    kind: api_params
+    method: POST
+    path_template: /supplier/api/v1/risk/history/query
+    expected_params:
+      pageNum: 1
+      pageSize: 10
+- id: A-003
+  subject: 风险履历接口总条数
+  operator: equals
+  expected: 19
+  proof: api
+  strength: L3
+  source: 风险履历接口总条数为 19
+  exec:
+    kind: api_field
+    method: POST
+    path_template: /supplier/api/v1/risk/history/query
+    field_path: data.total
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/history。
+  expected: |-
+    风险履历分页显示共 19 条
+    风险履历查询接口携带 pageNum=1、pageSize=10
+    风险履历接口总条数为 19

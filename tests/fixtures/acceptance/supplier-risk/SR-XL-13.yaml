@@ -1,0 +1,65 @@
+schema_version: 2
+case_id: SR-XL-13
+title: 风险接口人配置——页面/接口一致
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 接口人配置页总数与接口一致（9 条，每页 20）
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config
+oracles:
+- id: A-001
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 接口人配置分页显示共 9 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 9 条
+- id: A-002
+  subject: 接口人配置接口参数
+  operator: equals
+  expected: true
+  proof: api
+  strength: L3
+  source: 接口人配置接口携带 pageNum=1、pageSize=20
+  exec:
+    kind: api_params
+    method: GET
+    path_template: /supplier/api/v1/risk/interface-persons
+    expected_params:
+      pageNum: 1
+      pageSize: 20
+- id: A-003
+  subject: 接口人配置接口总条数
+  operator: equals
+  expected: 9
+  proof: api
+  strength: L3
+  source: 接口人配置接口总条数为 9
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /supplier/api/v1/risk/interface-persons
+    field_path: data.total
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/contact-config。
+  expected: |-
+    接口人配置分页显示共 9 条
+    接口人配置接口携带 pageNum=1、pageSize=20
+    接口人配置接口总条数为 9

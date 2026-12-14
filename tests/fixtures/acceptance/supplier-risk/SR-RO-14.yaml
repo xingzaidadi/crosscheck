@@ -1,0 +1,84 @@
+schema_version: 2
+case_id: SR-RO-14
+title: 供应商风险履历页默认渲染
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险履历页展示 4 列且共 19 条
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/history
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 供应商风险履历页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险履历页展示供应商名称/编码/风险等级/风险数量 4 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称
+    - 供应商编码
+    - 供应商风险等级
+    - 风险数量
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险履历分页显示共 19 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 19 条
+- id: A-004
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险履历默认每页展示 10 条
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险履历分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/history。
+  expected: |-
+    供应商风险履历页正常加载
+    风险履历页展示供应商名称/编码/风险等级/风险数量 4 列
+    风险履历分页显示共 19 条
+    风险履历默认每页展示 10 条
+    风险履历分页控件显示每页 10 条

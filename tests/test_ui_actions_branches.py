@@ -100,6 +100,49 @@ def test_select_custom_dropdown_and_missing_label():
         assert missing["ok"] is False
 
 
+def test_select_prefers_dropdown_option_over_table_cell():
+    """自定义下拉选项挂在 body 级 popper,且选项文本与表格单元格同名时,
+    必须点弹层里的选项,不能点到表格单元格(供应商风险-处理状态的真实场景)。"""
+    html = ("<table><tbody><tr><td>风险关闭</td><td>2026-12-11</td></tr></tbody></table>"
+            "<div class='form-item' id=fi onclick=\"document.getElementById('pop').style.display='block'\">"
+            "<span class='label'>处理状态</span><span>请选择</span></div>"
+            "<div class='picker__popper' id=pop style='display:none'>"
+            "<div role='option' onclick=\"document.getElementById('picked').innerText='风险监控'\">风险监控</div>"
+            "<div role='option' onclick=\"document.getElementById('picked').innerText='风险关闭'\">风险关闭</div></div>"
+            "<div id=picked></div>")
+    with _page(html) as page:
+        ok = replay(page, [{"action": "select", "label": "处理状态", "value": "风险关闭"}])[0]
+        assert ok["ok"] is True, ok
+        assert page.locator("#picked").inner_text() == "风险关闭"
+
+
+def test_select_fails_instead_of_clicking_table_cell_when_option_missing():
+    """弹层已展开但选项里没有目标值:应失败,不能退回点页面上的同名表格单元格。"""
+    html = ("<table><tbody><tr><td>风险关闭</td></tr></tbody></table>"
+            "<div class='form-item' id=fi onclick=\"document.getElementById('pop').style.display='block'\">"
+            "<span class='label'>处理状态</span><span>请选择</span></div>"
+            "<div class='picker__popper' id=pop style='display:none'>"
+            "<div role='option' onclick=\"document.getElementById('picked').innerText='风险监控'\">风险监控</div></div>"
+            "<div id=picked></div>")
+    with _page(html) as page:
+        res = replay(page, [{"action": "select", "label": "处理状态", "value": "风险关闭"}])[0]
+        assert res["ok"] is False, res
+        assert page.locator("#picked").inner_text() == ""
+
+
+def test_select_uses_picker_trigger_inside_form_item():
+    """hi-v5 表单项里 label 与 picker 并列:必须点 role=picker,不能点表单项本身(label 会吃掉点击)。"""
+    html = ("<div class='form-item'><span class='label'>处理状态</span>"
+            "<div role='picker' onclick=\"document.getElementById('pop').style.display='block'\">请选择</div></div>"
+            "<div class='hi-v5-picker__popper' id=pop style='display:none'>"
+            "<div class='hi-v5-select-option' onclick=\"document.getElementById('picked').innerText='风险关闭'\">风险关闭</div></div>"
+            "<div id=picked></div>")
+    with _page(html) as page:
+        ok = replay(page, [{"action": "select", "label": "处理状态", "value": "风险关闭"}])[0]
+        assert ok["ok"] is True, ok
+        assert page.locator("#picked").inner_text() == "风险关闭"
+
+
 def test_search_select_picks_option():
     html = ("<input id=trigger placeholder='选择供应商'>"
             "<div class=fn-search-select-overlay style='display:none'>"
@@ -170,6 +213,18 @@ def test_download_real_browser_and_name_mismatch(tmp_path: Path):
         bad = replay(page, [{"action": "download", "text": "下载", "output_dir": str(tmp_path),
                              "expected_name": "other.txt"}])[0]
         assert bad["ok"] is False and "filename" in bad["error"]
+
+
+def test_click_role_prefers_row_button_over_same_named_header():
+    """表头列名与行内按钮同名（供应商风险-状态履历）：带 role=button 时
+    必须点按钮，不能点无交互的表头单元格。"""
+    html = ("<table><thead><tr><th>状态履历</th></tr></thead><tbody>"
+            "<tr><td><button onclick=\"document.getElementById('hit').innerText='btn'\">状态履历</button></td></tr>"
+            "</tbody></table><div id=hit></div>")
+    with _page(html) as page:
+        result = replay(page, [{"action": "click", "text": "状态履历", "role": "button"}])
+        assert result[0]["ok"] is True, result
+        assert page.locator("#hit").inner_text() == "btn"
 
 
 def test_unknown_action_is_reported_not_raised():

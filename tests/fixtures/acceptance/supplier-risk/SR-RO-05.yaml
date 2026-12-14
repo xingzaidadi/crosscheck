@@ -1,0 +1,76 @@
+schema_version: 2
+case_id: SR-RO-05
+title: 风险事件等级=橙灯筛选
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 按风险事件等级筛选橙灯后列表展示橙灯事件
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 风险事件等级
+  value: 橙灯
+  purpose: query
+- action: click
+  target: 查询
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 筛选后每页仍展示 10 条记录
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 结果列表展示风险事件等级橙灯
+  exec:
+    kind: visible_fields
+    fields:
+    - 橙灯
+- id: A-004
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；风险事件等级；查询。
+  expected: |-
+    筛选后风险评估列表页正常加载
+    筛选后每页仍展示 10 条记录
+    结果列表展示风险事件等级橙灯
+    分页控件显示每页 10 条

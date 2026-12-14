@@ -1,0 +1,74 @@
+schema_version: 2
+case_id: SR-RO-07
+title: 展开全部筛选面板
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 点击全部筛选展开抽屉，展示供应商/跟进人/使用部门等高级筛选
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: click
+  target: 全部筛选
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 弹层
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 展开全部筛选面板后抽屉打开
+  exec:
+    kind: dialog_open
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 全部筛选面板展示供应商名称/编码与跟进人
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称/编码
+    - 跟进人
+- id: A-004
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 全部筛选面板展示使用部门与风险接入时间
+  exec:
+    kind: visible_fields
+    fields:
+    - 使用部门
+    - 风险接入时间
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；全部筛选。
+  expected: |-
+    风险评估列表页正常加载
+    展开全部筛选面板后抽屉打开
+    全部筛选面板展示供应商名称/编码与跟进人
+    全部筛选面板展示使用部门与风险接入时间

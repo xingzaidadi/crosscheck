@@ -1,0 +1,87 @@
+schema_version: 2
+case_id: SR-XL-09
+title: 风险详情——页面/接口一致
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 详情页数据与详情接口一致（事件 251 供应商与处理状态）
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling/detail?id=251
+oracles:
+- id: A-001
+  subject: 详情页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 进入风险评估详情页
+  exec:
+    kind: detail_page
+    value: 风险评估详情
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 详情页展示供应商双十一测试供应商权限
+  exec:
+    kind: visible_fields
+    fields:
+    - 双十一测试供应商权限
+- id: A-003
+  subject: 详情接口事件 ID
+  operator: equals
+  expected: 251
+  proof: api
+  strength: L3
+  source: 详情接口返回事件 ID 251
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /supplier/api/v1/risk/events/{id}
+    field_path: data.eventId
+- id: A-004
+  subject: 详情接口供应商名称
+  operator: equals
+  expected: 双十一测试供应商权限
+  proof: api
+  strength: L3
+  source: 详情接口供应商名称与页面一致
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /supplier/api/v1/risk/events/{id}
+    field_path: data.supplierName
+- id: A-005
+  subject: 详情接口处理状态
+  operator: equals
+  expected: 风险关闭
+  proof: api
+  strength: L3
+  source: 详情接口处理状态文案为风险关闭
+  exec:
+    kind: api_field
+    method: GET
+    path_template: /supplier/api/v1/risk/events/{id}
+    field_path: data.processStatusDesc
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling/detail?id=251。
+  expected: |-
+    进入风险评估详情页
+    详情页展示供应商双十一测试供应商权限
+    详情接口返回事件 ID 251
+    详情接口供应商名称与页面一致
+    详情接口处理状态文案为风险关闭

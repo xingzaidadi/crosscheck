@@ -1,0 +1,100 @@
+schema_version: 2
+case_id: SR-RO-10
+title: 处理动作进入编辑风险评估页
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 处理入口打开编辑风险评估页，可编辑风险处理信息但未提交
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling/edit?id=252
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑风险评估页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面地址
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页地址包含 /handling/edit
+  exec:
+    kind: url_contains
+    value: /handling/edit
+- id: A-003
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页展示编辑风险评估标题与各信息模块
+  exec:
+    kind: visible_fields
+    fields:
+    - 编辑风险评估
+    - 风险基础信息
+    - 合作信息
+    - 风险处理
+- id: A-004
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页展示风险状态、风险复核与采购处理说明
+  exec:
+    kind: visible_fields
+    fields:
+    - 风险状态
+    - 风险复核
+    - 采购处理说明
+- id: A-005
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页展示取消与确定按钮
+  exec:
+    kind: visible_fields
+    fields:
+    - 取消
+    - 确定
+- id: A-006
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 编辑页展示待处理记录的供应商名称
+  exec:
+    kind: visible_fields
+    fields:
+    - 双十一测试供应商权限
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling/edit?id=252。
+  expected: |-
+    编辑风险评估页正常加载
+    编辑页地址包含 /handling/edit
+    编辑页展示编辑风险评估标题与各信息模块
+    编辑页展示风险状态、风险复核与采购处理说明
+    编辑页展示取消与确定按钮
+    编辑页展示待处理记录的供应商名称

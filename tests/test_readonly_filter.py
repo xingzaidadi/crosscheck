@@ -116,3 +116,20 @@ def test_query_label_with_write_word_is_still_blocked():
         policy="read_only")
     assert decision.allowed is False
     assert decision.level == "write"
+
+
+def test_select_step_with_filter_purpose_is_read_only():
+    """列表页的筛选下拉(处理状态/风险等级等)属于只读验收动作:
+    步骤显式声明 purpose=query,风险策略放行;未声明时仍按写动作拦截。"""
+    actions = steps_to_actions([{"action": "select", "target": "处理状态",
+                                 "value": "风险关闭", "purpose": "query"}])
+    assert actions == [{"action": "select", "label": "处理状态",
+                        "value": "风险关闭", "purpose": "query"}]
+    assert assess_action(actions[0], policy="read_only").allowed is True
+    plain = steps_to_actions([{"action": "select", "target": "处理状态",
+                               "value": "风险关闭"}])
+    assert assess_action(plain[0], policy="read_only").allowed is False
+    case = _contract_case([{"action": "page", "target": "https://x.test/list"},
+                           {"action": "select", "target": "处理状态",
+                            "value": "风险关闭", "purpose": "query"}])
+    assert validate_v2(case) == []

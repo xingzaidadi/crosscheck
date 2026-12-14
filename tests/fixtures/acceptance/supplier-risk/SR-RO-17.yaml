@@ -1,0 +1,90 @@
+schema_version: 2
+case_id: SR-RO-17
+title: 清空筛选条件恢复全量列表
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 筛选风险关闭后点击清空，恢复共 239 条与第 1 页
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: select
+  target: 处理状态
+  value: 风险关闭
+  purpose: query
+- action: click
+  target: 查询
+  role: button
+- action: click
+  target: 清空
+  role: button
+oracles:
+- id: A-001
+  subject: 页面
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空筛选后风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 页面展示
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空后分页恢复显示共 239 条
+  exec:
+    kind: visible_fields
+    fields:
+    - 共 239 条
+- id: A-003
+  subject: 列表行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空后每页展示 10 条记录
+  exec:
+    kind: grid_row_count
+    value: 10
+- id: A-004
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+- id: A-005
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 清空后分页控件回到第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；处理状态；查询；清空。
+  expected: |-
+    清空筛选后风险评估列表页正常加载
+    清空后分页恢复显示共 239 条
+    清空后每页展示 10 条记录
+    分页控件显示每页 10 条
+    清空后分页控件回到第 1 页

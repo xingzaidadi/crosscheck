@@ -1,0 +1,112 @@
+schema_version: 2
+case_id: SR-RO-01
+title: 风险评估列表默认渲染（表头/行数/分页）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  rules: []
+  risks: []
+intent:
+  under_test: 风险评估列表默认展示 19 列、每页 10 条、分页与筛选入口
+preconditions: []
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+oracles:
+- id: A-001
+  subject: 风险评估列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 列表表头
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 列表展示供应商名称/供应商风险等级/处理状态/使用部门/跟进人/变动状态/风险事件等级/风险类型/风险事件/风险详情/初筛意见/风险接入时间/实际处理人/风险复核/处理说明/风险处理时间/状态履历/供应商编码/操作 19 列
+  exec:
+    kind: visible_fields
+    fields:
+    - 供应商名称
+    - 供应商风险等级
+    - 处理状态
+    - 使用部门
+    - 跟进人
+    - 变动状态
+    - 风险事件等级
+    - 风险类型
+    - 风险事件
+    - 风险详情
+    - 初筛意见
+    - 风险接入时间
+    - 实际处理人
+    - 风险复核
+    - 处理说明
+    - 风险处理时间
+    - 状态履历
+    - 供应商编码
+    - 操作
+- id: A-003
+  subject: 列表数据行数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 默认每页展示 10 条风险事件
+  exec:
+    kind: grid_row_count
+    value: 10
+    expected: true
+- id: A-004
+  subject: 分页当前页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示当前第 1 页
+  exec:
+    kind: pagination_page
+    value: '1'
+    expected: true
+- id: A-005
+  subject: 每页条数
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 分页控件显示每页 10 条
+  exec:
+    kind: page_size
+    value: 10
+    expected: true
+- id: A-006
+  subject: 筛选抽屉
+  operator: equals
+  expected: false
+  proof: ui
+  strength: L2
+  source: 默认不展开全部筛选面板
+  exec:
+    kind: dialog_open
+    expected: false
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 1. 打开供应商风险-风险评估列表。
+  expected: |-
+    风险评估列表页正常加载
+    列表展示供应商名称/供应商风险等级/处理状态/使用部门/跟进人/变动状态/风险事件等级/风险类型/风险事件/风险详情/初筛意见/风险接入时间/实际处理人/风险复核/处理说明/风险处理时间/状态履历/供应商编码/操作 19 列
+    默认每页展示 10 条风险事件
+    分页控件显示当前第 1 页
+    分页控件显示每页 10 条
+    默认不展开全部筛选面板
