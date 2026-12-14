@@ -36,9 +36,7 @@ python run_verify.py login --profile <站点> --workspace <ws>
 - **写入类**:给 `write` 块(接口/模板/表/预期状态)。接口和提交体**录一次写操作自动得**(prober `pick_write_call`);清理子表、标记字段**框架按库 schema/模板自动推导**,route 只需 `table` + 预期状态。状态流转类用 `data_prep` 先造前置单、`capture` 抓单号串给主动作。
 
 ## 4. 放用例、跑
-把用例 Excel 放进 `cases/`,一条命令自动建模 + 执行:
-```bash
-新项目正式流程使用 canonical suite：
+把用例 Excel 放进 `cases/`,一条命令自动建模 + 执行。新项目正式流程使用 canonical suite：
 
 ```bash
 crosscheck plan --suite <ws>/suites/<suite-id> --workspace <ws>
@@ -49,7 +47,6 @@ crosscheck run --suite <ws>/suites/<suite-id> --workspace <ws> --ensure-login
 
 ```bash
 python run_batch.py --excel cases/<用例>.xlsx --auto-model --workspace <ws>
-```
 ```
 框架给能建模的用例(有路由+映射/模板)自动拼规格并执行;复杂用例可让 **crosscheck 技能**读散文草拟规格(会话内 LLM)、人审一次转 `human_verified` 后再跑。
 

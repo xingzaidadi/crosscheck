@@ -40,6 +40,28 @@ def _expected_ids(results: list[dict], statuses: set[str], limit: int = 5) -> st
     return shown if len(ids) <= limit else f"{shown} 等 {len(ids)} 条"
 
 
+def _unresolved_examples(results: list[dict], limit: int = 3) -> list[str]:
+    """取预期台账里未匹配/仅人工的原文行,让"预期不可判定"可直接定位。"""
+    lines: list[str] = []
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        acceptance = row.get("acceptance") if isinstance(row.get("acceptance"), dict) else {}
+        ledger = (acceptance.get("expectations")
+                  if isinstance(acceptance.get("expectations"), dict) else {})
+        for item in ledger.get("rows") or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("status") or "") not in {"unmatched", "manual"}:
+                continue
+            text = str(item.get("line") or "").strip()
+            if text and text not in lines:
+                lines.append(text)
+            if len(lines) >= limit:
+                return lines
+    return lines
+
+
 def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> dict:
     """返回 {verdict, reasons, metrics};verdict ∈ PASS/FAIL/INCONCLUSIVE。"""
     summary = summary or {}
@@ -108,7 +130,9 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
         fail_reasons.append(f"严格断言占比 {strict_ratio:.2f} < 1.0")
 
     if exp_unresolved:
-        fail_reasons.append(f"{exp_unresolved} 条预期不可判定")
+        examples = _unresolved_examples(results)
+        detail = f"（如：{'；'.join(examples)}）" if examples else ""
+        fail_reasons.append(f"{exp_unresolved} 条预期不可判定{detail}")
     elif exp_coverage < 1.0:
         fail_reasons.append(f"预期可判定覆盖率 {exp_coverage:.2f} < 1.0")
     elif exp_total and exp_judgeable < exp_total:
