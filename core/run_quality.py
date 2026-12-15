@@ -121,9 +121,14 @@ def score_run(summary: dict) -> dict[str, Any]:
 
     requested_layers = executed_layers = 0
     for case in cases:
-        for entry in _layer_entries(case).values():
+        entries = _layer_entries(case)
+        # 声明层(required_layers)与执行层取并集:用例声明了 API/DB 但执行层没出现时,
+        # 也必须计入 requested,否则"没执行"会被悄悄统计成"没要求"。
+        declared = {str(name) for name in case.get("required_layers") or []
+                    if str(name) and str(name) != "ui"}
+        for name in declared | set(entries):
             requested_layers += 1
-            if _layer_executed(entry):
+            if _layer_executed(entries.get(name) or {}):
                 executed_layers += 1
 
     evidence_values = [_evidence_ratio(case) for case in executed]
