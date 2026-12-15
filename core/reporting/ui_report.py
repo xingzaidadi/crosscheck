@@ -85,6 +85,42 @@ def _expectation_layer(acceptance: dict) -> list[dict]:
     }]
 
 
+def _cleanup_layer(item: dict) -> list[dict]:
+    """写用例清理:执行前后各自按 marker 反查残留,残留 0 才算干净。
+
+    没有清理证据(未执行写用例/核对未跑)不渲染该层——普通只读用例不受影响。
+    """
+    cleanup = item.get("cleanup")
+    if not isinstance(cleanup, dict) or not cleanup:
+        return []
+    status = str(cleanup.get("status") or "")
+    residue = cleanup.get("residue")
+    ok = True if status == "PASSED" else False if status == "FAILED" else None
+    before = {str(row.get("table") or "") + "." + str(row.get("column") or ""): row.get("count")
+              for row in cleanup.get("before_targets") or [] if isinstance(row, dict)}
+    rows = []
+    for target in cleanup.get("targets") or []:
+        if not isinstance(target, dict):
+            continue
+        key = str(target.get("table") or "") + "." + str(target.get("column") or "")
+        rows.append([str(target.get("table") or ""), str(target.get("column") or ""),
+                     _actual_text(before.get(key)), _actual_text(target.get("count")),
+                     _actual_text(target.get("error"))])
+    actual = (f"{status or 'NOT_RUN'} · marker={cleanup.get('marker') or ''}"
+              f" · 残留 {residue if residue is not None else '未知'}")
+    if cleanup.get("message"):
+        actual += f" · {cleanup.get('message')}"
+    return [{
+        "name": "写操作清理",
+        "ok": ok,
+        "status": status,
+        "expected": "按 marker 反查每张目标表残留 = 0",
+        "actual": actual,
+        "cols": ["表", "列", "执行前残留", "执行后残留", "错误"],
+        "rows": rows,
+    }]
+
+
 def render_summary(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -164,6 +200,7 @@ def render_summary(run_dir: str | Path) -> Path:
                                else "NOT_EXECUTED"] for row in assertion_rows]},
                     *expectation_layer,
                     *_cross_layer_rows(item),
+                    *_cleanup_layer(item),
                 ],
                 "evidence": evidence,
                 "ui_diagnostics": diagnostics,
