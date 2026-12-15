@@ -7,7 +7,7 @@ traceability:
   rules: []
   risks: []
 intent:
-  under_test: 清空筛选后请求回到第 1 页无过滤条件，总数恢复 239
+  under_test: 清空筛选后请求回到第 1 页无过滤条件，总数恢复 240（2026-12-15 实测）
 preconditions: []
 action:
   capability: ui.supplier-risk
@@ -27,16 +27,16 @@ steps:
   role: button
 oracles:
 - id: A-001
-  subject: 页面展示
+  subject: 分页总数
   operator: equals
-  expected: true
+  expected: 240
   proof: ui
   strength: L2
-  source: 清空后分页恢复显示共 239 条
+  source: 清空后分页恢复显示共 240 条（2026-12-15 实测）
   exec:
-    kind: visible_fields
-    fields:
-    - 共 239 条
+    kind: list_total
+    value: '240'
+    expected: 240
 - id: A-002
   subject: 列表行数
   operator: equals
@@ -64,10 +64,10 @@ oracles:
 - id: A-004
   subject: 清空后接口总条数
   operator: equals
-  expected: 239
+  expected: 240
   proof: api
   strength: L3
-  source: 清空后接口总条数恢复为 239（2026-12-14 实测）
+  source: 清空后接口总条数恢复为 240（2026-12-15 实测）
   exec:
     kind: api_field
     method: POST
@@ -83,4 +83,4 @@ source:
     清空后分页恢复显示共 239 条
     清空后每页展示 10 条
     清空后列表查询接口携带 pageNum=1、pageSize=10
-    清空后接口总条数恢复为 239（2026-12-14 实测）
+    清空后接口总条数恢复为 240（2026-12-15 实测）

@@ -7,7 +7,7 @@ traceability:
   rules: []
   risks: []
 intent:
-  under_test: 筛选风险关闭后点击清空，恢复共 239 条与第 1 页
+  under_test: 筛选风险关闭后点击清空，恢复共 240 条（2026-12-15 实测）与第 1 页
 preconditions: []
 action:
   capability: ui.supplier-risk
@@ -36,16 +36,16 @@ oracles:
   exec:
     kind: page_health
 - id: A-002
-  subject: 页面展示
+  subject: 分页总数
   operator: equals
-  expected: true
+  expected: 240
   proof: ui
   strength: L2
-  source: 清空后分页恢复显示共 239 条
+  source: 清空后分页恢复显示共 240 条（2026-12-15 实测）
   exec:
-    kind: visible_fields
-    fields:
-    - 共 239 条
+    kind: list_total
+    value: '240'
+    expected: 240
 - id: A-003
   subject: 列表行数
   operator: equals
@@ -84,7 +84,7 @@ source:
   steps: 按 UAT 执行：https://migou.test.mioffice.cn/purchase/supplier/risk/handling；处理状态；查询；清空。
   expected: |-
     清空筛选后风险评估列表页正常加载
-    清空后分页恢复显示共 239 条
+    清空后分页恢复显示共 240 条（2026-12-15 实测）
     清空后每页展示 10 条记录
     分页控件显示每页 10 条
     清空后分页控件回到第 1 页

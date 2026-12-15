@@ -70,7 +70,10 @@ def test_intake_extracts_common_form_actions_and_business_counts():
         "https://test.example/list",
     )
     assert {item["action"] for item in intent.actions} >= {"text", "select", "date"}
-    assert [item.kind for item in intent.oracles] == ["count", "text_contains"]
+    # "共 N 条"是分页总数,不是 tbody 行数:必须落成 list_total(数字比较),
+    # 落成 count 会在总数>当前页行数时永远失败。
+    assert [item.kind for item in intent.oracles] == ["list_total", "text_contains"]
+    assert intent.oracles[0].value == "2"
 
 
 def test_structured_detail_action_and_common_business_oracles():
@@ -232,3 +235,22 @@ def test_annotation_suffix_is_stripped_from_control_label():
     texts = [str(item["text"]) for item in intent.actions if item["action"] == "click"]
     assert "状态(多选)" not in texts
     assert "状态" in texts
+
+
+def test_inline_input_and_select_without_binding_word():
+    """口语步骤「在‘X’输入‘Y’」「在‘X’选择‘Y’」没有"为/："连接,也必须编成动作。
+
+    真实用例里就是这么写的;旧词表只认"输入…为…",这类步骤会落成 NEEDS_INPUT。
+    """
+    intent = build_ui_intent(
+        raw(steps_text="在“供应商名称”输入“小米”\n在“供应商风险等级”选择“红灯”"),
+        BASELINE_ENTRY,
+    )
+    assert {"action": "text", "label": "供应商名称", "value": "小米"} in intent.actions
+    assert {"action": "select", "label": "供应商风险等级", "value": "红灯"} in intent.actions
+    assert not intent.missing_inputs
+
+
+def test_inline_input_without_quotes_and_without_value_stays_missing():
+    intent = build_ui_intent(raw(steps_text="在供应商名称输入"), BASELINE_ENTRY)
+    assert intent.missing_inputs == ["在供应商名称输入"]

@@ -218,6 +218,22 @@ def _structured_actions(value: str) -> list[dict]:
     ):
         actions.append({"action": "select", "label": match.group(1).strip(),
                         "value": match.group(2).strip()})
+    # 口语步骤「在“X”输入“Y”」「在“X”选择“Y”」中间没有"为/："连接词。
+    # 真实用例就按这个句式写;旧词表只认"输入…为…",这类步骤全落成 NEEDS_INPUT。
+    for match in re.finditer(
+        r"(?:在|向)\s*[“‘\"《【]([^”’\"》】\n]{1,40})[”’\"》】]\s*(?:中|里|内)?\s*"
+        r"(?:输入|填写|填入|检索)\s*[:：]?\s*[“‘\"《【]([^”’\"》】\n]{1,80})[”’\"》】]",
+        text,
+    ):
+        actions.append({"action": "text", "label": match.group(1).strip(),
+                        "value": match.group(2).strip()})
+    for match in re.finditer(
+        r"(?:在|向)\s*[“‘\"《【]([^”’\"》】\n]{1,40})[”’\"》】]\s*(?:中|里|内)?\s*"
+        r"(?:选择|选取)\s*[:：]?\s*[“‘\"《【]([^”’\"》】\n]{1,80})[”’\"》】]",
+        text,
+    ):
+        actions.append({"action": "select", "label": match.group(1).strip(),
+                        "value": match.group(2).strip()})
     for match in re.finditer(
         r"(?:日期|时间)字段?\s*[“‘\"《【]?([^”’\"》】：:，,\s]{1,40})[”’\"》】]?\s*(?:为|成|:|：)\s*[“‘\"《【]?([^”’\"》】\n，,。；;]{1,40})",
         text,
@@ -234,7 +250,12 @@ def _structured_actions(value: str) -> list[dict]:
         actions.append({"action": "check", "label": match.group(1).strip()})
     for match in re.finditer(r"(?:取消勾选|取消选中|uncheck)\s*[“‘\"《【]?([^”’\"》】，。；\s]{1,40})", text, re.I):
         actions.append({"action": "uncheck", "label": match.group(1).strip()})
-    return actions
+    # 多条模式可能命中同一句式(如"输入…为…"同时被口语模式覆盖),按动作去重。
+    deduped: list[dict] = []
+    for action in actions:
+        if action not in deduped:
+            deduped.append(action)
+    return deduped
 
 
 _TEST_DATA_PAIR = re.compile(r"^\s*([^=:：]+?)\s*[=:：]\s*(.+?)\s*$")
@@ -457,7 +478,9 @@ def build_ui_intent(raw_case, base_url: str) -> UiIntent:
             continue
         count_match = re.search(r"(?:共|数量为|条数为)\s*(\d+)\s*(?:条|个)?", line)
         if count_match:
-            intent.oracles.append(UiOracle("count", count_match.group(1), True, line))
+            # "共 N 条"是分页总数,不是当前页行数:落成 list_total 做数字比较。
+            # 落成 count(tbody 行数)会在"总数>当前页条数"时永远失败。
+            intent.oracles.append(UiOracle("list_total", count_match.group(1), True, line))
         contains_match = re.search(r"(?:包含|含有)\s*[“‘\"《【]?([^”’\"》】]{1,80})[”’\"》】]?", line)
         if contains_match:
             intent.oracles.append(UiOracle("text_contains", contains_match.group(1), True, line))

@@ -29,6 +29,10 @@ class LoginError(RuntimeError):
     pass
 
 
+class LoginPageNotReady(LoginError):
+    """登录页没按预期出现(选择器超时)。换 locale/选择器候选后值得再试一次。"""
+
+
 # profile 的 value_from 与 credentials.yaml/env 的键名历史口径不一致:
 # 有的步骤写 account/third,有的写 username/act_as。登录前统一按别名解析,
 # 不要求用户为了对齐某个 profile 而改凭据键名。
@@ -81,6 +85,33 @@ def _missing_credential_message(keys: list[str], site: str = "") -> str:
             f"也可运行 crosscheck login --url <URL> --headed 手动登录一次并复用登录态。")
 
 
+def _selectors(spec: dict) -> list[str]:
+    """步骤里的 selector 支持单字符串,也支持候选列表(多语言 placeholder 等)。"""
+    raw = spec.get("selector")
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw if item]
+    return [str(raw)] if raw else []
+
+
+def _resolve_selector(page: Any, spec: dict, default_timeout: int = 15000) -> str:
+    """返回第一个可见的候选选择器;单候选直接返回,不做额外等待。"""
+    selectors = _selectors(spec)
+    if not selectors:
+        raise LoginError(f"步骤缺少 selector: {spec!r}")
+    if len(selectors) == 1:
+        return selectors[0]
+    deadline = time.time() + default_timeout / 1000
+    while time.time() < deadline:
+        for selector in selectors:
+            try:
+                if page.locator(selector).first.is_visible():
+                    return selector
+            except Exception as exc:  # noqa: BLE001  单个候选不合法就试下一个
+                observe_swallowed("login._resolve_selector", exc)
+        pause(page, WAIT.micro)
+    raise LoginPageNotReady(f"登录页元素都不匹配,候选: {selectors}")
+
+
 def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
                site: str = "") -> None:
     """
@@ -111,21 +142,21 @@ def _run_steps(page: Any, steps: list[dict], creds: dict | None, shot=None,
                 raise LoginError(f"fill 步骤缺少 value / value_from: {spec!r}")
             if spec.get("optional"):
                 try:
-                    page.fill(spec["selector"], str(val))
+                    page.fill(_resolve_selector(page, spec), str(val))
                 except Exception as exc:  # noqa: BLE001  可选字段(如代测他人账号)页面上不存在
                     observe_swallowed("login._run_steps", exc)
                     continue
             else:
-                page.fill(spec["selector"], str(val))
+                page.fill(_resolve_selector(page, spec), str(val))
         elif action == "click":
-            page.click(spec["selector"], timeout=spec.get("timeout", 10000))
+            page.click(_resolve_selector(page, spec), timeout=spec.get("timeout", 10000))
         elif action == "select":  # 原生 <select> 下拉;自定义下拉用 click 序列
-            page.select_option(spec["selector"],
+            page.select_option(_resolve_selector(page, spec),
                                label=spec.get("label"), value=spec.get("value"))
         elif action == "press":
-            page.press(spec["selector"], spec["key"])
+            page.press(_resolve_selector(page, spec), spec["key"])
         elif action == "wait_for":
-            page.wait_for_selector(spec["selector"], timeout=spec.get("timeout", 15000))
+            page.wait_for_selector(_resolve_selector(page, spec), timeout=spec.get("timeout", 15000))
         elif action == "wait_ms":
             ms = spec.get("ms", 1000) if isinstance(spec, dict) else spec
             page.wait_for_timeout(int(ms))
@@ -278,6 +309,14 @@ def _manual_login(profile: Profile, session_file: str, poll_seconds: int = 240) 
     notify(f"  ✓ 登录态已保存 → {session_file}")
 
 
+def _login_locales(cfg: Any) -> list[str | None]:
+    """登录页语言尝试顺序:显式配置优先,否则 system → en-US → zh-CN。"""
+    explicit = str(getattr(cfg, "locale", "") or "").strip()
+    if explicit:
+        return [explicit]
+    return [None, "en-US", "zh-CN"]
+
+
 def _credential_login(profile: Profile, creds: dict | None, session_file: str,
                       headless: bool = False) -> None:
     cfg = profile.login
@@ -287,6 +326,25 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
     if missing:
         raise LoginError(_missing_credential_message(missing, profile.credential_site))
     Path(session_file).parent.mkdir(parents=True, exist_ok=True)
+    # 同一份 profile 在英文/中文登录页上的 placeholder 不同:元素没出现就换语言重试,
+    # 凭据被拒/无权限这类"页面已经出来了"的失败不重试,直接报。
+    tried: list[str] = []
+    for locale in _login_locales(cfg):
+        try:
+            _credential_login_once(profile, creds, session_file, headless=headless, locale=locale)
+            return
+        except LoginPageNotReady as exc:
+            reason = str(exc).splitlines()[0][:160]
+            tried.append(f"{locale or 'system'}: {reason}")
+            notify(f"  登录页在当前语言({locale or 'system'})下未就绪,换语言重试…({reason})")
+    raise LoginPageNotReady(
+        "自动登录找不到登录页元素(已尝试语言: " + "、".join(tried) + ")。"
+        "请核对 profile login.steps 的选择器,或显式设置 login.locale。")
+
+
+def _credential_login_once(profile: Profile, creds: dict | None, session_file: str, *,
+                           headless: bool = False, locale: str | None = None) -> None:
+    cfg = profile.login
     api_denials: list[dict[str, Any]] = []
 
     def _capture_denial(response) -> None:
@@ -310,11 +368,19 @@ def _credential_login(profile: Profile, creds: dict | None, session_file: str,
             observe_swallowed("login._capture_denial", exc)
             return
 
-    with open_session(SessionOptions(headless=headless)) as session:
+    options = SessionOptions(headless=headless)
+    if locale:
+        options = SessionOptions(headless=headless, extra_context={"locale": locale})
+    with open_session(options) as session:
         page = session.page
         page.on("response", _capture_denial)
         page.goto(cfg.login_url or profile.base_url, wait_until="domcontentloaded")
-        _run_steps(page, cfg.steps, creds, site=profile.credential_site)
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        try:
+            _run_steps(page, cfg.steps, creds, site=profile.credential_site)
+        except PlaywrightTimeoutError as exc:
+            raise LoginPageNotReady(
+                f"登录步骤超时: {str(exc).splitlines()[0][:160]}") from exc
         pause(page, WAIT.page_boot)
         wall = _permission_wall(page)
         if wall:

@@ -52,6 +52,7 @@ _KIND_MAP = {
     "field_value_equals": ("equals", "ui", "L2"),
     "formula_equals": ("equals", "ui", "L2"),
     "count": ("equals", "ui", "L1"),
+    "list_total": ("equals", "ui", "L1"),
     "page_size": ("equals", "ui", "L1"),
     "pagination_page": ("equals", "ui", "L1"),
     "selected_row_count": ("equals", "ui", "L1"),
@@ -117,8 +118,10 @@ def _oracle_from(item, source: str) -> dict | None:
         return None
     subject = "page" if item.kind in {"readonly", "pagination_page", "page_size",
                                       "selected_row_count", "status_groups", "filter_controls"} else item.value
+    if item.kind == "list_total":
+        subject = "分页总数"
     expected = item.expected
-    if item.kind in {"count", "page_size", "pagination_page", "selected_row_count"}:
+    if item.kind in {"count", "list_total", "page_size", "pagination_page", "selected_row_count"}:
         try:
             expected = int(str(item.value))
         except ValueError:

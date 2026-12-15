@@ -158,9 +158,9 @@ def _parallel_session(args, workspace: Path) -> tuple[str, str]:
         from core.config import site_credentials
         from core.login import LoginError, ensure_session
         from core.workspace import set_workspace
-        from scripts.ui_run import _profile_for_url
+        from scripts.ui_run import _profile_for
         set_workspace(workspace)   # profile 发现以本次 --workspace 为准
-        profile = _profile_for_url(workspace, args.url)
+        profile = _profile_for(workspace, args.url, getattr(args, "site", "") or "")
         if profile is None:
             return session, ""
         creds = site_credentials(profile.credential_site) if profile.credential_site else {}
@@ -183,11 +183,11 @@ def _auth_recovery(args, workspace: Path, url: str, *, reason: str = "") -> dict
     """
     from core.config import site_credentials
     from core.workspace import set_workspace
-    from scripts.ui_run import _profile_for_url
+    from scripts.ui_run import _profile_for
 
     try:
         set_workspace(workspace)   # profile 发现以本次 --workspace 为准
-        profile = _profile_for_url(workspace, url)
+        profile = _profile_for(workspace, url, getattr(args, "site", "") or "")
         if profile is None:
             return {"status": "skipped", "reason": "未匹配到站点 profile,无法自动重登"}
         mode = str(getattr(getattr(profile, "login", None), "mode", "manual") or "manual")
@@ -288,6 +288,7 @@ def _compiled_request(plan, args, workspace, run_id, *, session=None,
     return SimpleNamespace(
         url=plan.url or args.url, instruction=plan.source_instruction,
         workspace=str(workspace), role=plan.role or args.role,
+        site=getattr(args, "site", "") or "",
         session=args.session if session is None else session,
         risk_policy=args.risk_policy, allow_write=args.allow_write,
         write_scope=args.write_scope or "",
@@ -694,6 +695,8 @@ def main() -> int:
     parser.add_argument("--only")
     parser.add_argument("--role", default="default")
     parser.add_argument("--session")
+    parser.add_argument("--site",
+                        help="指定站点 profile(同一 host 多系统时避免按 URL 猜错站点)")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
                         default=DEFAULT_RISK_POLICY,
                         help="默认 authorized_write(写操作默认放开);read_only 显式关闭")

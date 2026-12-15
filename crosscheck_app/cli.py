@@ -122,6 +122,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent_test.add_argument("--workspace", default="workspace")
     agent_test.add_argument("--role", default="default")
     agent_test.add_argument("--session")
+    agent_test.add_argument("--site",
+                            help="指定站点 profile(同一 host 多系统时避免按 URL 猜错站点)")
     agent_test.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
                             default="authorized_write",
                             help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
@@ -158,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--scenarios", action="store_true",
                       help="场景执行闭环:逐条只读执行主流程/异常/边界场景并分别报告(写场景不自动执行)")
     test.add_argument("--session")
+    test.add_argument("--site",
+                      help="指定站点 profile(同一 host 多系统时避免按 URL 猜错站点)")
     test.add_argument("--role", default="default")
     test.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
                       default="authorized_write",
@@ -197,6 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     case_run.add_argument("--only")
     case_run.add_argument("--role", default="default")
     case_run.add_argument("--session")
+    case_run.add_argument("--site",
+                          help="指定站点 profile(同一 host 多系统时避免按 URL 猜错站点)")
     case_run.add_argument("--run-id")
     case_run.add_argument("--max-steps", type=int, default=30)
     case_run.add_argument("--workers", type=int, default=1,
@@ -506,7 +512,7 @@ def dispatch(args: argparse.Namespace) -> int:
             print(json.dumps(history_summary(args.workspace), ensure_ascii=False, indent=2))
             return 0
         return _run("scripts/agent_test.py", _forward(args, ["url", "instruction", "workspace", "role",
-                                                                "session", "allow_destructive", "write_scope",
+                                                                "session", "site", "allow_destructive", "write_scope",
                                                                 "run_id", "max_steps", "scenarios", "headed", "save_regression", "no_persist",
                                                                 "no_session_refresh", "interactive_login", "browser"])
                      + sum((["--answer", answer] for answer in args.answer or []), [])
@@ -535,7 +541,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 values.extend(["--url", target_url])
             if getattr(args, "compiled", False):
                 values.append("--compiled")
-            for name in ("session", "write_scope", "run_id"):
+            for name in ("session", "site", "write_scope", "run_id"):
                 value = getattr(args, name, None)
                 if value:
                     values.extend(["--" + name.replace("_", "-"), str(value)])
@@ -568,6 +574,7 @@ def dispatch(args: argparse.Namespace) -> int:
                                                 "--max-steps", str(args.max_steps)]
                      + sum((["--answer", answer] for answer in args.answer or []), [])
                     + (["--session", args.session] if args.session else [])
+                    + (["--site", args.site] if getattr(args, "site", None) else [])
                     + (["--write-scope", args.write_scope] if args.write_scope else [])
                     + (["--run-id", args.run_id] if args.run_id else [])
                     + _write_flags(args)
@@ -583,7 +590,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "real-ui-acceptance":
         return _run("scripts/real_ui_acceptance.py", _forward(args, ["manifest", "output", "workspace"]))
     if args.command == "case-run":
-        values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "run_id",
+        values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "site", "run_id",
                                  "max_steps", "workers", "browser", "profiles", "headed",
                                  "plan_only", "compiled", "write_scope",
                                  "no_persist", "no_session_refresh"])
