@@ -65,7 +65,7 @@
         "properties": {
           "id": {"type": "string", "pattern": "^A-[0-9]{3}$"},
           "subject": {"type": "string"},
-          "operator": {"enum": ["exists", "equals", "contains", "matches"]},
+          "operator": {"enum": ["exists", "equals", "contains", "matches", "columns_equals", "rows_equals", "sheet_exists", "cell_equals"]},
           "expected": {"type": ["boolean", "string", "integer", "number"]},
           "proof": {"enum": ["ui", "api", "db", "manual"]},
           "strength": {"enum": ["L1", "L2", "L3"]},
@@ -97,7 +97,8 @@
       "properties": {
         "steps": {"type": "string"},
         "expected": {"type": "string"},
-        "module": {"type": "string"}
+        "module": {"type": "string"},
+        "expected_map": {"type": "object"}
       }
     }
   }

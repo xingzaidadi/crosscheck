@@ -9,10 +9,14 @@ from typing import Any
 
 V2_REQUIRED = {"schema_version", "case_id", "title", "traceability", "intent", "preconditions", "action", "oracles"}
 ORACLE_PROOFS = {"ui", "api", "db", "event", "manual"}
-ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gte", "lte", "in"}
+# 文件内容算子(download_file):导出类用例对下载产物的列头/行数/工作表/单元格做断言。
+FILE_OPERATORS = {"columns_equals", "rows_equals", "sheet_exists", "cell_equals"}
+ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gte", "lte", "in"} | FILE_OPERATORS
 # Only these operators may turn a run green. Weak checks (contains/exists) stay
 # as auxiliary evidence; a case with none of these is INCONCLUSIVE, not PASS.
-STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in"}
+# sheet_exists 与 exists 同类(只证明"存在"),不作门禁;其余文件算子带明确预期值。
+STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in",
+                    "columns_equals", "rows_equals", "cell_equals"}
 STEP_ACTIONS = {"page", "click", "fill", "select", "search_select", "date", "press",
                 "switch_tabs", "go_to_page", "select_first_row", "open_first_record",
                 "expand_row", "prepare_filter", "filter", "check", "uncheck", "hover",

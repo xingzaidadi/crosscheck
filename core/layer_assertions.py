@@ -8,6 +8,11 @@
 - 预期缺失(``api_observed``、无表名、无状态码)→ NEEDS_CONFIG;
 - 没有采集到流量 → INCONCLUSIVE,而不是 PASS;
 - ``api_absent`` 只有给出接口范围时才可判"没有发起请求"。
+- ``api_params`` 默认 ``combine=single``:必须有一个请求同时带齐全部预期参数,
+  跨请求拼凑不算通过;``scope`` 限定只查 query(url) 或请求体(body),
+  ``event`` 可固定 first/last/single。指定接口范围但没抓到请求直接 FAILED。
+- ``api_field`` 默认 ``match=any``;``match=all`` 要求所有携带该字段的响应都等于
+  预期值,``min_count`` 要求携带该字段的响应至少有 N 份。
 """
 from __future__ import annotations
 
@@ -110,7 +115,8 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
     # 执行计划里的 oracle 是扁平形状(编译期 exec 已展开),这里把判定所需键全部回填;
     # 漏掉 field_path/expected_params 会让 api_field/api_params 在执行期判成 NEEDS_CONFIG。
     for key in ("kind", "method", "path", "path_template", "field_path", "value",
-                "expect_success", "expected_params", "params", "present_only"):
+                "expect_success", "expected_params", "params", "present_only",
+                "scope", "event", "combine", "match", "min_count"):
         if oracle.get(key) is not None and not shape.get(key):
             shape[key] = oracle.get(key)
     kind = str(shape.get("kind") or "api_observed")
@@ -170,10 +176,32 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         if not found:
             return {**row, "status": "INCONCLUSIVE",
                     "message": f"field {field_path} not present in captured JSON"}
+        match_mode = str(shape.get("match") or "any").lower()
+        if match_mode not in {"any", "all"}:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": f"api_field match must be any/all, got {match_mode!r}"}
+        try:
+            min_count = int(shape.get("min_count") or 0)
+        except (TypeError, ValueError):
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": f"api_field min_count not an integer: {shape.get('min_count')!r}"}
+        if min_count and len(found) < min_count:
+            # 预期"多份响应都带该字段"却没见够:这是业务预期未达成,不是证据不足。
+            return {**row, "status": "FAILED",
+                    "message": f"field {field_path} found in {len(found)} response(s), "
+                               f"expected at least {min_count}"}
         if shape.get("present_only") or value in ("*", "", None):
             # 契约类预期只要求字段出现,不给预期值;出现即通过。
             return {**row, "status": "PASSED",
                     "message": f"field {field_path} present ({len(found)} response(s))"}
+        if match_mode == "all":
+            bad = [actual for _, actual in found if not _matches(actual, value)]
+            if bad:
+                row["actual"] = bad
+                return {**row, "status": "FAILED",
+                        "message": f"field value mismatch in {len(bad)} of {len(found)} response(s)"}
+            return {**row, "status": "PASSED",
+                    "message": f"field value matched in all {len(found)} response(s)"}
         if any(_matches(actual, value) for _, actual in found):
             return {**row, "status": "PASSED", "message": "expected field value observed"}
         return {**row, "status": "FAILED", "message": "field value mismatch"}
@@ -198,22 +226,77 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         expected_params = shape.get("expected_params") or shape.get("params") or {}
         if not isinstance(expected_params, dict) or not expected_params:
             return {**row, "status": "NEEDS_CONFIG", "message": "api_params missing expected params"}
+        scope = str(shape.get("scope") or "any").lower()
+        if scope not in {"url", "body", "any"}:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": f"api_params scope must be url/body/any, got {scope!r}"}
+        combine = str(shape.get("combine") or "single").lower()
+        if combine not in {"single", "all"}:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": f"api_params combine must be single/all, got {combine!r}"}
+        event_pick = str(shape.get("event") or "").lower()
+        if event_pick not in {"", "first", "last", "single"}:
+            return {**row, "status": "NEEDS_CONFIG",
+                    "message": f"api_params event must be first/last/single, got {event_pick!r}"}
         if not events:
             return {**row, "status": "INCONCLUSIVE", "message": "no XHR/fetch traffic captured"}
-        candidates = _filtered(events, method=method, path=path) or events
-        seen: dict[str, Any] = {}
-        for event in candidates:
-            seen.update(dict(parse_qsl(urlsplit(str(event.get("url") or "")).query)))
-            payload = event.get("request_body_json")
-            if isinstance(payload, dict):
-                seen.update({str(key): item for key, item in payload.items()})
+        # 指定了接口范围就必须在该范围里找到请求;不能再退到"全部流量"里凑参数。
+        if method or path:
+            candidates = _filtered(events, method=method, path=path)
+        else:
+            candidates = list(events)
+        row["actual"] = None
+        if not candidates:
+            row["actual"] = [item.get("url") for item in events[:20]]
+            return {**row, "status": "FAILED",
+                    "message": f"no {method or '*'} {path or '*'} request observed"}
+        if event_pick == "first":
+            candidates = candidates[:1]
+        elif event_pick == "last":
+            candidates = candidates[-1:]
+        elif event_pick == "single" and len(candidates) != 1:
+            return {**row, "status": "INCONCLUSIVE",
+                    "message": f"expected exactly one matching request, got {len(candidates)}"}
         row["evidence"] = [_event_id(item) for item in candidates]
-        row["actual"] = {key: seen.get(key) for key in expected_params}
-        wrong = {key: seen.get(key) for key, expected in expected_params.items()
-                 if not _matches(seen.get(key), expected)}
-        if wrong:
-            return {**row, "status": "FAILED", "message": f"request params mismatch: {wrong}"}
-        return {**row, "status": "PASSED", "message": "request params matched"}
+
+        def seen_of(event: dict) -> dict[str, Any]:
+            seen: dict[str, Any] = {}
+            if scope in {"any", "url"}:
+                seen.update(dict(parse_qsl(urlsplit(str(event.get("url") or "")).query)))
+            payload = event.get("request_body_json")
+            if scope in {"any", "body"} and isinstance(payload, dict):
+                seen.update({str(key): item for key, item in payload.items()})
+            return seen
+
+        def wrong_of(seen: dict[str, Any]) -> dict[str, Any]:
+            return {key: seen.get(key) for key, expected in expected_params.items()
+                    if not _matches(seen.get(key), expected)}
+
+        if combine == "all":
+            # 所有匹配请求都必须带齐预期参数(多请求一致性),任一缺参即 FAILED。
+            per_event = {(_event_id(item) or str(item.get("url") or "")): wrong_of(seen_of(item))
+                         for item in candidates}
+            row["actual"] = {key: [seen_of(item).get(key) for item in candidates]
+                             for key in expected_params}
+            problems = {key: value for key, value in per_event.items() if value}
+            if problems:
+                return {**row, "status": "FAILED",
+                        "message": f"request params mismatch in {len(problems)} request(s): {problems}"}
+            return {**row, "status": "PASSED",
+                    "message": f"all {len(candidates)} matching request(s) carried expected params"}
+        # single(默认):至少有一个请求同时带齐全部预期参数;跨请求拼凑不算通过。
+        for item in candidates:
+            seen = seen_of(item)
+            if not wrong_of(seen):
+                row["actual"] = {key: seen.get(key) for key in expected_params}
+                return {**row, "status": "PASSED",
+                        "message": "request params matched on one request"}
+        merged: dict[str, Any] = {}
+        for item in candidates:
+            merged.update(seen_of(item))
+        row["actual"] = {key: merged.get(key) for key in expected_params}
+        return {**row, "status": "FAILED",
+                "message": f"no single request carried all expected params: {wrong_of(merged)}"}
 
     if kind == "api_absent":
         if not path and not method:

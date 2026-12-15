@@ -14,12 +14,15 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 
 from core.case_v2 import STRICT_OPERATORS
 
 _STEP_NUMBER = re.compile(r"^\s*(?:\d+[.、)]|[-*])\s*")
 _WS = re.compile(r"\s+")
+# 零宽字符/软连字符等不可见码点:人眼相同、字节不同,是台账漏配的常见来源。
+_INVISIBLE = re.compile("[\\u200b-\\u200f\\u2060\\ufeff\\u00ad]")
 
 # 通用能力类别:键、中文名、补这项能力时框架要做什么。
 # 顺序即分类优先级(具体的在前,兜底在后)。
@@ -123,17 +126,30 @@ _CLASS_BY_KEY = {key: (label, suggestion) for key, label, suggestion in CAPABILI
 
 
 def split_expectations(text) -> list[str]:
-    """把用例原文预期切成逐条预期,去掉步骤编号和空行。"""
+    """把用例原文预期切成逐条预期,去掉步骤编号和空行。
+
+    先做 NFKC/不可见字符清理,再剥编号:全角"１．"同样按步骤号处理,
+    否则全角编号行会整行残留,既进不了台账也匹配不上断言。
+    """
     lines: list[str] = []
     for line in str(text or "").splitlines():
-        stripped = _STEP_NUMBER.sub("", line).strip()
+        cleaned = _INVISIBLE.sub("", unicodedata.normalize("NFKC", line))
+        stripped = _STEP_NUMBER.sub("", cleaned).strip()
         if stripped:
             lines.append(stripped)
     return lines
 
 
 def _key(value) -> str:
-    return _WS.sub(" ", str(value or "")).strip()
+    """归一化匹配键:只折叠编码/空白差异,不做语义模糊。
+
+    NFKC 把全角数字/字母/标点折成半角(ＵＡＴ０３７ → UAT037)，
+    全角空格(\\u3000)与零宽字符清理后按空白折叠。整行仍要求完全相等:
+    改一个词依旧判"不可判定",否则真实差异会被归一化掩盖。
+    """
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = _INVISIBLE.sub("", text)
+    return _WS.sub(" ", text).strip()
 
 
 def classify_expectation(line: str) -> dict:
@@ -190,19 +206,36 @@ def build_expectation_ledger(case: dict) -> dict:
         lines = [str(item).strip() for item in case["expected"] if str(item).strip()]
 
     by_source: dict[str, list[dict]] = {}
+    by_id: dict[str, dict] = {}
     for oracle in case.get("oracles") or []:
         if not isinstance(oracle, dict):
             continue
         key = _key(oracle.get("source"))
         if key:
             by_source.setdefault(key, []).append(oracle)
+        if oracle.get("id"):
+            by_id[str(oracle["id"])] = oracle
+
+    # 显式映射:用例对文字对不齐时,source.expected_map 把"原文预期行"指向
+    # oracle id 或 oracle.source 原文;仍是精确(归一后)匹配,不是模糊关联。
+    override = source.get("expected_map") if isinstance(source.get("expected_map"), dict) else {}
+
+    def _override_match(line: str) -> list[dict]:
+        for raw_line, target in override.items():
+            if _key(raw_line) != _key(line):
+                continue
+            name = str(target or "").strip()
+            if name in by_id:
+                return [by_id[name]]
+            return by_source.get(_key(name), [])
+        return []
 
     rows: list[dict] = []
     status_counts: Counter = Counter()
     demand_counts: Counter = Counter()
     demand_status: dict[str, Counter] = {}
     for line in lines:
-        matched = by_source.get(_key(line), [])
+        matched = by_source.get(_key(line), []) or _override_match(line)
         status = _status(matched)
         status_counts[status] += 1
         row = {

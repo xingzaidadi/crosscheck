@@ -57,7 +57,20 @@ def mark_gating(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-def verify(page, oracles: list[dict], instruction: str) -> list[dict[str, Any]]:
+def verify(page, oracles: list[dict], instruction: str,
+           files: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """求值 UI 断言。
+
+    ``files`` 是本次运行的文件上下文(``last_download``/``last_edit``),
+    供 ``download_file`` 断言读取下载产物;页面类断言不消费它。
+    """
+    from core.file_oracles import evaluate_file_oracle
+
     ui_oracles = [item for item in oracles if _is_ui_oracle(item)]
-    rows = [_evaluate_oracle(page, item) for item in enrich_oracles(ui_oracles, instruction)]
+    rows: list[dict[str, Any]] = []
+    for item in enrich_oracles(ui_oracles, instruction):
+        if str(item.get("kind") or "") == "download_file":
+            rows.append(evaluate_file_oracle(item, files))
+        else:
+            rows.append(_evaluate_oracle(page, item))
     return mark_gating(rows)

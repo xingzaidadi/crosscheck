@@ -159,7 +159,8 @@ def _action_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
-                     trace_rel: str = "") -> dict[str, Any]:
+                     trace_rel: str = "",
+                     evidence: dict[str, Any] | None = None) -> dict[str, Any]:
     """一次散文用例的 agent 运行 → summary.json 的用例行。
 
     与 --compiled 的 ``to_report_case`` 保持同构,这样 ``render_summary`` 对两条
@@ -176,7 +177,9 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
     oracles = [dict(row) for row in (item.plan.get("oracles") or []) if isinstance(row, dict)]
     total = len(oracles) + len(unresolved)
     covered = len(assertions)
-    evidence = {"trace": trace_rel} if trace_rel else {}
+    run_evidence = dict(evidence or {})
+    if trace_rel:
+        run_evidence.setdefault("trace", trace_rel)
     return {
         "case_id": item.case_id,
         "title": item.title,
@@ -210,7 +213,7 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
             },
             "capability_demand": [],
         },
-        "evidence": evidence,
+        "evidence": run_evidence,
         # 跨层判定(UI/API/DB 各自的 PASSED/FAILED/NEEDS_CONFIG 与明细)原样带进报告,
         # 否则 summary 只剩 UI 断言,看不出接口/库校验是否真的执行。
         "layers": dict(result.get("layers") or {}),
