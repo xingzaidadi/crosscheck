@@ -73,6 +73,10 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
     # 携带 HTTP 方法的动作(action=="api" 或直接给了 method):
     #   - 安全方法只读,放行;其余方法一律视为写。
     method_is_write = bool(method) and method not in SAFE_METHODS
+    # 本地文件动作(下载保存 / 编辑本地副本)不触达服务端数据;真正的服务端写入
+    # 发生在 upload,仍按写策略拦截。故这里直接放行,避免操作值里的业务词误判。
+    if action_name in {"download", "file_edit"}:
+        return RiskDecision(True, "local_file", "local file operation")
     is_write = (action_name in {"save", "submit", "delete", "upload"}
                 or (action_name in {"fill", "text", "select"} and not is_read_input)
                 or method_is_write

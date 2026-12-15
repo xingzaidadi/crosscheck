@@ -48,8 +48,26 @@ _COMPILED_INSTRUCTION = re.compile(r"^compiled:")
 # 这些动作直接交给 ui_actions.replay 回放(含 expand_row 行展开)。
 _REPLAY_ACTIONS = {"goto", "text", "number", "textarea", "select", "search_select",
                    "cascader", "date", "grid_cell", "hover", "check", "uncheck",
-                   "press", "fill", "upload", "download", "frame_click", "frame_fill",
-                   "expand_row"}
+                   "press", "fill", "upload", "download", "file_edit", "frame_click",
+                   "frame_fill", "expand_row"}
+
+# 步骤之间传递文件路径(下载 → 编辑 → 上传):动作里用 ${last_download}/${last_edit}
+# 引用本次运行已产生的文件。未定义的变量原样保留,让执行层报明确错误。
+_ACTION_TEMPLATE = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+
+
+def _resolve_action_paths(action: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
+    def substitute(value: Any) -> Any:
+        if isinstance(value, str):
+            return _ACTION_TEMPLATE.sub(
+                lambda match: context.get(match.group(1), match.group(0)), value)
+        if isinstance(value, list):
+            return [substitute(item) for item in value]
+        if isinstance(value, dict):
+            return {key: substitute(item) for key, item in value.items()}
+        return value
+
+    return substitute(action)
 
 
 def action_route(action: dict[str, Any]) -> str:
@@ -322,6 +340,7 @@ class AgentRuntime:
                                     allow_write=self.allow_write)
             reached_nav_keys: set[str] = set()
             nav_progress_made = False
+            file_context: dict[str, str] = {}
             for index in range(1, self.max_steps + 1):
                 if not planner.state.pending_actions:
                     break
@@ -333,7 +352,7 @@ class AgentRuntime:
                     result.status = "BLOCKED"
                     result.error = decision.reason
                     break
-                action = decision.action
+                action = _resolve_action_paths(decision.action, file_context)
                 if self.collector is not None:
                     self.collector.begin_step(f"step-{index}", action)
                 # 缺陷2a:导航意图动作必须有"到达目标"的后置条件。点击只能证明"点了",
@@ -378,6 +397,11 @@ class AgentRuntime:
                         executed = {"ok": False, "error": str(exc)[:300], "recovery_attempted": True}
                     row.update(executed)
                 result.actions.append(row)
+                if row.get("ok") and row.get("file"):
+                    if row.get("action") == "download":
+                        file_context["last_download"] = str(row["file"])
+                    elif row.get("action") == "file_edit":
+                        file_context["last_edit"] = str(row["file"])
                 if not row.get("ok"):
                     # 可选动作(如场景描述里补出的"查询")点不到时不阻断主流程:
                     # 如实留痕 ok=False + skipped_optional,继续执行后续选择/确定。

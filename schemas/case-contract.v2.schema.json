@@ -44,12 +44,16 @@
         "type": "object",
         "required": ["action"],
         "properties": {
-          "action": {"enum": ["page", "click", "fill", "select", "date", "press", "check", "uncheck", "hover", "switch_tabs", "go_to_page", "select_first_row", "open_first_record", "prepare_filter", "filter", "frame_click"]},
+          "action": {"enum": ["page", "click", "fill", "select", "date", "press", "check", "uncheck", "hover", "switch_tabs", "go_to_page", "select_first_row", "open_first_record", "prepare_filter", "filter", "frame_click", "download", "file_edit", "upload"]},
           "target": {"type": "string"},
           "value": {"type": ["string", "integer", "number", "boolean"]},
           "targets": {"type": "array", "items": {"type": "string"}},
           "selector": {"type": "string"},
-          "state": {"type": "string"}
+          "state": {"type": "string"},
+          "filename": {"type": "string"},
+          "output_dir": {"type": "string"},
+          "output": {"type": "string"},
+          "ops": {"type": "array", "items": {"type": "object"}}
         }
       }
     },

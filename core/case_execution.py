@@ -68,6 +68,20 @@ STEP_ACTION_MAP = {
     "check": lambda s: {"action": "check", "label": str(s.get("target") or "")},
     "uncheck": lambda s: {"action": "uncheck", "label": str(s.get("target") or "")},
     "hover": lambda s: {"action": "hover", "text": str(s.get("target") or "")},
+    # 下载 → 编辑 → 回传闭环:download 保存文件,file_edit 改本地副本,
+    # upload 回传编辑后的文件。路径用 ${last_download}/${last_edit} 在步骤间传递。
+    "download": lambda s: {"action": "download", "text": str(s.get("target") or ""),
+                           **({"filename": str(s["filename"])} if s.get("filename") else {}),
+                           **({"output_dir": str(s["output_dir"])} if s.get("output_dir") else {})},
+    "file_edit": lambda s: {"action": "file_edit",
+                            "path": str(s.get("value") or s.get("target") or "${last_download}"),
+                            "ops": [dict(item) for item in (s.get("ops") or [])
+                                    if isinstance(item, dict)],
+                            **({"output": str(s["output"])} if s.get("output") else {})},
+    "upload": lambda s: {"action": "upload",
+                         **({"label": str(s["target"])} if s.get("target") else {}),
+                         **({"selector": str(s["selector"])} if s.get("selector") else {}),
+                         "path": str(s.get("value") or "${last_edit}")},
     "frame_click": lambda s: {"action": "frame_click", "frame": str(s.get("target") or "")},
 }
 

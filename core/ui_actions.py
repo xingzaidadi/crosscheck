@@ -412,6 +412,19 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                     raise AssertionError("download sha256 mismatch")
                 row_extra = {"file": str(target_path), "sha256": actual_hash,
                              "size": target_path.stat().st_size}
+            elif act == "file_edit":
+                # 下载 → 编辑 → 回传:编辑的是本地副本,真正的写发生在 upload 动作,
+                # 因此这里不做服务端写入,也不受写策略拦截。
+                from core.file_ops import edit_file
+
+                source = str(a.get("path") or "").strip()
+                if not source or "${" in source:
+                    raise RuntimeError(f"file_edit 缺少可用文件路径: {source!r}")
+                edited = edit_file(source, a.get("ops") or [], output=a.get("output"))
+                row_extra = {"file": str(edited), "edited_from": source,
+                             "sha256": hashlib.sha256(edited.read_bytes()).hexdigest(),
+                             "size": edited.stat().st_size,
+                             "ops": len(a.get("ops") or [])}
             elif act == "frame_click":
                 frame = page.frame_locator(str(a["frame"]))
                 name = str(a.get("name") or a.get("text") or "")
