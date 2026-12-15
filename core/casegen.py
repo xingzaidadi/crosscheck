@@ -1,0 +1,772 @@
+"""用例生成器:把散文用例编译成"工具可执行"的 v2 结构化用例。
+
+与 ``core.case_compile`` 的分工:
+  * case_compile 只做"能转就转、不能转就记 NOT_OBSERVABLE";
+  * 本模块在此之上增加**可执行性闸门**:步骤必须落在受控动作词表且目标在页模型
+    白名单内;预期必须落成 typed oracle;任何一条转不出来,用例进复核队列,
+    **绝不**生成假动作、也不静默丢弃预期。
+
+三类产物(每条用例有且只有一个 status):
+  executable        : 步骤/断言全部可机判,可交给 UI 执行器
+  blocked_by_data   : 用例本身没问题,但缺少前置测试数据(带 requirements 明细)
+  needs_api         : 预期属于接口/代码层,UI 执行器做不了,交给接口测试
+  needs_review      : 步骤或预期有无法映射的内容,需人工/LLM 补全后重生成
+
+设计原则:生成器只认"页面可观察的事实"(文案、列名、页码、条数、URL、控件状态),
+不接受"整体感觉"类描述。页模型(profile)提供路由、页签、列名、控件白名单和测试
+数据夹具,让规则有据可依;没有依据就报错,而不是猜。
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+import yaml
+
+from core.case_v2 import validate_v2
+
+# ── 动作词表(与 core.case_execution.STEP_ACTION_MAP 对齐)────────────────
+STEP_VERBS = {
+    "page": ("进入", "访问", "打开", "前往"),
+    "click": ("点击", "点一下", "单击"),
+    "fill": ("输入", "填写", "填入"),
+    "select": ("下拉选择", "选择"),
+    "check": ("勾选",),
+    "uncheck": ("取消勾选",),
+    "switch_tabs": ("切换",),
+    "go_to_page": ("翻到", "跳到", "翻页"),
+    "open_first_record": ("进入第一条", "打开第一条"),
+}
+
+# 写操作关键词:只影响风险等级,不再阻断执行(需显式授权)。
+WRITE_TEXT = re.compile(r"新建|保存|提交|删除|转办|复制|导入|上传|锁定|解锁|暂存|确定|发布|撤回|驳回|废弃")
+DESTRUCTIVE_TEXT = re.compile(r"删除|废弃|作废|无需测算")
+
+# 页面上可被断言为"不可见/不可用"的否定词
+ABSENCE = re.compile(r"不显示|不可见|不出现|不展示|隐藏|不可用|不可点击|置灰|禁用|无(?:输入框|按钮)")
+# 未给具体值的动作:输入/选择但没有值
+VALUE_HINT = re.compile(r"[「“\"]([^」”\"]{1,60})[」”\"]")
+
+# 明确属于接口/代码层、UI 上不可见的描述
+API_LAYER = re.compile(
+    r"\b(?:GET|POST|PUT|DELETE|PATCH)\s+/|Promise\.reject|localStorage|行内存储|"
+    r"返回\s*(?:true|false|\{[^}]*\}|[A-Z][A-Za-z]+\s*结构)|必含字段|响应(?:结构|体)|"
+    r"请求参数|接口(?:调用|请求|返回)|幂等|eventId|rowKey|deletedRowKeys|"
+    r"price_library|price_complete_data|approved_value|数据库|SDK|completeRelatedRows",
+    re.I,
+)
+
+# 前置数据状态关键词 → 夹具键
+DATA_KEYWORDS: list[tuple[re.Pattern, str, str]] = [
+    (re.compile(r"estimationType\s*=\s*DEMAND"),
+     "demand_editable", "estimationType=DEMAND 且可编辑（WAITING_ESTIMATION）的测算单"),
+    (re.compile(r"跨境汽运|国际跨境企业中国始发标准费项"),
+     "cross_border_truck", "报价模板为『国际跨境汽运中国始发标准费项』且含车型信息表的测算单"),
+    (re.compile(r"无关联模板|templates\s*为空"),
+     "no_template_record", "templates 为空数组的测算单"),
+    (re.compile(r"子表已锁定|已锁定"),
+     "locked_subtable", "任一子表已锁定的测算单/草稿"),
+    (re.compile(r"无有效依赖链|无有效模板"),
+     "no_dependency_template", "勾选的报价模板无有效依赖链的测算单"),
+    (re.compile(r"招采.{0,6}(定选|已完成)|定选审批中"),
+     "sourcing_gated", "关联招采处于定选/已完成状态的测算单"),
+    (re.compile(r"部分(?:合规|成功).{0,8}Excel|部分数据不合规"),
+     "import_excel_partial", "部分行不合规的导入 Excel 文件"),
+    (re.compile(r"全量不合规|格式完全错误的\s*Excel"),
+     "import_excel_invalid", "全量不合规的导入 Excel 文件"),
+    (re.compile(r"合规的(?:导入)?\s*Excel|准备合规"),
+     "import_excel_valid", "符合模板格式的导入 Excel 文件"),
+    (re.compile(r"旧格式草稿"),
+     "legacy_draft", "localStorage 中的旧格式草稿"),
+    (re.compile(r"超过\s*40\s*列|多列的子表"),
+     "wide_subtable", "列数超过 40 的测算子表"),
+    (re.compile(r"PENDING_APPROVAL|审批中"),
+     "pending_approval_record", "状态为 PENDING_APPROVAL 的测算单"),
+    (re.compile(r"REJECTED|已驳回"),
+     "rejected_record", "状态为 REJECTED 的测算单"),
+    (re.compile(r"REVOKED|已撤回"),
+     "revoked_record", "状态为 REVOKED 的测算单"),
+    (re.compile(r"NON_ESTIMATION|无需测算"),
+     "non_estimation_record", "状态为 NON_ESTIMATION 的测算单"),
+    (re.compile(r"DEPRECATED|已废弃"),
+     "deprecated_record", "状态为 DEPRECATED 的测算单"),
+    (re.compile(r"COMPLETED|已完成"),
+     "completed_manual", "状态为 COMPLETED 的手工测算单"),
+    (re.compile(r"WAITING_ESTIMATION|待测算"),
+     "editable_manual", "状态为 WAITING_ESTIMATION 的可编辑手工测算单"),
+    (re.compile(r"模拟.{0,8}(?:BPM|回调|接口异常|接口错误|异常|失败)"),
+     "external_stub", "需要外部系统回调/请求模拟的能力(BPM 等)"),
+    (re.compile(r"localStorage|浏览器控制台"),
+     "legacy_draft", "localStorage 草稿夹具(旧格式/无效格式)"),
+    (re.compile(r"存在已发布的报价模板|status=PUBLISHED"),
+     "published_quote_template", "已发布（PUBLISHED/QUOTE）的报价模板"),
+]
+
+
+@dataclass
+class Issue:
+    code: str
+    message: str
+    line: str = ""
+
+
+@dataclass
+class DataRequirement:
+    key: str
+    description: str
+    status: str = "missing"      # available | missing
+    refs: list[str] = field(default_factory=list)
+
+
+@dataclass
+class GeneratedCase:
+    case: dict[str, Any]
+    status: str
+    issues: list[Issue] = field(default_factory=list)
+    data: list[DataRequirement] = field(default_factory=list)
+    coverage: dict[str, Any] = field(default_factory=dict)
+
+
+def _lines(text: str) -> list[str]:
+    rows: list[str] = []
+    for raw in str(text or "").replace("\r", "").split("\n"):
+        line = re.sub(r"^\s*(?:\d+[.、)）]|[-*])\s*", "", raw).strip()
+        if line:
+            rows.append(line)
+    return rows
+
+
+def _q(text: str) -> list[str]:
+    """取全角/直角引号里的字面文本。"""
+    return [m.group(1).strip() for m in re.finditer(r"[「“\"《【]([^」”\"》】]{1,80})[」”\"》】]", text)]
+
+
+class PageProfile:
+    """被测系统的页面知识:路由、页签、列名、控件白名单、测试数据夹具。"""
+
+    def __init__(self, data: dict[str, Any], base_dir: Path | None = None):
+        self.data = data or {}
+        self.base_dir = base_dir
+
+    @classmethod
+    def load(cls, path: str | Path) -> "PageProfile":
+        target = Path(path)
+        return cls(yaml.safe_load(target.read_text(encoding="utf-8")) or {}, target.parent)
+
+    @property
+    def base_url(self) -> str:
+        return str(self.data.get("base_url") or "").rstrip("/")
+
+    def route_for(self, module: str) -> dict[str, Any]:
+        best: tuple[int, dict[str, Any]] = (0, {})
+        for rule in self.data.get("routes") or []:
+            match = str(rule.get("module_regex") or "")
+            if match and re.search(match, module or ""):
+                score = len(match)
+                if score > best[0]:
+                    best = (score, dict(rule))
+        return best[1]
+
+    def fixture(self, key: str) -> dict[str, Any]:
+        return dict((self.data.get("fixtures") or {}).get(key) or {})
+
+    def controls(self, page_kind: str = "") -> set[str]:
+        controls = self.data.get("controls") or {}
+        pool: set[str] = set()
+        for name, values in controls.items():
+            if page_kind and name not in {page_kind, "common"}:
+                continue
+            pool.update(str(item) for item in values or [])
+        return pool
+
+    def known_texts(self) -> set[str]:
+        return {str(item) for item in self.data.get("known_texts") or []}
+
+    def tab_labels(self) -> list[str]:
+        return [str(item) for item in self.data.get("tabs") or []]
+
+    def row_actions(self) -> set[str]:
+        """行内操作按钮:同一文案在其他行仍可见,全页可见性不能证明某行按钮消失。"""
+        return {str(item) for item in self.data.get("row_actions") or []}
+
+    def data_hooks(self) -> list[dict[str, Any]]:
+        """URL 参数 → 数据集依赖。分页/筛选能否观察取决于数据量,页模型显式声明。"""
+        return [dict(item) for item in self.data.get("data_hooks") or []]
+
+    def normalize_path(self, url: str) -> str:
+        for alias, real in (self.data.get("path_aliases") or {}).items():
+            if url.startswith(str(alias)):
+                return str(real) + url[len(str(alias)):]
+        return url
+
+
+def _resolve_url(profile: PageProfile, route: dict[str, Any]) -> tuple[str, list[DataRequirement], list[Issue]]:
+    """按路由模板和夹具生成 URL;夹具缺失 → 数据需求缺失,不编造 id。"""
+    issues: list[Issue] = []
+    needs: list[DataRequirement] = []
+    url = str(route.get("url") or "")
+    for key in route.get("requires") or []:
+        fixture = profile.fixture(str(key))
+        refs = [str(item) for item in fixture.get("refs") or [] if item]
+        requirement = DataRequirement(
+            key=str(key), description=str(fixture.get("description") or key),
+            status="available" if fixture.get("present") and refs else "missing", refs=refs)
+        needs.append(requirement)
+        if requirement.status == "missing":
+            issues.append(Issue("DATA_MISSING", f"缺少测试数据:{requirement.description}", route.get("module_regex", "")))
+    if not url:
+        issues.append(Issue("NAVIGATION_UNRESOLVED", "该模块没有配置页面路由", route.get("module_regex", "")))
+        return "", needs, issues
+    if "{" in url:
+        values: dict[str, str] = {}
+        for key in re.findall(r"\{(\w+)\}", url):
+            fixture = profile.fixture(key)
+            if fixture.get("value"):
+                values[key] = str(fixture["value"])
+            elif fixture.get("refs"):
+                values[key] = str(fixture["refs"][0])
+        try:
+            url = url.format(**values)
+        except KeyError as exc:
+            issues.append(Issue("DATA_MISSING", f"路由占位符无夹具取值:{exc}", url))
+            return "", needs, issues
+    if url.startswith("/"):
+        url = profile.base_url + url
+    return url, needs, issues
+
+
+def _step_target(text: str) -> str:
+    quoted = _q(text)
+    return quoted[0] if quoted else ""
+
+
+def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
+                   url: str) -> tuple[list[dict[str, Any]], list[Issue]]:
+    steps: list[dict[str, Any]] = []
+    issues: list[Issue] = []
+    if url:
+        steps.append({"action": "page", "target": url})
+    page_kind = str(route.get("page") or "")
+    controls = profile.controls(page_kind)
+    known_texts = profile.known_texts()
+    for line in _lines(steps_text):
+        if re.match(r"^(查看|检查|观察|校验|确认|等待|保持|不勾选|不选择)", line):
+            continue  # 观察类描述不产生动作,交给断言
+        if re.search(r"(模拟|构造|重复发送|手动修改\s*localStorage|在浏览器控制台)", line):
+            issues.append(Issue("EXTERNAL_INJECTION", "需要外部注入/构造,UI 动作词表不可表达", line))
+            continue
+        if re.search(r"(切换|依次切换).{0,4}页签", line) or re.search(r"切换到.+页签", line):
+            labels = [item for item in _q(line) if item in profile.tab_labels()]
+            if labels:
+                steps.append({"action": "switch_tabs", "targets": labels})
+            else:
+                issues.append(Issue("AMBIGUOUS_STEP", "页签切换未给出页模型中的页签名", line))
+            continue
+        if re.search(r"(尝试|校验|验证).{0,8}(不可点击|不支持|拦截)", line):
+            issues.append(Issue("EXPECTED_BLOCK_UNSUPPORTED",
+                                "该步骤是『尝试被拦截』,执行器没有 attempt-and-expect-fail 语义", line))
+            continue
+        page_match = re.search(r"(?:访问|进入|打开|前往)\s*(/\S+)", line)
+        if page_match:
+            target = page_match.group(1).rstrip("，。；;")
+            steps.append({"action": "page", "target": profile.base_url + profile.normalize_path(target)})
+            continue
+        if re.search(r"(进入|访问|打开).{0,20}(页面|页|弹框|列表)", line):
+            continue  # 页面到达由 page 步骤覆盖
+        page_match = re.search(r"(?:翻到|跳到)第\s*(\d+)\s*页", line)
+        if page_match:
+            steps.append({"action": "go_to_page", "value": int(page_match.group(1))})
+            continue
+        # 行内操作常写成「点击某测算单的『复制』按钮」,点击与按钮名之间隔着描述;
+        # 只允许有限跨度,避免跨句误抓。
+        click_match = re.search(
+            r"(点击|单击|点一下)[^。；;]{0,24}?"
+            r"[「“\"']?(批量删除|无需测算|新建|复制|查看|编辑|转办|删除|提交|保存|返回|"
+            r"确定|取消|添加行|暂存|数据导出|模板导入|锁定|已锁定|完成|重试|查询|搜索|收起)"
+            r"[」”\"']?", line)
+        if click_match:
+            label = click_match.group(2)
+            if label in controls or label in known_texts:
+                steps.append({"action": "click", "target": label})
+            else:
+                issues.append(Issue("AMBIGUOUS_STEP", f"控件『{label}』不在页模型白名单", line))
+            continue
+        # 口语步骤「在“X”输入“Y”」「在X选择Y」:没有"为/："连接词,也常不加引号。
+        # 旧词表只认"输入…为…",这类真实用例步骤会落成 UNMAPPED_STEP。
+        inline = re.search(
+            r"(?:在|向)\s*[「“‘\"']?([^「」“”‘’\"'\s，,。；]{1,20})[」”’\"']?\s*"
+            r"(?:中|里|内)?\s*(输入|填写|填入|选择)\s*[:：]?\s*"
+            r"[「“‘\"']?([^「」“”‘’\"'\s，,。；]{0,80})[」”’\"']?"
+            r"(?=\s*(?:[，,。；;]|$|然后|并|点击))", line)
+        if inline:
+            label = inline.group(1).strip()
+            verb = inline.group(2)
+            value = inline.group(3).strip()
+            if not value:
+                issues.append(Issue("NEEDS_VALUE", "输入动作没有给出具体值", line))
+                continue
+            steps.append({"action": "select" if verb == "选择" else "fill",
+                          "target": label, "value": value})
+            continue
+        if re.search(r"(输入|填写|填入)", line):
+            quoted = _q(line)
+            label = quoted[0] if len(quoted) >= 1 else ""
+            value = quoted[1] if len(quoted) >= 2 else ""
+            if not value:
+                issues.append(Issue("NEEDS_VALUE", "输入动作没有给出具体值", line))
+                continue
+            steps.append({"action": "fill", "target": label, "value": value})
+            continue
+        if re.search(r"(勾选|取消勾选)", line):
+            label = _step_target(line)
+            if label and (label in controls or label in known_texts):
+                steps.append({"action": "check" if "勾选" in line and "取消" not in line else "uncheck",
+                              "target": label})
+            else:
+                issues.append(Issue("AMBIGUOUS_STEP", "勾选目标不是页面上具名控件(行内 checkbox 无法稳定定位)", line))
+            continue
+        if re.search(r"(输入|选择|设置).{0,12}(为|：|:)", line):
+            issues.append(Issue("AMBIGUOUS_STEP", "输入/选择缺少可定位的字段与值", line))
+            continue
+        if re.search(r"(在|通过|按)\S{0,12}(筛选|搜索|过滤)", line):
+            issues.append(Issue("NEEDS_VALUE", "筛选条件没有给出具体字段/值", line))
+            continue
+        # 其余句子(纯描述)不生成动作;但若含明确动作词仍无法映射,必须记录。
+        if re.search(r"(点击|输入|选择|勾选|切换|翻页|上传|下载)", line):
+            issues.append(Issue("UNMAPPED_STEP", "含动作词但无法映射到受控动作", line))
+    # 去重(连续同 action + target)
+    deduped: list[dict[str, Any]] = []
+    for step in steps:
+        if deduped and deduped[-1] == step:
+            continue
+        if step.get("action") == "click" and any(
+                prev.get("action") == "switch_tabs" and step.get("target") in (prev.get("targets") or [])
+                for prev in deduped):
+            continue
+        deduped.append(step)
+    return deduped, issues
+
+
+STATUS_TEXT = {
+    "WAITING_ESTIMATION": "待测算", "COMPLETED": "已完成", "PENDING_APPROVAL": "审批中",
+    "REJECTED": "已驳回", "REVOKED": "已撤回", "NON_ESTIMATION": "无需测算",
+    "DEPRECATED": "已废弃", "SYNC_FAILED": "同步失败",
+}
+
+
+def _oracle(kind: str, *, value: Any, expected: Any, operator: str, source: str,
+            subject: str = "", strength: str = "L1", **extra: Any) -> dict[str, Any]:
+    return {
+        "id": "", "subject": subject or str(value), "operator": operator,
+        "expected": expected, "proof": "ui", "strength": strength,
+        "kind": kind, "source": source,
+        "exec": {"kind": kind, "value": value, "expected": expected, "source": source,
+                 "fields": [], **extra},
+    }
+
+
+def _api_oracle(method: str, path: str, source: str) -> dict[str, Any]:
+    return {
+        "id": "", "subject": f"{method.upper()} {path}", "operator": "equals",
+        "expected": 200, "proof": "api", "strength": "L1", "kind": "api_status",
+        "source": source,
+        "exec": {"kind": "api_status", "value": path, "expected": 200,
+                 "method": method.upper(), "path": path, "source": source, "fields": []},
+    }
+
+
+def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tuple[list[dict[str, Any]], list[Issue], list[str]]:
+    oracles: list[dict[str, Any]] = []
+    issues: list[Issue] = []
+    unmapped: list[str] = []
+    columns = [str(item) for item in profile.data.get("columns") or []]
+    # 条件分支(未由步骤触发)、状态断言(需要读激活态而非"文本存在")不猜断言:
+    # 宁可记为未覆盖,也不把"页面上恰好有这行字"冒充成业务行为已验证。
+    conditional = re.compile(r"^(?:正常|若|当|如果|仅|已驳回|已撤回|部分|全量|没有历史|无历史|匹配不到|"
+                             r"未锁定|锁定后|解锁后|审批通过后|BPM|模拟|重复|第一次|第二次|首次|再次|"
+                             r"另一单|无效参数|超过\s*200|超长|DEMAND|MANUAL)")
+    state_words = re.compile(r"恢复为|激活|选中|默认|保留|对应刷新|连续|一致|相同|生效|过滤|被过滤|不生效|正确")
+    presence_words = re.compile(r"展示|显示|出现|可见|包含|可见列")
+    for line in _lines(expected_text):
+        line_oracles: list[dict[str, Any]] = []
+        if conditional.match(line):
+            unmapped.append(line)
+            issues.append(Issue("CONDITIONAL_BRANCH", "条件分支未由步骤触发,不生成断言", line))
+            continue
+        # "xxx 是否正常"是疑问句,不是可观察的期望值;曾把它当提示文案生成 contains
+        # 断言,必然误报。整行转未覆盖,交人工补成具体断言。
+        if re.search(r"是否(?:正常|正确|一致|符合|成功|完整|可用|有效)", line):
+            unmapped.append(line)
+            issues.append(Issue("UNMAPPED_EXPECTATION", "疑问句预期没有可观察的期望值", line))
+            continue
+        http = re.search(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s，。；]+)", line, re.I)
+        if http:
+            line_oracles.append(_api_oracle(http.group(1), http.group(2), line))
+            issues.append(Issue("INTERFACE_LEVEL", "该预期属于接口层,已路由到 API 断言", line))
+        url_match = re.search(r"(?:跳转到|地址为|URL\s*[:：]?)\s*[「“]?(/[^\s，。；”]+)", line)
+        if url_match:
+            line_oracles.append(_oracle("url_contains", value=url_match.group(1).rstrip("）」"), expected=True,
+                                        operator="contains", source=line, subject="当前 URL", strength="L2"))
+        status_match = re.search(r"状态(?:变为|更新为|切换为|为)\s*([A-Z_]{4,})", line)
+        if status_match:
+            code = status_match.group(1)
+            text = STATUS_TEXT.get(code, code)
+            line_oracles.append(_oracle("field_value_equals", value="状态", expected=text,
+                                        operator="equals", source=line, subject="状态", strength="L2"))
+        total_match = re.search(r"共\s*(\d+)\s*条|total\s*=\s*0", line)
+        if total_match:
+            if total_match.group(1) is not None:
+                # "共 N 条"是分页总数,断言数字而不是整段文案。真实回归:用例写
+                # 148 条、页面 149 条,visibility 只能给出 {'共 148 条': False};
+                # list_total 直接给 expected/actual,并区分"计数漂移"与"量测不到"。
+                line_oracles.append(_oracle("list_total", value=total_match.group(1),
+                                            expected=int(total_match.group(1)),
+                                            operator="equals", source=line, subject="分页总数"))
+            else:
+                line_oracles.append(_oracle("visibility", value="共 0 条", expected=True,
+                                            operator="equals", source=line, subject="分页总数"))
+        page_match = re.search(r"第\s*(\d+)\s*页", line)
+        if re.search(r"分页|翻页|页码", line) and page_match:
+            line_oracles.append(_oracle("pagination_page", value=page_match.group(1), expected=True,
+                                        operator="equals", source=line, subject="当前页码"))
+        size_match = re.search(r"每页\s*(\d+)\s*条", line)
+        if size_match:
+            line_oracles.append(_oracle("page_size", value=size_match.group(1), expected=True,
+                                        operator="equals", source=line, subject="每页条数"))
+        if re.search(r"勾选状态(?:清空|重置|为空)|无勾选", line):
+            line_oracles.append(_oracle("selected_row_count", value=0, expected=True,
+                                        operator="equals", source=line, subject="已勾选行数"))
+        if re.search(r"只读|readonly|不可编辑", line) and not ABSENCE.search(line):
+            line_oracles.append(_oracle("readonly", value="page", expected=True,
+                                        operator="equals", source=line, subject="页面只读", strength="L2"))
+        # 按钮状态:区分"不显示/隐藏"(应为不可见)与"不可用/置灰/禁用"(仍在但不可用)。
+        # 行内操作(查看/编辑/删除/复制…)在其他行仍存在,全页级状态断言无法证明
+        # "该行按钮消失/置灰",只能转人工或补行级定位。
+        absent_labels: list[str] = []
+        row_blocked: list[str] = []
+        if ABSENCE.search(line):
+            controls_all = profile.controls("")
+            quoted = [label for label in _q(line)
+                      if label in controls_all or label in profile.row_actions()]
+            fallback = re.findall(r"(提交|保存|添加行|批量删除|模板导入|删除|编辑)按钮", line)
+            if re.search(r"不显示|不可见|不出现|不展示|隐藏", line):
+                for label in dict.fromkeys([*quoted, *fallback]):
+                    if label in profile.row_actions():
+                        row_blocked.append(label)
+                        issues.append(Issue(
+                            "NEEDS_ACTIVE_STATE_ORACLE",
+                            f"『{label}』是行内操作,其他行仍可见;全页可见性无法证明该行按钮消失", line))
+                        continue
+                    absent_labels.append(label)
+                    line_oracles.append(_oracle("visibility", value=label, expected=False,
+                                                operator="equals", source=line, subject=label))
+            if re.search(r"不可用|不可点击|置灰|禁用", line):
+                for label in dict.fromkeys([*quoted, *fallback]):
+                    if label in profile.row_actions():
+                        row_blocked.append(label)
+                        issues.append(Issue(
+                            "NEEDS_ACTIVE_STATE_ORACLE",
+                            f"『{label}』是行内操作,多行同名按钮无法唯一判定 enabled=false", line))
+                        continue
+                    absent_labels.append(label)
+                    line_oracles.append(_oracle("enabled", value=label, expected=False,
+                                                operator="equals", source=line, subject=f"按钮 {label}"))
+        enabled_match = re.search(r"「([^」]{1,20})」按钮(可切换|可用|可点击)", line)
+        if enabled_match:
+            line_oracles.append(_oracle("enabled", value=enabled_match.group(1), expected=True,
+                                        operator="equals", source=line,
+                                        subject=f"按钮 {enabled_match.group(1)}"))
+        column_hit = [c for c in columns if c in line]
+        if re.search(r"(?:展示|显示|包含)", line) and len(column_hit) >= 3:
+            line_oracles.append(_oracle("visible_fields", value=", ".join(column_hit),
+                                        expected=True, operator="equals", source=line,
+                                        subject="表格列", fields=column_hit))
+        prompt = re.search(r"(?:提示|报错|弹出)\s*[「“\"]([^」”\"]{1,60})[」”\"]", line)
+        if prompt:
+            line_oracles.append(_oracle("validation_message", value=prompt.group(1), expected=True,
+                                        operator="contains", source=line,
+                                        subject=prompt.group(1), strength="L1"))
+        # 引号文本的"存在性"断言仅用于"展示/提供/出现"这类存在语义;
+        # "恢复为/变为/激活"等状态语义没有对应 oracle,记为未覆盖而不是假绿。
+        quote = _q(line)
+        # "不显示/不可用"里也含"显示"二字,做存在性判断前先剥掉否定短语,
+        # 否则刚被拒绝的行级断言又会从另一条路生成一条假断言。
+        positive = re.sub(r"不显示|不可见|不出现|不展示|隐藏|不可用|不可点击|置灰|禁用", "", line)
+        if quote and presence_words.search(positive) and not state_words.search(positive):
+            for text in quote:
+                if text in absent_labels or text in row_blocked or text in columns:
+                    continue
+                if re.fullmatch(r"[A-Z]{2,}\d{6,}", text) or len(text) >= 2:
+                    line_oracles.append(_oracle("visibility", value=text, expected=True,
+                                                operator="equals", source=line, subject=text))
+        elif quote and state_words.search(line) and not presence_words.search(line):
+            issues.append(Issue("NEEDS_ACTIVE_STATE_ORACLE",
+                                "状态/激活态断言缺少可量测信号(oracle 词表无 active_tab 等)", line))
+            issues.append(Issue("UNMAPPED_EXPECTATION", "预期无法转成可机判断言", line))
+        formula = re.search(r"([一-龥A-Za-z]{2,12})\s*=\s*([^，。；]+)", line)
+        if re.search(r"公式|计算", line) and formula and len(line_oracles) == 0:
+            issues.append(Issue("FORMULA_NEEDS_BINDING", "公式类预期需绑定目标列与操作数", line))
+        if API_LAYER.search(line) and not line_oracles:
+            issues.append(Issue("INTERFACE_LEVEL", "该预期属于接口/代码层,UI 上不可观察", line))
+            issues.append(Issue("ROUTED_API", "已路由到接口测试(需要接口层执行器)", line))
+        if line_oracles:
+            oracles.extend(line_oracles)
+            if state_words.search(line) and not presence_words.search(line):
+                issues.append(Issue("PARTIAL_LINE_COVERAGE", "该行仅部分可判读,剩余语义未覆盖", line))
+        else:
+            unmapped.append(line)
+            if not any(i.line == line and i.code == "UNMAPPED_EXPECTATION" for i in issues):
+                issues.append(Issue("UNMAPPED_EXPECTATION", "预期无法转成可机判断言", line))
+    # 同一用例里"需求触发的列集合 / 手工测算的列集合"是互斥页签的断言;
+    # 单次执行只落在最后一页,全部断言必然有一组误报。此处不猜,转人工拆用例。
+    view_sets = [o for o in oracles if str(o.get("kind")) == "visible_fields"]
+    if len(view_sets) > 1 and len({tuple(o.get("exec", {}).get("fields") or []) for o in view_sets}) > 1:
+        for oracle in view_sets:
+            if oracle in oracles:
+                oracles.remove(oracle)
+            unmapped.append(str(oracle.get("source") or ""))
+            issues.append(Issue("MULTI_VIEW_ORACLE",
+                                "同一用例断言了互斥视图的列集合,单次执行只能覆盖一个视图",
+                                str(oracle.get("source") or "")))
+    for index, oracle in enumerate(oracles, 1):
+        oracle["id"] = f"A-{index:03d}"
+        oracle["exec"]["id"] = oracle["id"]
+    return oracles, issues, unmapped
+
+
+def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -> list[DataRequirement]:
+    # 数据需求只从"前置条件/步骤"读:预期结果里出现"已完成/需求触发"等词是在描述
+    # 断言对象,不代表执行前需要那类数据;混进来会误报 DATA_MISSING。
+    text = "\n".join([getattr(raw, "preconditions", "") or "",
+                      getattr(raw, "test_data", "") or ""])
+    found: dict[str, DataRequirement] = {}
+    for pattern, key, description in DATA_KEYWORDS:
+        if not pattern.search(text):
+            continue
+        fixture = profile.fixture(key)
+        refs = [str(item) for item in fixture.get("refs") or [] if item]
+        found[key] = DataRequirement(
+            key=key,
+            description=str(fixture.get("description") or description),
+            status="available" if fixture.get("present") and refs else "missing",
+            refs=refs,
+        )
+    return list(found.values())
+
+
+def generate_case(raw, profile: PageProfile) -> GeneratedCase:
+    module = str(getattr(raw, "module", "") or "")
+    route = profile.route_for(module)
+    issues: list[Issue] = []
+    url, requirements, url_issues = _resolve_url(profile, route)
+    issues.extend(url_issues)
+
+    steps, step_issues = _compile_steps(profile, route, str(getattr(raw, "steps_text", "") or ""), url)
+    issues.extend(step_issues)
+    oracles, oracle_issues, unmapped = _compile_oracles(
+        profile, str(getattr(raw, "expected_text", "") or ""), url)
+    issues.extend(oracle_issues)
+
+    # "预期按钮不可点击"的拦截类用例:执行器没有 attempt-and-expect-fail 语义,
+    # 保留死点击只会得到一个假的 FAILED。移除该点击并转人工复核。
+    expected_text = str(getattr(raw, "expected_text", "") or "")
+    if re.search(r"不可点击|不支持提交|不显示.{0,4}(?:提交|保存)", expected_text):
+        kept: list[dict[str, Any]] = []
+        for step in steps:
+            if step.get("action") == "click" and str(step.get("target")) in {"提交", "保存"}:
+                issues.append(Issue("EXPECTED_BLOCK_UNSUPPORTED",
+                                    "预期按钮不可点击,执行器缺少 attempt-and-expect-fail 语义,已移除该死点击",
+                                    str(step.get("target"))))
+                continue
+            kept.append(step)
+        steps = kept
+
+    data = _data_requirements(profile, raw, steps)
+    # URL 参数驱动的可观察性取决于数据集:分页/筛选结果不足时组件不渲染,
+    # 断言会变成 INCONCLUSIVE。页模型用 data_hooks 声明这类依赖,提前标数据缺失。
+    for step in steps:
+        if step.get("action") != "page":
+            continue
+        target = str(step.get("target") or "")
+        for hook in profile.data_hooks():
+            pattern = str(hook.get("pattern") or "")
+            key = str(hook.get("fixture") or "")
+            if not key or not pattern or not re.search(pattern, target):
+                continue
+            fixture = profile.fixture(key)
+            refs = [str(item) for item in fixture.get("refs") or [] if item]
+            data.append(DataRequirement(
+                key=key,
+                description=str(fixture.get("description") or key),
+                status="available" if fixture.get("present") and refs else "missing",
+                refs=refs,
+            ))
+    # 步骤里显式点名的状态(REJECTED/REVOKED/...)同样需要对应记录:
+    # "分别进入 7 种状态"这类用例只在步骤里列状态码,不扫就会误判为可执行。
+    status_fixtures = {
+        "PENDING_APPROVAL": "pending_approval_record", "REJECTED": "rejected_record",
+        "REVOKED": "revoked_record", "NON_ESTIMATION": "non_estimation_record",
+        "DEPRECATED": "deprecated_record",
+    }
+    for code in set(re.findall(r"\b(WAITING_ESTIMATION|PENDING_APPROVAL|REJECTED|REVOKED|"
+                               r"COMPLETED|NON_ESTIMATION|DEPRECATED)\b",
+                               str(getattr(raw, "steps_text", "") or ""))):
+        key = status_fixtures.get(code)
+        if not key:
+            continue
+        fixture = profile.fixture(key)
+        refs = [str(item) for item in fixture.get("refs") or [] if item]
+        data.append(DataRequirement(
+            key=key,
+            description=str(fixture.get("description") or f"状态为 {code} 的测算单"),
+            status="available" if fixture.get("present") and refs else "missing",
+            refs=refs,
+        ))
+    merged: list[DataRequirement] = []
+    for item in [*requirements, *data]:
+        if item.key not in {row.key for row in merged}:
+            merged.append(item)
+    missing_data = [item for item in merged if item.status == "missing"]
+    for item in missing_data:
+        issues.append(Issue("DATA_MISSING", f"缺少测试数据:{item.description}", item.key))
+
+    # 同一问题可能从 URL 解析和关键词扫描各报一次,去重后再进报告。
+    deduped_issues: list[Issue] = []
+    seen_issues: set[tuple[str, str, str]] = set()
+    for issue in issues:
+        key = (issue.code, issue.message, issue.line)
+        if key in seen_issues:
+            continue
+        seen_issues.add(key)
+        deduped_issues.append(issue)
+    issues = deduped_issues
+
+    steps_text = str(getattr(raw, "steps_text", "") or "")
+    write = bool(WRITE_TEXT.search(steps_text))
+    destructive = bool(DESTRUCTIVE_TEXT.search(steps_text))
+    has_api = any(str(o.get("proof")) == "api" for o in oracles)
+    has_ui = any(str(o.get("proof")) == "ui" for o in oracles)
+    judgeable = [o for o in oracles if str(o.get("proof")) == "ui"
+                 and str(o.get("operator")) in {"equals", "not_equals", "matches", "gte", "lte", "in"}]
+    step_bad = any(i.code in {"UNMAPPED_STEP", "AMBIGUOUS_STEP", "NEEDS_VALUE",
+                              "EXPECTED_BLOCK_UNSUPPORTED"} for i in issues)
+
+    if route.get("layer") == "api" or (has_api and not has_ui):
+        status = "needs_api"
+    elif step_bad:
+        status = "needs_review"
+    elif missing_data:
+        status = "blocked_by_data"
+    elif not judgeable:
+        issues.append(Issue("NO_JUDGEABLE_ORACLE",
+                            "没有严格算子断言(equals/not_equals/matches),执行也无法判绿"))
+        status = "needs_review"
+    else:
+        status = "executable"
+        if unmapped:
+            issues.append(Issue("PARTIAL_COVERAGE",
+                                f"{len(unmapped)} 行预期未覆盖,仅执行已机判的断言"))
+
+    case_id = str(getattr(raw, "case_id", "") or getattr(raw, "name", ""))
+    case = {
+        "schema_version": 2,
+        "case_id": case_id,
+        "title": str(getattr(raw, "name", "") or case_id),
+        "priority": str(getattr(raw, "level", "") or ""),
+        "traceability": {"requirements": [], "rules": [], "risks": []},
+        "intent": {
+            "target_object": module,
+            "target_action": next((s["action"] for s in steps if s["action"] != "page"), "verify"),
+            "scenario": "write" if write else "read_only",
+            "under_test": case_id,
+        },
+        "preconditions": _lines(getattr(raw, "preconditions", "") or ""),
+        "action": {"capability": "ui_run", "inputs": {"url": url}},
+        "steps": steps,
+        "oracles": oracles,
+        "wait": {},
+        "open_questions": unmapped,
+        "issues": [asdict(i) for i in issues],
+        "risk": "write" if write else "read_only",
+        "write_risk": write,
+        "destructive_risk": destructive,
+        "data_requirements": [asdict(item) for item in merged],
+        "generator": {
+            "name": "casegen", "version": 1, "page_profile": profile.data.get("site", ""),
+            "status": status, "source_row": int(getattr(raw, "row", 0) or 0),
+        },
+        "source": {
+            "module": module,
+            "steps": str(getattr(raw, "steps_text", "") or ""),
+            "expected": str(getattr(raw, "expected_text", "") or ""),
+        },
+    }
+    # 结构化格式本身必须过合同校验;不过就在 issues 里写明,不允许带病执行。
+    errors = validate_v2(case)
+    if errors:
+        issues.extend(Issue("CONTRACT_INVALID", err) for err in errors)
+        case["issues"] = [asdict(i) for i in issues]
+        status = "needs_review"
+        case["generator"]["status"] = status
+
+    expected_lines = _lines(str(getattr(raw, "expected_text", "") or ""))
+    coverage = {
+        "expected_lines": len(expected_lines),
+        "mapped_lines": len(expected_lines) - len(unmapped),
+        "unmapped_lines": len(unmapped),
+        "steps": len(steps),
+        "ambiguous_steps": sum(1 for i in issues if i.code in {"UNMAPPED_STEP", "AMBIGUOUS_STEP", "NEEDS_VALUE"}),
+        "oracles": len(oracles),
+        "judgeable_oracles": sum(1 for o in oracles if str(o.get("operator")) in {"equals", "not_equals", "matches"}),
+    }
+    return GeneratedCase(case=case, status=status, issues=issues, data=merged, coverage=coverage)
+
+
+def generate_all(raw_cases: Iterable[Any], profile: PageProfile) -> list[GeneratedCase]:
+    return [generate_case(raw, profile) for raw in raw_cases]
+
+
+def report(results: list[GeneratedCase]) -> dict[str, Any]:
+    by_status: dict[str, int] = {}
+    by_issue: dict[str, int] = {}
+    by_data: dict[str, list[str]] = {}
+    rows: list[dict[str, Any]] = []
+    for item in results:
+        by_status[item.status] = by_status.get(item.status, 0) + 1
+        for issue in item.issues:
+            by_issue[issue.code] = by_issue.get(issue.code, 0) + 1
+        for requirement in item.data:
+            if requirement.status == "missing":
+                by_data.setdefault(requirement.key, []).append(item.case["case_id"])
+        rows.append({
+            "case_id": item.case["case_id"],
+            "title": item.case["title"],
+            "status": item.status,
+            "coverage": item.coverage,
+            "data_missing": [r.key for r in item.data if r.status == "missing"],
+            "issues": [asdict(i) for i in item.issues],
+        })
+    return {
+        "total": len(results),
+        "by_status": by_status,
+        "by_issue": by_issue,
+        "data_blocked": by_data,
+        "cases": rows,
+    }
+
+
+def write_outputs(results: list[GeneratedCase], out_dir: str | Path) -> dict[str, str]:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    written: dict[str, str] = {}
+    for item in results:
+        path = out / f"{item.case['case_id']}.yaml"
+        path.write_text(yaml.safe_dump(item.case, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        written[item.case["case_id"]] = str(path)
+    report_path = out / "_casegen-report.json"
+    report_path.write_text(json.dumps(report(results), ensure_ascii=False, indent=2), encoding="utf-8")
+    written["_report"] = str(report_path)
+    return written

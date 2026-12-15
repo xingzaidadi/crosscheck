@@ -26,6 +26,9 @@ class LoginConfig:
     steps: list[dict] = field(default_factory=list)  # B 模式的声明式填表步骤
     mfa: dict[str, Any] = field(default_factory=dict)
     session_ttl_minutes: int | None = None
+    # 登录页语言。缺省时按 system → en-US → zh-CN 依次重试,
+    # 避免"profile 里写的是英文 placeholder,换台中文机器就登不上"。
+    locale: str | None = None
 
 
 @dataclass
@@ -71,6 +74,7 @@ def _coerce(data: dict[str, Any], source: Path) -> Profile:
         steps=login_raw.get("steps") or [],
         mfa=login_raw.get("mfa") or {},
         session_ttl_minutes=login_raw.get("session_ttl_minutes"),
+        locale=login_raw.get("locale"),
     )
     db_raw = data.get("db") or {}
     return Profile(

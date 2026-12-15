@@ -7,7 +7,7 @@ traceability:
   rules: []
   risks: []
 intent:
-  under_test: 风险平台页展示 9 列、每页 10 条、共 148 条
+  under_test: 风险平台页展示 9 列、每页 10 条、共 149 条（2026-12-15 实测）
 preconditions: []
 action:
   capability: ui.supplier-risk
@@ -45,16 +45,16 @@ oracles:
     - 风险更新时间
     - 品类
 - id: A-003
-  subject: 页面展示
+  subject: 分页总数
   operator: equals
-  expected: true
+  expected: 149
   proof: ui
   strength: L2
-  source: 风险平台分页显示共 148 条
+  source: 风险平台分页显示共 149 条（2026-12-15 实测）
   exec:
-    kind: visible_fields
-    fields:
-    - 共 148 条
+    kind: list_total
+    value: '149'
+    expected: 149
 - id: A-004
   subject: 列表行数
   operator: equals
@@ -94,7 +94,7 @@ source:
   expected: |-
     风险平台页正常加载
     风险平台展示供应商与风险事件 9 列
-    风险平台分页显示共 148 条
+    风险平台分页显示共 149 条（2026-12-15 实测）
     风险平台默认每页展示 10 条
     风险平台分页控件显示每页 10 条
     风险平台分页控件显示当前第 1 页

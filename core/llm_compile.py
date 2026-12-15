@@ -24,6 +24,7 @@ _KIND_GUIDE = {
     "text_matches": "页面可见文字匹配正则(value 填正则)",
     "field_value_equals": "某字段的值等于某值(value 填字段名,expected 填期望值)",
     "count": "列表/合计条数等于 value(数字)",
+    "list_total": "分页总数(页面“共 N 条”)等于 value(数字)",
     "page_size": "每页条数等于 value(数字)",
     "pagination_page": "当前页码等于 value(数字)",
     "selected_row_count": "已勾选行数等于 value(数字)",
@@ -33,7 +34,7 @@ _KIND_GUIDE = {
     "status_groups": "状态分组展示(value 填 status)",
     "filter_controls": "筛选控件生效(value 填 query)",
 }
-_NUMERIC_KINDS = {"count", "page_size", "pagination_page", "selected_row_count"}
+_NUMERIC_KINDS = {"count", "list_total", "page_size", "pagination_page", "selected_row_count"}
 
 SYSTEM_PROMPT = (
     "你是 UI 测试用例的编译助手。任务:对给定的“未解析预期”逐行判断能否转成"

@@ -65,6 +65,72 @@ def _visible_text_matches(page, value: Any, *, exact: bool = True) -> bool | Non
     return None if result is None else bool(result)
 
 
+_TOTAL_COUNT_RE = re.compile(r"共\s*([0-9][0-9,，]*)")
+_COUNT_TEXT_RE = re.compile(r"共\s*[0-9][0-9,，]*\s*条")
+_PAGE_SIZE_RE = re.compile(r"(?:([0-9]+)\s*条\s*[/／]\s*页|每页\s*([0-9]+)\s*条)")
+
+
+def _paged_scope_texts(page) -> list[str]:
+    """分页控件文本优先、整页文本兜底:总数/每页条数都从真实渲染取。"""
+    texts: list[str] = []
+    try:
+        container = page.locator(
+            "[class*='pagination' i], [class*='pager' i], "
+            "nav[aria-label*='分页'], [role='navigation'][aria-label*='页']")
+        if container.count():
+            texts.append(container.first.inner_text())
+        texts.append(page.locator("body").inner_text())
+    except Exception as exc:  # noqa: BLE001  整页读不到按"未量测"处理
+        observe_swallowed("ui_exec._paged_scope_texts", exc)
+    return [unicodedata.normalize("NFKC", text or "") for text in texts]
+
+
+def _page_totals(page) -> list[int]:
+    """页面"共 N 条"里的数字(全半角/千分位归一);没有则返回空列表。"""
+    totals: list[int] = []
+    for text in _paged_scope_texts(page):
+        # 文本已做 NFKC 归一,全角逗号也成了半角;正则只放数字和逗号,int 不会失败。
+        totals.extend(int(raw.replace(",", "")) for raw in _TOTAL_COUNT_RE.findall(text))
+    return totals
+
+
+def _page_page_size(page) -> int | None:
+    """页面"10 条/页"或"每页 10 条"里的每页条数;量测不到返回 None。"""
+    for text in _paged_scope_texts(page):
+        match = _PAGE_SIZE_RE.search(text)
+        if match:
+            return int(match.group(1) or match.group(2))
+    return None
+
+
+_GRID_ROWS_JS = """
+() => {
+    const rows = new Set();
+    document.querySelectorAll("table tbody tr, [role='row'], [class*='table-row']").forEach(r => {
+        if (!r.offsetParent) return;
+        if (r.querySelector && r.querySelector('th')) return;
+        const c = String((r.className && r.className.toString && r.className.toString()) || '');
+        if (/header|empty|placeholder|no-data/i.test(c)) return;
+        const t = (r.innerText || '').trim();
+        if (!t || /^(暂无数据|无数据|没有数据|No Data)$/i.test(t)) return;
+        let p = r.parentElement, dup = false;
+        rows.forEach(x => { if (x === r || x.contains(r) || r.contains(x)) dup = true; });
+        if (!dup) rows.add(r);
+    });
+    return rows.size;
+}
+"""
+
+
+def _measure_grid_rows(page) -> int | None:
+    """当前列表真实数据行数;量测失败返回 None,不冒充 0 行。"""
+    try:
+        return int(page.evaluate(_GRID_ROWS_JS))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+
 def _labelled_input(page, label: str):
     """按 label/aria-label/placeholder 属性精确找可见输入框;找不到返回 None。"""
     if not label.strip():
@@ -398,32 +464,48 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         ok = None if actual is None else (actual is expected)
     elif oracle["kind"] == "grid_row_count":
         # 表格/列表真实数据行数下限。表头、空态、隐藏行不计;量测不到表格 → INCONCLUSIVE。
-        try:
-            minimum = int(oracle.get("value") or 0)
-        except (TypeError, ValueError):
-            minimum = 0
+        # mode=min_total:按"min(共 N 条, 每页 M 条)"核对行数。用例写"每页展示 10 条"
+        # 但整个列表只有 5 条时,行数 5 才是对的;固定下限 10 会把数据量误报成缺陷。
         expected = bool(oracle.get("expected", True))
-        actual = None
+        rows = _measure_grid_rows(page)
+        if str(oracle.get("mode") or "min") == "min_total":
+            totals = _page_totals(page)
+            total = totals[0] if totals else None
+            size = _page_page_size(page)
+            if rows is None or total is None or size is None:
+                actual = {"rows": rows, "total": total, "page_size": size,
+                          "mode": "min_total"}
+                ok = None
+            else:
+                expected_rows = min(total, size)
+                actual = {"rows": rows, "total": total, "page_size": size,
+                          "expected_rows": expected_rows, "mode": "min_total"}
+                ok = (rows == expected_rows) is expected
+        else:
+            try:
+                minimum = int(oracle.get("value") or 0)
+            except (TypeError, ValueError):
+                minimum = 0
+            actual = rows
+            ok = None if rows is None else ((int(rows) >= minimum) is expected)
+    elif oracle["kind"] == "list_total":
+        # 分页"共 N 条"是数字断言,不是"页面存在『共 148 条』这串字"。
+        # 文本存在性在数据漂移时只给出 False,看不出实际多少条;数字断言直接给
+        # expected/actual,既能区分数据漂移和选择器失效,也让报告可读。
         try:
-            actual = page.evaluate(
-                """() => {
-                    const rows = new Set();
-                    document.querySelectorAll("table tbody tr, [role='row'], [class*='table-row']").forEach(r => {
-                        if (!r.offsetParent) return;
-                        if (r.querySelector && r.querySelector('th')) return;
-                        const c = String((r.className && r.className.toString && r.className.toString()) || '');
-                        if (/header|empty|placeholder|no-data/i.test(c)) return;
-                        const t = (r.innerText || '').trim();
-                        if (!t || /^(暂无数据|无数据|没有数据|No Data)$/i.test(t)) return;
-                        let p = r.parentElement, dup = false;
-                        rows.forEach(x => { if (x === r || x.contains(r) || r.contains(x)) dup = true; });
-                        if (!dup) rows.add(r);
-                    });
-                    return rows.size;
-                }""")
-        except Exception:  # noqa: BLE001
-            actual = None
-        ok = None if actual is None else ((int(actual) >= minimum) is expected)
+            expected_total: int | None = int(str(oracle.get("value") or "").strip())
+        except (TypeError, ValueError):
+            expected_total = None
+        totals = _page_totals(page)
+        if not totals:
+            # 空列表页可能只剩"暂无数据":没有可量测总数,判 INCONCLUSIVE。
+            actual = {"total": None, "expected": expected_total}
+            ok = None
+        else:
+            distinct = sorted(set(totals))
+            actual = {"total": distinct[0] if len(distinct) == 1 else distinct,
+                      "expected": expected_total, "occurrences": len(totals)}
+            ok = expected_total is not None and expected_total in totals
     elif oracle["kind"] == "dialog_open":
         # 弹框开/合:可见的 dialog/modal/drawer 容器数量。容器不存在即"已关闭",
         # 这是确定性量测,不是内容缺失。
@@ -498,8 +580,18 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
                       "visible_matches": visible_matches}
             ok = bool(container_hits or visible_matches)
     elif oracle["kind"] == "text_matches":
-        actual = page.locator("body").inner_text()
-        ok = bool(re.search(str(oracle.get("value") or ""), actual))
+        body = page.locator("body").inner_text()
+        pattern = str(oracle.get("value") or "")
+        # 失败证据不再整页 body:只留命中片段与页面上的"共 N 条"文案,
+        # 否则摘要里几千字导航文本会把真正差异(239 vs 240)淹没。
+        match = re.search(pattern, body) if pattern else None
+        count_texts: list[str] = []
+        for raw in _COUNT_TEXT_RE.findall(unicodedata.normalize("NFKC", body or "")):
+            if raw not in count_texts:
+                count_texts.append(raw)
+        actual = {"matched": bool(match), "snippet": match.group(0) if match else "",
+                  "count_texts": count_texts[:5]}
+        ok = bool(match)
     elif oracle["kind"] in {"text_equals", "text_contains"}:
         locator = page.locator(str(oracle.get("selector") or "body")).first
         actual = locator.inner_text()

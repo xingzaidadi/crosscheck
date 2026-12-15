@@ -28,7 +28,7 @@ from core.ui_agent.capabilities import (  # noqa: E402
 from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
 from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
-from scripts.ui_run import _profile_for_url  # noqa: E402
+from scripts.ui_run import _profile_for_url, _profile_for  # noqa: E402
 
 
 # 必测场景:这些场景只要被纳入本次运行,其结果就必须参与整体聚合。
@@ -221,18 +221,25 @@ def run(args) -> dict:
                     "value": item,
                 } for item in plan.unresolved_expectations]}
     session = args.session or ""
-    profile = _profile_for_url(workspace, args.url)
+    profile = _profile_for(workspace, args.url, getattr(args, "site", "") or "")
     credential_site = profile.credential_site if profile else ""
     creds = site_credentials(credential_site) if credential_site else {}
     session_source = "explicit" if session else "none"
+    login_warning = ""
     if profile and not args.no_session_refresh:
         try:
             session = ensure_session(profile, creds, session_file=session)
             session_source = "ensure_session" if session else session_source
         except (LoginError, OSError, ValueError) as exc:
-            return _auth_required(profile, str(exc), extra={
-                "run_id": run_id, "login": login_preflight(profile, creds),
-                "plan": plan.to_dict()})
+            # 重登失败但手上已有可用的登录态文件(显式 --session 或 profile .auth):
+            # 先用它跑,真过期了页面级登录墙会照实报;不要因为"刷不了新凭据"整批硬拦。
+            if session and Path(session).is_file():
+                login_warning = f"登录态刷新失败,沿用已有登录态: {exc}"[:300]
+                session_source = "explicit_unverified"
+            else:
+                return _auth_required(profile, str(exc), extra={
+                    "run_id": run_id, "login": login_preflight(profile, creds),
+                    "plan": plan.to_dict()})
     elif session and not Path(session).is_file():
         return _auth_required(profile, "session file does not exist", extra={
             "run_id": run_id, "plan": plan.to_dict()})
@@ -411,6 +418,8 @@ def run(args) -> dict:
         "session_source": session_source,
         "planning": _summarize_planning_source(execution),
     }
+    if login_warning:
+        report["login_warning"] = login_warning
     (run_dir / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return report
 
@@ -423,6 +432,8 @@ def main() -> int:
     parser.add_argument("--workspace", default="workspace")
     parser.add_argument("--role", default="default")
     parser.add_argument("--session")
+    parser.add_argument("--site",
+                        help="指定站点 profile(同一 host 多系统时避免按 URL 猜错站点)")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
                         default=DEFAULT_RISK_POLICY,
                         help="默认 authorized_write(写操作默认放开);read_only 显式关闭")

@@ -46,6 +46,17 @@ def _profile_for_url(workspace: Path, url: str):
     return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
+def _profile_for(workspace: Path, url: str, site: str = ""):
+    """选站点 profile:显式 --site 优先;没指定才按 URL 猜。
+
+    同一 host 下常有多个系统(gou/ebuy/risk/...),路径前缀猜错会拿错登录态
+    和凭据,整批用例全报 AUTH_REQUIRED。有 --site 就不再猜。
+    """
+    if site:
+        return load_profile(str(site))
+    return _profile_for_url(workspace, url)
+
+
 def _prepare_auto_binding_candidates(cases_file: Path, url: str, workspace: Path) -> dict:
     """Persist conservative semantic action/oracle candidates for each source case.
 
