@@ -15,9 +15,13 @@ ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gt
 STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in"}
 STEP_ACTIONS = {"page", "click", "fill", "select", "search_select", "date", "press",
                 "switch_tabs", "go_to_page", "select_first_row", "open_first_record",
-                "expand_row", "prepare_filter", "filter", "check", "uncheck", "hover", "frame_click"}
+                "expand_row", "prepare_filter", "filter", "check", "uncheck", "hover",
+                "frame_click", "download", "file_edit", "upload"}
 STEP_VALUE_ACTIONS = {"fill", "filter", "select", "search_select", "date", "press"}
 STEP_TARGET_ACTIONS = {"click", "fill", "filter", "select", "date", "check", "uncheck", "hover", "frame_click"}
+# 下载/回传步骤至少要有触发方式(按钮文案或选择器);文件编辑必须带具体操作。
+STEP_FILE_ACTIONS = {"download", "upload"}
+FILE_EDIT_OPS = {"set_cell", "append_row", "replace_text"}
 # v2 oracle 由 run_batch 的 v2 评估器直接判定,绑定到 oracle_results.<id>;
 # db/event 仍需要 connector 给出具体执行目标(proof=db_assertion 等)。
 NATIVE_ORACLE_PROOFS = {"ui", "api", "manual"}
@@ -145,6 +149,20 @@ def _validate_steps(steps: Any) -> list[str]:
             errors.append(f"step {action} requires target")
         if action in STEP_VALUE_ACTIONS and "value" not in step:
             errors.append(f"step {action} requires value")
+        if (action in STEP_FILE_ACTIONS
+                and not (str(step.get("target") or "").strip()
+                         or str(step.get("selector") or "").strip())):
+            errors.append(f"step {action} requires target or selector")
+        if action == "file_edit":
+            ops = step.get("ops")
+            if not isinstance(ops, list) or not ops:
+                errors.append("step file_edit requires non-empty ops list")
+            else:
+                for index, item in enumerate(ops):
+                    if not isinstance(item, dict) or item.get("op") not in FILE_EDIT_OPS:
+                        errors.append(
+                            f"step file_edit ops[{index}] op must be one of "
+                            f"{sorted(FILE_EDIT_OPS)}")
         if action == "switch_tabs" and not isinstance(step.get("targets"), list):
             errors.append("step switch_tabs requires targets list")
         if action == "go_to_page" and step.get("value") in (None, ""):
