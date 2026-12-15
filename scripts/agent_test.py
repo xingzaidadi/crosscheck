@@ -221,6 +221,7 @@ def run(args) -> dict:
         plan.oracles = list((reusable_asset.get("payload") or {}).get("oracles") or plan.oracles)
     from core.browser_session import SessionOptions, open_session
     with open_session(SessionOptions(headless=not args.headed,
+                                     browser=getattr(args, "browser", "chromium"),
                                      storage_state=session or None)) as browser_session:
         context = browser_session.context
         page = browser_session.page
@@ -409,6 +410,8 @@ def main() -> int:
                              help="将成功轨迹保存为 provisional 回归资产")
     persistence.add_argument("--no-persist", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-session-refresh", action="store_true")
+    parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"),
+                        default="chromium", help="浏览器内核;默认 Chromium")
     parser.add_argument("--interactive-login", action="store_true", default=True,
                         help="遇到复杂登录时允许一次人工接管，完成后自动继续")
     args = parser.parse_args()

@@ -8,6 +8,12 @@
 site: demo                               # 站点标识;登录态存 .auth/<site>.json,知识库按它隔离
 base_url: https://demo.example.com
 
+# ── 多环境/多账号(可选)──────────────────────────────────────────────
+# account: ops            # 账号别名:登录态改存 .auth/<site>.ops.json,同站点多账号并存
+# workspace: ./env-uat    # 绑定到该环境自己的 workspace:登录态/报告落在它下面,环境间互不污染
+# 用法:python scripts/case_run.py --cases ... --compiled --profiles demo,demo-uat
+#       同一套用例逐环境执行,产物落 <report>/env-<profile>/,并生成 matrix.json 汇总。
+
 login:
   # ── A 模式:人工登一次(推荐默认)。能过 2FA/验证码/SSO/跳转,最稳。 ──
   mode: manual

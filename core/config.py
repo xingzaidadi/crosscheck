@@ -31,7 +31,9 @@ def db_params(name: str) -> dict[str, Any] | None:
     口令零落盘:环境变量 VTA_CRED_DB_<NAME>__<KEY>(如 VTA_CRED_DB_ORDERS__PASSWORD)逐键覆盖 db.yaml。"""
     cfg = _load("db.yaml")
     dbs = cfg.get("databases") or {}
-    p = {**(dbs.get(name) or {}), **_env_credentials(f"db_{name}")}
+    # ${ENV:VAR} 先解析成环境变量:配置里只剩引用,口令运行时注入。
+    base = resolve_env_refs(dict(dbs.get(name) or {})) or {}
+    p = {**base, **_env_credentials(f"db_{name}")}
     if not p:
         return None
     # 挡掉占位
@@ -56,6 +58,32 @@ def _env_site_key(site: str) -> str:
     return re.sub(r"[^0-9A-Za-z]+", "_", str(site or "")).strip("_").upper()
 
 
+ENV_REF = re.compile(r"^\$\{ENV:([A-Za-z_][0-9A-Za-z_]*)\}$")
+
+
+def resolve_env_refs(value: Any) -> Any:
+    """``${ENV:VAR}`` → 进程环境变量;未设置时返回 ``None``(由调用方剔除该键)。
+
+    配置里只写引用、真实口令运行时注入:仓库/打包产物里不出现明文。
+    兼容旧配置:普通字符串原样返回。
+    """
+    if isinstance(value, dict):
+        resolved = {}
+        for key, item in value.items():
+            result = resolve_env_refs(item)
+            if result is not None:
+                resolved[key] = result
+        return resolved
+    if isinstance(value, list):
+        return [item for item in (resolve_env_refs(item) for item in value)
+                if item is not None]
+    if isinstance(value, str):
+        match = ENV_REF.match(value.strip())
+        if match:
+            return os.environ.get(match.group(1))
+    return value
+
+
 def _env_credentials(site: str) -> dict[str, Any]:
     """从环境变量读某站点凭据(运行时注入、内存持有、绝不落盘)。
     约定:VTA_CRED_<SITE>__<KEY>=值,如 VTA_CRED_SHOP__ACCOUNT=xxx。
@@ -73,6 +101,7 @@ def site_credentials(site: str) -> dict[str, Any]:
     优先级:环境变量(VTA_CRED_<SITE>__<KEY>,零落盘)覆盖 credentials.yaml;
     两者都有时逐键合并、env 胜出 —— 保证运行时注入的凭据不必写盘也能登录。"""
     cfg = _load("credentials.yaml")
-    merged = dict((cfg.get("sites") or {}).get(site) or {})
+    base = resolve_env_refs(dict((cfg.get("sites") or {}).get(site) or {})) or {}
+    merged = dict(base)
     merged.update(_env_credentials(site))   # env 优先,零落盘
     return merged
