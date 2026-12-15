@@ -41,21 +41,26 @@ STEP_ACTION_MAP = {
     # 行展开(表格行 switcher 内嵌子表):target 可选,指定要展开的记录行。
     "expand_row": lambda s: {"action": "expand_row", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
-                       "value": str(s.get("value") or "")},
+                       "value": str(s.get("value") or ""),
+                       **({"selector": str(s["selector"])} if s.get("selector") else {})},
     # 筛选/搜索框输入是只读验收的一部分:显式 purpose=query,让风险策略把它
     # 识别为读取输入(而不是被当成"改表单"的写动作拦下)。
     "filter": lambda s: {"action": "text", "label": str(s.get("target") or ""),
-                         "value": str(s.get("value") or ""), "purpose": "query"},
+                         "value": str(s.get("value") or ""), "purpose": "query",
+                         **({"selector": str(s["selector"])} if s.get("selector") else {})},
     # 列表页筛选下拉可用 purpose=query 声明为只读筛选输入(与 filter 步骤同口径);
     # 不声明时仍按写动作参与风险策略判定。
     "select": lambda s: {"action": "select", "label": str(s.get("target") or ""),
                          "value": str(s.get("value") or ""),
-                         **({"purpose": str(s["purpose"])} if s.get("purpose") else {})},
+                         **({"purpose": str(s["purpose"])} if s.get("purpose") else {}),
+                         **({"selector": str(s["selector"])} if s.get("selector") else {})},
     # 搜索型选择器(hi-v5 tag-input/fn-search-select):点开→搜索→点选项。
     "search_select": lambda s: {"action": "search_select", "label": str(s.get("target") or ""),
-                                "value": str(s.get("value") or "")},
+                                "value": str(s.get("value") or ""),
+                                **({"selector": str(s["selector"])} if s.get("selector") else {})},
     "date": lambda s: {"action": "date", "label": str(s.get("target") or ""),
-                       "value": str(s.get("value") or "")},
+                       "value": str(s.get("value") or ""),
+                       **({"selector": str(s["selector"])} if s.get("selector") else {})},
     "press": lambda s: {"action": "press", "key": str(s.get("value") or "")},
     "switch_tabs": lambda s: {"action": "switch_tabs",
                               "labels": [str(item) for item in s.get("targets") or []]},
@@ -65,9 +70,12 @@ STEP_ACTION_MAP = {
         "action": "open_first_record",
         **({"column": str(s["target"])} if s.get("target") else {}),
     },
-    "check": lambda s: {"action": "check", "label": str(s.get("target") or "")},
-    "uncheck": lambda s: {"action": "uncheck", "label": str(s.get("target") or "")},
-    "hover": lambda s: {"action": "hover", "text": str(s.get("target") or "")},
+    "check": lambda s: {"action": "check", "label": str(s.get("target") or ""),
+                        **({"selector": str(s["selector"])} if s.get("selector") else {})},
+    "uncheck": lambda s: {"action": "uncheck", "label": str(s.get("target") or ""),
+                          **({"selector": str(s["selector"])} if s.get("selector") else {})},
+    "hover": lambda s: {"action": "hover", "text": str(s.get("target") or ""),
+                        **({"selector": str(s["selector"])} if s.get("selector") else {})},
     # 下载 → 编辑 → 回传闭环:download 保存文件,file_edit 改本地副本,
     # upload 回传编辑后的文件。路径用 ${last_download}/${last_edit} 在步骤间传递。
     "download": lambda s: {"action": "download", "text": str(s.get("target") or ""),

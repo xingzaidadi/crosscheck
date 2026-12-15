@@ -37,8 +37,11 @@ def main() -> int:
     parser.add_argument("--session", help="Playwright storageState 登录态文件")
     parser.add_argument("--run-id")
     parser.add_argument("--only", help="只执行指定用例编号，逗号分隔")
-    parser.add_argument("--allow-write", action="store_true")
-    parser.add_argument("--write-scope", help="写操作安全声明；必须明确测试数据、允许动作和清理策略")
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    parser.add_argument("--read-only", action="store_true",
+                        help="显式关闭写操作(等价 --no-allow-write)")
+    parser.add_argument("--write-scope", help="写操作安全声明；默认 environment=test + AUTOTEST 标记")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--visual-baselines", help="已审批视觉 baseline 目录")
     parser.add_argument("--visual-threshold", type=float, default=0.0)

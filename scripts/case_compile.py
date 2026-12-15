@@ -29,15 +29,23 @@ from core.llm_compile import (  # noqa: E402
 
 
 def run(cases_file: Path, url: str, out: Path, cases_out: Path,
-        llm=None, proposals: dict[str, list] | None = None) -> dict:
+        llm=None, proposals: dict[str, list] | None = None,
+        sources: list[str] | None = None) -> dict:
     raws = read_cases(cases_file)
     out.mkdir(parents=True, exist_ok=True)
     cases_out.mkdir(parents=True, exist_ok=True)
+    # 前端源码 → 选择器绑定:编译期直接写进步骤,执行端无需再猜标签。
+    bindings: list[dict] = []
+    if sources:
+        from core.source_bindings import extract_bindings
+        extracted = extract_bindings(list(sources))
+        bindings = extracted["bindings"]
     issue_counts: collections.Counter = collections.Counter()
     rows = []
     ledgers: list[dict] = []
     invalid: list[dict] = []
     llm_applied = llm_rejected = llm_already = 0
+    binding_steps = 0
     for raw in raws:
         case, issues, audit = compile_case_with_llm(raw, url, llm)
         llm_applied += audit["applied"]
@@ -50,6 +58,11 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
             llm_applied += len(applied["applied"])
             llm_rejected += len(applied["rejected"])
             llm_already += len(applied["already_resolved"])
+        if bindings:
+            from core.source_bindings import apply_bindings_to_steps
+            case["steps"] = apply_bindings_to_steps(case["steps"], bindings)
+            binding_steps += sum(1 for step in case["steps"]
+                                 if step.get("selector_source") == "frontend_source")
         errors = validate_contract(case)
         if errors:
             invalid.append({"case_id": raw.case_id, "errors": errors})
@@ -94,6 +107,8 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
                 "applied": llm_applied, "rejected": llm_rejected,
                 "already_resolved": llm_already},
         "invalid_cases": invalid,
+        "ui_bindings": len(bindings),
+        "ui_binding_steps": binding_steps,
         "issue_counts": dict(issue_counts.most_common()),
         "expectations": aggregate_expectation_ledgers(ledgers),
         "cases": rows,
@@ -123,6 +138,8 @@ def main() -> int:
     parser.add_argument("--llm", action="store_true",
                         help="启用 LLM 编译 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
     parser.add_argument("--proposals", help="人工复核后的提案文件,离线应用")
+    parser.add_argument("--source", action="append", default=[],
+                        help="前端源码路径(可重复):抽出选择器绑定并写进编译步骤")
     args = parser.parse_args()
 
     if args.schema:
@@ -144,11 +161,12 @@ def main() -> int:
     report = run(Path(args.cases).resolve(), args.url,
                  Path(args.out).resolve() if args.out else workspace / "reports" / "case-compile",
                  Path(args.cases_out).resolve() if args.cases_out else workspace / "cases" / "compiled",
-                 llm=llm, proposals=proposals)
+                 llm=llm, proposals=proposals, sources=args.source)
     print(json.dumps({key: report[key] for key in
                       ("cases_total", "cases_with_oracles", "cases_with_strict_oracles",
                        "write_cases", "oracles_total", "strict_oracles_total",
-                       "invalid_cases", "issue_counts", "llm", "expectations")},
+                       "invalid_cases", "ui_bindings", "issue_counts", "llm",
+                       "expectations")},
                      ensure_ascii=False, indent=2))
     return 0
 

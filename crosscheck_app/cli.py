@@ -40,6 +40,15 @@ def _forward(args: argparse.Namespace, names: list[str]) -> list[str]:
     return values
 
 
+def _write_flags(args: argparse.Namespace) -> list[str]:
+    """显式关闭写操作的旗标;默认放开时不用转发任何旗标。"""
+    if getattr(args, "read_only", False):
+        return ["--read-only"]
+    if getattr(args, "allow_write", True) is False:
+        return ["--no-allow-write"]
+    return []
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crosscheck", description="企业 Web 系统自主测试与跨层验证")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -81,7 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     ui_test.add_argument("--session")
     ui_test.add_argument("--run-id")
     ui_test.add_argument("--only")
-    ui_test.add_argument("--allow-write", action="store_true")
+    ui_test.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    ui_test.add_argument("--read-only", action="store_true", help="显式关闭写操作")
     ui_test.add_argument("--write-scope")
     ui_test.add_argument("--headed", action="store_true")
     ui_test.add_argument("--visual-baselines")
@@ -95,7 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
     ui_run.add_argument("--skill")
     ui_run.add_argument("--run-id")
     ui_run.add_argument("--only")
-    ui_run.add_argument("--allow-write", action="store_true")
+    ui_run.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                       help="写操作默认放开;--no-allow-write 显式关闭")
+    ui_run.add_argument("--read-only", action="store_true", help="显式关闭写操作")
     ui_run.add_argument("--write-scope")
     ui_run.add_argument("--headed", action="store_true")
     ui_run.add_argument("--ensure-login", action="store_true")
@@ -109,10 +122,14 @@ def build_parser() -> argparse.ArgumentParser:
     agent_test.add_argument("--workspace", default="workspace")
     agent_test.add_argument("--role", default="default")
     agent_test.add_argument("--session")
-    agent_test.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
-    agent_test.add_argument("--allow-write", action="store_true")
+    agent_test.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                            default="authorized_write",
+                            help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
+    agent_test.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                            help="写操作默认放开;--no-allow-write 显式关闭")
+    agent_test.add_argument("--read-only", action="store_true", help="显式关闭写操作")
     agent_test.add_argument("--allow-destructive", action="store_true",
-                            help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
+                            help="在写授权之上再放行删除/作废类不可逆动作(仅限测试环境)")
     agent_test.add_argument("--write-scope")
     agent_test.add_argument("--run-id")
     agent_test.add_argument("--max-steps", type=int, default=20)
@@ -142,8 +159,12 @@ def build_parser() -> argparse.ArgumentParser:
                       help="场景执行闭环:逐条只读执行主流程/异常/边界场景并分别报告(写场景不自动执行)")
     test.add_argument("--session")
     test.add_argument("--role", default="default")
-    test.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
-    test.add_argument("--allow-write", action="store_true")
+    test.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                      default="authorized_write",
+                      help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
+    test.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                      help="写操作默认放开;--no-allow-write 显式关闭")
+    test.add_argument("--read-only", action="store_true", help="显式关闭写操作")
     test.add_argument("--write-scope")
     test.add_argument("--run-id")
     test.add_argument("--save-regression", action="store_true", help="保存成功轨迹供后续回归")
@@ -186,8 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
                           help="多环境/多账号:逗号分隔的 profile 名,逐环境执行并写 matrix.json")
     case_run.add_argument("--headed", action="store_true")
     case_run.add_argument("--plan-only", action="store_true")
-    case_run.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
-    case_run.add_argument("--allow-write", action="store_true")
+    case_run.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                          default="authorized_write",
+                          help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
+    case_run.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                          help="写操作默认放开;--no-allow-write 显式关闭")
+    case_run.add_argument("--read-only", action="store_true", help="显式关闭写操作")
     case_run.add_argument("--write-scope")
     case_run.add_argument("--no-persist", action="store_true")
     case_run.add_argument("--no-session-refresh", action="store_true")
@@ -206,7 +231,8 @@ def build_parser() -> argparse.ArgumentParser:
     ui_onboard.add_argument("--cases", required=True)
     ui_onboard.add_argument("--login-mode", choices=["manual", "credential"], default="manual")
     ui_onboard.add_argument("--role", action="append", default=[])
-    ui_onboard.add_argument("--allow-write", action="store_true")
+    ui_onboard.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                           help="写操作默认放开;--no-allow-write 显式关闭")
     ui_onboard.add_argument("--cleanup")
 
     ui_assets = sub.add_parser("ui-assets", help="审核、激活和退役 UI binding 资产")
@@ -464,13 +490,15 @@ def dispatch(args: argparse.Namespace) -> int:
                                                               "no_session_refresh", "no_resume"]))
     if args.command == "ui-test":
         return _run("scripts/ui_test.py", _forward(args, ["cases", "url", "workspace", "session",
-                                                            "run_id", "only", "allow_write", "write_scope", "headed",
-                                                            "visual_baselines", "visual_threshold"]))
+                                                            "run_id", "only", "write_scope", "headed",
+                                                            "visual_baselines", "visual_threshold"])
+                    + _write_flags(args))
     if args.command == "ui-run":
         return _run("scripts/ui_run.py", _forward(args, ["cases", "url", "workspace", "session",
-                                                           "skill", "run_id", "only", "allow_write", "write_scope",
+                                                           "skill", "run_id", "only", "write_scope",
                                                            "headed", "ensure_login", "no_session_refresh",
-                                                           "visual_baselines", "visual_threshold"]))
+                                                           "visual_baselines", "visual_threshold"])
+                    + _write_flags(args))
     if args.command == "agent-test":
         if args.history:
             from core.ui_agent.capabilities import history_summary
@@ -478,11 +506,11 @@ def dispatch(args: argparse.Namespace) -> int:
             print(json.dumps(history_summary(args.workspace), ensure_ascii=False, indent=2))
             return 0
         return _run("scripts/agent_test.py", _forward(args, ["url", "instruction", "workspace", "role",
-                                                                "session", "risk_policy", "allow_write",
-                                                                "allow_destructive", "write_scope",
+                                                                "session", "allow_destructive", "write_scope",
                                                                 "run_id", "max_steps", "scenarios", "headed", "save_regression", "no_persist",
                                                                 "no_session_refresh", "interactive_login", "browser"])
-                     + sum((["--answer", answer] for answer in args.answer or []), []))
+                     + sum((["--answer", answer] for answer in args.answer or []), [])
+                     + _write_flags(args))
     if args.command == "test":
         if args.history:
             from core.ui_agent.capabilities import history_summary
@@ -511,7 +539,8 @@ def dispatch(args: argparse.Namespace) -> int:
                 value = getattr(args, name, None)
                 if value:
                     values.extend(["--" + name.replace("_", "-"), str(value)])
-            for name in ("allow_write", "no_persist", "no_session_refresh"):
+            values.extend(_write_flags(args))
+            for name in ("no_persist", "no_session_refresh"):
                 if getattr(args, name, False):
                     values.append("--" + name.replace("_", "-"))
             if args.only:
@@ -541,7 +570,7 @@ def dispatch(args: argparse.Namespace) -> int:
                     + (["--session", args.session] if args.session else [])
                     + (["--write-scope", args.write_scope] if args.write_scope else [])
                     + (["--run-id", args.run_id] if args.run_id else [])
-                    + (["--allow-write"] if args.allow_write else [])
+                    + _write_flags(args)
                     + (["--headed"] if args.headed else [])
                     + (["--save-regression"] if args.save_regression else [])
                     + (["--scenarios"] if getattr(args, "scenarios", False) else [])
@@ -556,9 +585,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "case-run":
         values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "run_id",
                                  "max_steps", "workers", "browser", "profiles", "headed",
-                                 "plan_only", "compiled",
-                                 "risk_policy", "allow_write", "write_scope",
+                                 "plan_only", "compiled", "write_scope",
                                  "no_persist", "no_session_refresh"])
+        values.extend(_write_flags(args))
         for source in args.source or []:
             values.extend(["--source", source])
         return _run("scripts/case_run.py", values)
@@ -566,8 +595,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/case_compile.py", _forward(args, ["cases", "url", "workspace",
                                                                "out", "cases_out"]))
     if args.command == "ui-onboard":
-        values = _forward(args, ["workspace", "system", "url", "cases", "login_mode",
-                                 "allow_write", "cleanup"])
+        values = _forward(args, ["workspace", "system", "url", "cases", "login_mode", "cleanup"])
+        values.extend(_write_flags(args))
         for role in args.role:
             values.extend(["--role", role])
         return _run("scripts/ui_onboard.py", values)

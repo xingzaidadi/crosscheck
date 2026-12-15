@@ -59,7 +59,8 @@ def main() -> int:
     parser.add_argument("--cases", required=True)
     parser.add_argument("--login-mode", choices=["manual", "credential"], default="manual")
     parser.add_argument("--role", action="append", default=[])
-    parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
     parser.add_argument("--cleanup", default="")
     args = parser.parse_args()
     result = onboard(workspace=args.workspace, system=args.system, url=args.url, cases=args.cases,

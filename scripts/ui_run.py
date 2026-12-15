@@ -95,6 +95,7 @@ def _case_driven_namespace(args, workspace: Path, run_dir: Path,
         role="default", session=session or None,
         risk_policy="authorized_write" if args.allow_write else "read_only",
         allow_write=args.allow_write,
+        read_only=bool(getattr(args, "read_only", False)),
         allow_destructive=bool(getattr(args, "allow_destructive", False)),
         write_scope=args.write_scope or "", run_id=run_dir.name,
         max_steps=30, headed=args.headed, no_persist=True,
@@ -155,7 +156,10 @@ def main() -> int:
     parser.add_argument("--skill")
     parser.add_argument("--run-id")
     parser.add_argument("--only")
-    parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    parser.add_argument("--read-only", action="store_true",
+                        help="显式关闭写操作(等价 --no-allow-write)")
     parser.add_argument("--include-non-ui", action="store_true",
                         help="同时执行未识别为 UI 的接口/数据库用例(如实记录结果)")
     parser.add_argument("--allow-destructive", action="store_true",

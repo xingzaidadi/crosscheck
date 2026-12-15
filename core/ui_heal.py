@@ -38,11 +38,22 @@ _CANDIDATE_JS = r"""
 """
 
 
-def resolve_input(page, label: str, ui: dict | None = None, llm_resolver=None):
+def resolve_input(page, label: str, ui: dict | None = None, llm_resolver=None,
+                  selector: str = ""):
     """返回 (控件 locator 或 None, 策略名)。按稳→兜底顺序找 label 对应的 input/textarea。
+    ``selector`` 来自源码级绑定(前端源码抽出的稳定选择器),命中则优先于标签猜测;
     确定性策略全失败且给了 llm_resolver 时,收集候选控件交 LLM 选一个(策略名 'llm');
     llm_resolver(label, candidates)->CSS选择器或None,由调用方(skill 的会话 LLM)注入,默认不启用。"""
     ui = ui or DEFAULT_UI
+
+    if selector:
+        try:
+            bound = page.locator(selector).first
+            if _cnt(page.locator(selector)):
+                bound.wait_for(state="visible", timeout=2000)
+                return bound, "source-selector"
+        except Exception as exc:  # noqa: BLE001  绑定失配时退回标签策略
+            observe_swallowed("ui_heal.resolve_input.selector", exc)
 
     item_input = page.locator(ui["form_item"]).filter(has_text=label).first.locator("input, textarea")
     if _cnt(item_input):

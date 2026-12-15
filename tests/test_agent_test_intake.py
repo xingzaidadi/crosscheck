@@ -21,7 +21,8 @@ def test_agent_request_does_not_require_case_file_or_suite():
 
 def test_write_scope_is_required_when_write_is_authorized():
     request = AgentTestRequest(url="https://example.test", instruction="提交订单",
-                               risk_policy="authorized_write", allow_write=True)
+                               risk_policy="authorized_write", allow_write=True,
+                               write_scope="")
     assert validate_request(request)[0]["field"] == "write_scope"
 
 
