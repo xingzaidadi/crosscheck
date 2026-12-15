@@ -48,6 +48,10 @@ def validate_contract(spec) -> list[str]:
         errors.append("intent 必须是对象")
     if spec.get("risk") not in ("read_only", "write"):
         errors.append(f"risk 只能是 read_only/write,实际 {spec.get('risk')!r}")
+    if spec.get("risk") == "write":
+        from core.write_cleanup import cleanup_contract_errors
+
+        errors.extend(cleanup_contract_errors(spec))
     if not isinstance(spec.get("source"), dict):
         errors.append("source 必须是对象")
 

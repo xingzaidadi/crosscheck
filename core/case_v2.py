@@ -132,6 +132,11 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
     wait = case.get("wait") or {}
     if wait and (float(wait.get("timeout_s", 1)) <= 0 or float(wait.get("interval_s", 1)) <= 0):
         errors.append("wait timeout_s and interval_s must be positive")
+    if str(case.get("risk") or "") == "write":
+        # 写用例没有清理声明就不允许进入执行:残留无法核实等于没写完。
+        from core.write_cleanup import cleanup_contract_errors
+
+        errors.extend(cleanup_contract_errors(case))
     if "steps" in case:
         errors.extend(_validate_steps(case.get("steps")))
     return errors

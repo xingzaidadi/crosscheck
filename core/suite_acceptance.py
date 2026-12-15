@@ -153,6 +153,30 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
         inconclusive_reasons.append(f"{max(skipped, 1)} 条用例 BLOCKED/跳过{detail}")
     if needs_input:
         inconclusive_reasons.append(f"{needs_input} 条用例缺少执行所需输入（NEEDS_INPUT）")
+
+    # 写用例清理门禁:残留 > 0 → FAIL;没有可核实证据 → INCONCLUSIVE。
+    write_rows = [row for row in (summary.get("cases") or [])
+                  if isinstance(row, dict) and str(row.get("risk") or "") == "write"]
+    dirty: list[str] = []
+    unverified: list[str] = []
+    for row in write_rows:
+        case_id = str(row.get("case_id") or "")
+        cleanup = row.get("cleanup") if isinstance(row.get("cleanup"), dict) else {}
+        status = str(cleanup.get("status") or "")
+        residue = cleanup.get("residue")
+        if status == "FAILED" or (_float(residue) if residue is not None else 0) > 0:
+            dirty.append(f"{case_id}(残留 {residue})")
+        elif status != "PASSED":
+            unverified.append(case_id)
+    if dirty:
+        fail_reasons.append(f"{len(dirty)} 条写用例清理后仍有残留: {'、'.join(dirty[:5])}")
+    if unverified:
+        inconclusive_reasons.append(
+            f"{len(unverified)} 条写用例缺少可核实的清理证据: {'、'.join(unverified[:5])}")
+    metrics["write_cases"] = len(write_rows)
+    metrics["cleanup_unverified"] = len(unverified)
+    metrics["cleanup_residue"] = len(dirty)
+
     if passed < cases and not fail_reasons and not inconclusive_reasons:
         inconclusive_reasons.append(f"仅 {passed}/{cases} 条用例 PASS,不足以判定全量通过")
 

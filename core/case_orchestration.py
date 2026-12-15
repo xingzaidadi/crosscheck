@@ -214,6 +214,8 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
             "capability_demand": [],
         },
         "evidence": run_evidence,
+        # 写用例清理核对(执行前/后残留计数);只读用例为 None。
+        "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
         # 跨层判定(UI/API/DB 各自的 PASSED/FAILED/NEEDS_CONFIG 与明细)原样带进报告,
         # 否则 summary 只剩 UI 断言,看不出接口/库校验是否真的执行。
         "layers": dict(result.get("layers") or {}),

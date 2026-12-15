@@ -33,6 +33,7 @@ from core.case_source import read_cases  # noqa: E402
 from core.manual_confirmations import load_confirmations  # noqa: E402
 from core.run_quality import score_run, write_run_quality  # noqa: E402
 from core.suite_plan import classify_case  # noqa: E402
+from core.write_cleanup import append_registry, check_residue  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
 
@@ -212,10 +213,28 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
             result = _needs_input_result(case_id, plan.title, run_id, blocking)
             evidence = {"screenshots": [], "data": [], "missing": ["未执行，无运行证据"]}
         else:
+            writing = str(case.get("risk") or "") == "write" and bool(case.get("cleanup"))
+            # 写用例先量一次基线(同一 marker 的既有残留),执行后再量一次;
+            # 两次都进 registry,报告里能看到"删前的数"和"删后的数"。
+            before = check_residue(workspace, case, run_id) if writing else None
             result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
             result["case_id"] = case_id
             result["title"] = plan.title
             evidence = _stash_evidence(result, report_dir, case_id)
+            if writing:
+                cleanup = check_residue(workspace, case, run_id)
+                cleanup["before_targets"] = (before or {}).get("targets") or []
+                result["cleanup"] = cleanup
+                cleanup_path = report_dir / "cases" / case_id / "cleanup.json"
+                cleanup_path.parent.mkdir(parents=True, exist_ok=True)
+                cleanup_path.write_text(
+                    json.dumps(cleanup, ensure_ascii=False, indent=2), encoding="utf-8")
+                evidence["data"].append(f"cases/{case_id}/cleanup.json")
+                append_registry(report_dir, cleanup)
+                if cleanup["status"] == "FAILED":
+                    # 残留 > 0:写用例的结果不可交付,技术状态直接改 FAIL。
+                    result["status"] = "FAILED"
+                    result["error"] = cleanup["message"]
         result["trace"] = _trace_rel(evidence)
         results.append(result)
         report_cases.append(to_report_case(case, result, evidence=evidence,

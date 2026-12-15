@@ -91,6 +91,28 @@
     },
     "risk": {"enum": ["read_only", "write"]},
     "write_risk": {"type": "boolean"},
+    "cleanup": {
+      "type": "object",
+      "description": "写用例的清理声明:allowed_tables 白名单 + 按 marker 反查残留的目标列。",
+      "required": ["allowed_tables", "targets", "marker"],
+      "properties": {
+        "allowed_tables": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["table", "column"],
+            "properties": {
+              "table": {"type": "string"},
+              "column": {"type": "string"}
+            }
+          }
+        },
+        "marker": {"type": "string", "description": "必须含 ${run} 或 ${case_id}"},
+        "db": {"type": "string"}
+      }
+    },
     "source": {
       "type": "object",
       "required": ["steps", "expected"],
