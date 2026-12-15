@@ -1,0 +1,132 @@
+schema_version: 2
+case_id: SR-XL-17
+title: 按查询结果导出 18 字段（UAT-037）
+traceability:
+  requirements:
+  - SUPPLIER-RISK
+  - UAT-037
+  rules: []
+  risks: []
+intent:
+  under_test: 风险评估列表按查询结果导出，导出文件包含界面 18 个业务字段且行数等于查询结果数
+preconditions:
+- 已登录且具备风险评估列表查看权限
+action:
+  capability: ui.supplier-risk
+write_risk: read
+steps:
+- action: page
+  target: https://migou.test.mioffice.cn/purchase/supplier/risk/handling
+- action: click
+  target: 查询
+- action: download
+  target: 导出
+oracles:
+- id: A-001
+  subject: 风险评估列表页
+  operator: equals
+  expected: true
+  proof: ui
+  strength: L2
+  source: 风险评估列表页正常加载
+  exec:
+    kind: page_health
+- id: A-002
+  subject: 查询结果总数
+  operator: equals
+  expected: 240
+  proof: ui
+  strength: L2
+  source: 默认查询结果总数为 240 条（2026-12-15 实测）
+  exec:
+    kind: list_total
+    value: 240
+- id: A-003
+  subject: 导出文件表头
+  operator: columns_equals
+  expected:
+  - 供应商名称
+  - 供应商风险等级
+  - 处理状态
+  - 使用部门
+  - 跟进人
+  - 变动状态
+  - 风险事件等级
+  - 风险类型
+  - 风险事件
+  - 风险详情
+  - 初筛意见
+  - 风险接入时间
+  - 实际处理人
+  - 风险复核
+  - 处理说明
+  - 风险处理时间
+  - 状态履历
+  - 供应商编码
+  proof: ui
+  strength: L1
+  source: 导出字段=界面 18 个字段（含初筛意见、状态履历链接），表头在第 2 行
+  exec:
+    kind: download_file
+    check: columns_equals
+    row: 2
+    expected:
+    - 供应商名称
+    - 供应商风险等级
+    - 处理状态
+    - 使用部门
+    - 跟进人
+    - 变动状态
+    - 风险事件等级
+    - 风险类型
+    - 风险事件
+    - 风险详情
+    - 初筛意见
+    - 风险接入时间
+    - 实际处理人
+    - 风险复核
+    - 处理说明
+    - 风险处理时间
+    - 状态履历
+    - 供应商编码
+- id: A-004
+  subject: 导出文件数据行数
+  operator: rows_equals
+  expected: 240
+  proof: ui
+  strength: L1
+  source: 导出数据行数=查询结果数 240（2026-12-15 实测）
+  exec:
+    kind: download_file
+    check: rows_equals
+    row: 2
+    expected: 240
+- id: A-005
+  subject: 导出首行供应商编码
+  operator: cell_equals
+  expected: VC202612012354
+  proof: ui
+  strength: L2
+  source: 抽查导出文件首行供应商编码与页面首行一致（2026-12-15 实测）
+  exec:
+    kind: download_file
+    check: cell_equals
+    cell: B3
+    expected: VC202612012354
+- id: A-006
+  subject: 页面首行供应商编码
+  operator: matches
+  expected: VC202612012354
+  proof: ui
+  strength: L2
+  source: 页面首行展示与导出文件一致的供应商编码（2026-12-15 实测）
+  exec:
+    kind: text_matches
+    value: VC202612012354
+issues: []
+risk: read_only
+wait: {}
+open_questions: []
+source:
+  steps: 1. 设置组合查询条件后点【导出】。
+  expected: 导出字段=界面18个字段（含初筛意见、状态履历链接），行数=查询结果数
