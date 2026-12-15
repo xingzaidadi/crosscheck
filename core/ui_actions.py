@@ -56,16 +56,33 @@ def _item(page, label: str, ui: dict):
     return best if best is not None else items.first
 
 
-def _text(page, label, value, ui, llm_resolver=None) -> str:
-    """多策略定位输入控件并填;返回命中的策略名(非 form-item = 发生自愈)。"""
-    loc, strat = resolve_input(page, label, ui, llm_resolver)
+def _text(page, label, value, ui, llm_resolver=None, selector="") -> str:
+    """多策略定位输入控件并填;返回命中的策略名(非 form-item = 发生自愈)。
+
+    ``selector`` 来自源码级绑定,命中时策略名为 source-selector。"""
+    loc, strat = resolve_input(page, label, ui, llm_resolver, selector=selector)
     if loc is None:
         raise RuntimeError(f"找不到字段『{label}』的输入控件(主/备/LLM 策略均失效)")
     loc.fill(str(value), timeout=4000)
     return strat
 
 
-def _select(page, label, value, ui) -> None:
+def _select(page, label, value, ui, selector="") -> None:
+    if selector:
+        # 源码绑定命中:先按原生 select 选,再按组件库触发器点开选。
+        bound = page.locator(selector).first
+        try:
+            bound.select_option(label=str(value), timeout=2500)
+            return
+        except Exception as exc:  # noqa: BLE001  非原生 select:走点开选项
+            observe_swallowed("ui_actions._select.bound", exc)
+        try:
+            bound.click(timeout=3000)
+            pause(page, WAIT.tick)
+            _pick_option(page, value)
+            return
+        except Exception as exc:  # noqa: BLE001  绑定失配时退回标签策略
+            observe_swallowed("ui_actions._select.bound_click", exc)
     it = _item(page, label, ui)
     native = it.locator("select")
     if native.count():
@@ -171,6 +188,13 @@ def _search_select(page, a, ui) -> None:
     # 定位触发点:优先 placeholder 含 label,退回当前可见业务项；同页可能有隐藏/虚拟表单副本。
     trig = page.locator(f'[placeholder*="{label}"]')
     candidates = []
+    if a.get("selector"):
+        try:
+            bound = page.locator(str(a["selector"]))
+            if bound.count():
+                candidates.append(bound)
+        except Exception as exc:  # noqa: BLE001  选择器语法错误时退回标签策略
+            observe_swallowed("ui_actions._search_select.bound", exc)
     if trig.count():
         candidates.append(trig)
     try:
@@ -231,9 +255,9 @@ def _cascader(page, label, path, ui) -> None:
         pause(page, WAIT.micro)
 
 
-def _date(page, label, value, ui, llm_resolver=None) -> str:
+def _date(page, label, value, ui, llm_resolver=None, selector="") -> str:
     """日期:多策略定位 input,优先直接键入;失败则点开选面板里匹配格。返回命中的策略名。"""
-    inp, strat = resolve_input(page, label, ui, llm_resolver)
+    inp, strat = resolve_input(page, label, ui, llm_resolver, selector=selector)
     if inp is None:
         raise RuntimeError(f"找不到日期字段『{label}』")
     try:
@@ -357,15 +381,18 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                           wait_until="domcontentloaded", timeout=20000)
                 target = str(a.get("url") or a.get("value") or "")
             elif act in ("text", "number", "textarea"):
-                strat = _text(page, a["label"], a.get("value", ""), ui, llm_resolver)
+                strat = _text(page, a["label"], a.get("value", ""), ui, llm_resolver,
+                              selector=str(a.get("selector") or ""))
             elif act == "select":
-                _select(page, a["label"], a.get("value", ""), ui)
+                _select(page, a["label"], a.get("value", ""), ui,
+                        selector=str(a.get("selector") or ""))
             elif act == "search_select":
                 _search_select(page, a, ui)
             elif act == "cascader":
                 _cascader(page, a["label"], a.get("path") or [], ui)
             elif act == "date":
-                strat = _date(page, a["label"], a.get("value", ""), ui, llm_resolver)
+                strat = _date(page, a["label"], a.get("value", ""), ui, llm_resolver,
+                              selector=str(a.get("selector") or ""))
             elif act == "grid_cell":
                 _grid_cell(page, a["column"], a.get("value", ""), ui, int(a.get("row", 0)))
             elif act == "click":
@@ -439,9 +466,13 @@ def replay(page, actions: list[dict], ui: dict | None = None, llm_resolver=None)
                 locator = page.locator(str(a.get("selector") or "body")).first
                 locator.press(str(a.get("key") or "Enter"), timeout=int(a.get("timeout_ms") or 5000))
             elif act == "hover":
-                page.get_by_text(str(a.get("text") or ""), exact=False).first.hover(timeout=5000)
+                if a.get("selector"):
+                    page.locator(str(a["selector"])).first.hover(timeout=5000)
+                else:
+                    page.get_by_text(str(a.get("text") or ""), exact=False).first.hover(timeout=5000)
             elif act in {"check", "uncheck"}:
-                locator = resolve_input(page, str(a.get("label") or ""), ui, llm_resolver)[0]
+                locator = resolve_input(page, str(a.get("label") or ""), ui, llm_resolver,
+                                        selector=str(a.get("selector") or ""))[0]
                 if locator is None:
                     raise RuntimeError(f"找不到复选框字段『{a.get('label')}』")
                 if act == "check":

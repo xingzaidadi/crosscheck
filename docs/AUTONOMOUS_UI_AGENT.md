@@ -24,11 +24,17 @@ recommended case-driven mode. If a profile does not exist,
 the Agent still starts from the URL. When a login page is detected, run headed
 once, complete SSO/MFA/CAPTCHA in the opened browser, and the discovered session
 is saved for reuse. The Agent only asks for clarification when an expected result
-cannot be converted into an observable assertion or a write scope is missing.
+cannot be converted into an observable assertion.
+
+Write operations are authorized by default: the default risk policy is
+`authorized_write` with a built-in test scope (`environment=test`,
+`marker=AUTOTEST`, cleanup by marker). Close them explicitly with `--read-only`
+(or `--no-allow-write`, or `--risk-policy read_only`); pass `--write-scope` to
+declare a stricter scope.
 
 The same entrypoint accepts `--session`, `--role`, `--risk-policy`,
-`--allow-write`, `--write-scope`, `--run-id`, and `--save-regression` for
-advanced runs. A run is not saved as a regression asset by default; use
+`--allow-write / --no-allow-write`, `--read-only`, `--write-scope`, `--run-id`,
+and `--save-regression` for advanced runs. A run is not saved as a regression asset by default; use
 `--save-regression` when the successful exploration should be reused. These
 are execution controls, not UI automation configuration: users do not need to
 provide selectors, page models, bindings, or Playwright code.
@@ -101,6 +107,52 @@ explicit API status such as `确认接口状态码为200` is evaluated. Database
 event layers are reported as `NEEDS_CONFIG` until a workspace connector and a
 concrete oracle are supplied; they are never silently marked PASS.
 
+## Session keepalive and login fallback
+
+Login state is kept and renewed automatically instead of failing the batch on
+the first `AUTH_REQUIRED`:
+
+- `core/session_keepalive.py` probes the profile session file and renews it via
+  `ensure_session`. `credential` profiles re-login unattended (`refreshed` /
+  `reused`); `manual` profiles without a session, SSO, MFA, or CAPTCHA walls are
+  reported as `needs_manual` instead of looping.
+- Login walls are classified (`permission`, `credential`, `expired`, `mfa`,
+  `sso`, `captcha`) from page text, URL, or error reason, so the report says
+  *which* wall was hit.
+- `scripts/agent_test.py` returns `AUTH_REQUIRED` with `login_wall` and
+  `remediation` (concrete commands such as `crosscheck login --url ... --headed`),
+  never echoing credentials or cookie values.
+- `scripts/case_run.py` retries a serial case once after a successful re-login
+  (`auth_recovery` in the result). Concurrent runs and runs with
+  `no_session_refresh` are not retried, to avoid thundering re-login.
+
+## Source-level contract and selector extraction
+
+When frontend/backend sources are supplied, `--source <path>` now feeds an
+automatic extraction pass (`core/source_bindings.py`, `core/case_evidence.py`):
+
+- Java Spring controllers + DTOs and OpenAPI/Swagger documents are ingested into
+  interface contracts and ExecSpec **drafts** under
+  `<workspace>/source_analysis/contracts/` and `.../contract_drafts/`
+  (`verify_status: draft` — review before promoting to canonical).
+- Frontend sources (`.vue/.html/.js/.jsx/.ts/.tsx/.wxml`) are scanned for stable
+  locators: `data-testid`/`data-test`/`data-cy`/`data-qa`/`data-e2e` (0.95),
+  `id` (0.85), `name` (0.75), `aria-label`/`placeholder` (0.7). Dynamic values
+  (`{{ }}`, `${ }`, `:attr=`) are skipped. The label→selector map is written to
+  `source_analysis/ui_bindings.json`.
+- Bindings are injected into compiled steps (`case_compile --source`) and plan
+  actions only when the step has no selector yet and the control kind matches;
+  execution resolves them first (`ui_heal.resolve_input` → `source-selector`),
+  falling back to label strategies. Unknown labels are never guessed.
+
+```powershell
+crosscheck case-compile --source backend/src --source web/src ...
+crosscheck test https://test.example.com/orders --cases cases.yaml --source backend/src --source web/src
+```
+
+The source manifest stays redacted (secrets never appear in excerpts or reports),
+and extraction failures are surfaced as warnings instead of aborting the run.
+
 ## Built-in quality and regression evidence
 
 Every autonomous run also captures a semantic page map, screenshots, DOM,
@@ -120,8 +172,12 @@ external DB/MQ/event checks remain connector- and oracle-gated.
 ## Safety
 
 - Navigation, tabs, pagination, search, filtering, and detail viewing are autonomous.
-- Business data edits require `--risk-policy authorized_write --allow-write --write-scope "..."`.
+- Business data edits are authorized by default (`authorized_write` + built-in AUTOTEST scope);
+  close them with `--read-only`, and override the scope with `--write-scope "..."`.
 - Destructive actions remain blocked even under generic write authorization.
+- Login state is renewed automatically where possible; SSO/MFA/CAPTCHA walls
+  stop with `AUTH_REQUIRED` + `login_wall` + `remediation` instead of retrying
+  blindly, and credentials/cookies are never printed.
 - Production access and credentials remain governed by the existing workspace and profile controls.
 
 ## MCP

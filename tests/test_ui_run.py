@@ -58,16 +58,18 @@ def test_ui_run_creates_reviewable_binding_and_oracle_candidates(tmp_path: Path)
     assert len(assets) == 2
 
 
-def test_write_execution_requires_explicit_scope(tmp_path: Path):
-    cases = tmp_path / "cases.csv"
-    cases.write_text("name,steps_text,expected_text\nTC1-提交,点击提交,显示成功\n", encoding="utf-8")
-    result = run(argparse.Namespace(
-        cases=str(cases), url="https://example.test/list", workspace=str(tmp_path / "workspace"),
-        session=None, run_id=None, only=None, allow_write=True, write_scope="",
-        headed=False, timeout_ms=1000, wait_ms=0,
-    ))
-    assert result["status"] == "NEEDS_INPUT"
-    assert result["missing_information"][0]["field"] == "write_scope"
+def test_write_execution_defaults_to_authorized_scope():
+    """写操作默认放开:空 scope 会被补成默认 scope,不再卡 NEEDS_INPUT;显式关闭才生效。"""
+    from core.write_policy import normalize_write_args, validate_write_policy
+
+    opened = normalize_write_args(argparse.Namespace(allow_write=True, write_scope=""))
+    assert opened.risk_policy == "authorized_write"
+    assert opened.allow_write is True
+    assert validate_write_policy(opened.write_scope) == []
+
+    closed = normalize_write_args(argparse.Namespace(read_only=True, allow_write=True, write_scope=""))
+    assert closed.risk_policy == "read_only"
+    assert closed.allow_write is False
 
 
 # ── ui-run 接线:必须走用例驱动(新编译器 + agent 执行)链路 ─────────

@@ -15,6 +15,7 @@ from core.api_events import ApiEventCollector  # noqa: E402
 from core.layer_assertions import evaluate_api_layer, evaluate_db_layer  # noqa: E402
 from core.config import site_credentials  # noqa: E402
 from core.login import LoginError, ensure_session, login_preflight  # noqa: E402
+from core.session_keepalive import classify_login_wall, remediation_for  # noqa: E402
 from core.ui_agent.hardening import find_reusable_asset, harden_run  # noqa: E402
 from core.ui_agent.auth import login_signal, wait_for_human_login  # noqa: E402
 from core.ui_agent.runtime import AgentRuntime  # noqa: E402
@@ -26,6 +27,7 @@ from core.ui_agent.capabilities import (  # noqa: E402
 )
 from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
+from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
 from scripts.ui_run import _profile_for_url  # noqa: E402
 
 
@@ -143,7 +145,31 @@ def _mark_auth_uncertain(execution: dict, signal_level: str) -> dict:
     return execution
 
 
+def _login_wall(page=None, reason: str = "") -> str:
+    """把登录拦截归到 SSO/验证码/MFA/权限/过期,便于报告直接指出补救方向。"""
+    url = str(getattr(page, "url", "") or "")
+    text = ""
+    if page is not None:
+        try:
+            text = page.locator("body").inner_text(timeout=1000)[:1500]
+        except Exception:  # noqa: BLE001 取正文失败只影响分类精度,不阻断
+            text = ""
+    return classify_login_wall(url=url, text=text, reason=reason)
+
+
+def _auth_required(profile, reason: str, *, page=None, extra: dict | None = None) -> dict:
+    """统一 AUTH_REQUIRED 载荷:原因 + 登录墙 + 可执行补救动作(不含任何凭据值)。"""
+    wall = _login_wall(page, reason)
+    payload = {"status": "AUTH_REQUIRED", "reason": reason, "login_wall": wall,
+               "remediation": remediation_for(profile, wall)}
+    if extra:
+        payload.update(extra)
+    return payload
+
+
 def run(args) -> dict:
+    # 写操作默认放开;--read-only / --no-allow-write 显式关闭。
+    normalize_write_args(args)
     workspace = Path(args.workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     set_workspace(workspace)
@@ -204,11 +230,12 @@ def run(args) -> dict:
             session = ensure_session(profile, creds, session_file=session)
             session_source = "ensure_session" if session else session_source
         except (LoginError, OSError, ValueError) as exc:
-            return {"status": "AUTH_REQUIRED", "reason": str(exc), "run_id": run_id,
-                    "login": login_preflight(profile, creds), "plan": plan.to_dict()}
+            return _auth_required(profile, str(exc), extra={
+                "run_id": run_id, "login": login_preflight(profile, creds),
+                "plan": plan.to_dict()})
     elif session and not Path(session).is_file():
-        return {"status": "AUTH_REQUIRED", "reason": "session file does not exist", "run_id": run_id,
-                "plan": plan.to_dict()}
+        return _auth_required(profile, "session file does not exist", extra={
+            "run_id": run_id, "plan": plan.to_dict()})
     # 缺陷6:凭据登录拿不到 session 时,回退到已沉淀的登录态(profile .auth / discovered),
     # 不再无视上次人工登录结果反复要求登录。优先级在 _resolve_session 内保证。
     if not session or not Path(session).is_file():
@@ -235,15 +262,16 @@ def run(args) -> dict:
         login_meta = signal.to_dict()
         if signal.level == "login":
             if not args.interactive_login:
-                return {"status": "AUTH_REQUIRED", "reason": "login page detected", "run_id": run_id,
-                        "login_signal": login_meta, "plan": plan.to_dict()}
+                return _auth_required(profile, "login page detected", page=page, extra={
+                    "run_id": run_id, "login_signal": login_meta, "plan": plan.to_dict()})
             if not args.headed:
-                return {"status": "AUTH_REQUIRED",
-                        "reason": "login page detected; rerun with --headed for one-time human handoff",
-                        "run_id": run_id, "login_signal": login_meta, "plan": plan.to_dict()}
+                return _auth_required(
+                    profile, "login page detected; rerun with --headed for one-time human handoff",
+                    page=page, extra={"run_id": run_id, "login_signal": login_meta,
+                                      "plan": plan.to_dict()})
             if not wait_for_human_login(page):
-                return {"status": "AUTH_REQUIRED", "reason": "human login timed out", "run_id": run_id,
-                        "login_signal": login_meta, "plan": plan.to_dict()}
+                return _auth_required(profile, "human login timed out", page=page, extra={
+                    "run_id": run_id, "login_signal": login_meta, "plan": plan.to_dict()})
             discovered_session = workspace / ".auth" / "discovered-session.json"
             discovered_session.parent.mkdir(parents=True, exist_ok=True)
             context.storage_state(path=str(discovered_session))
@@ -395,10 +423,15 @@ def main() -> int:
     parser.add_argument("--workspace", default="workspace")
     parser.add_argument("--role", default="default")
     parser.add_argument("--session")
-    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
-    parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                        default=DEFAULT_RISK_POLICY,
+                        help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    parser.add_argument("--read-only", action="store_true",
+                        help="显式关闭写操作(等价 --risk-policy read_only --no-allow-write)")
     parser.add_argument("--allow-destructive", action="store_true",
-                        help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
+                        help="在写授权之上再放行删除/作废类不可逆动作(仅限测试环境)")
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
     parser.add_argument("--max-steps", type=int, default=20)

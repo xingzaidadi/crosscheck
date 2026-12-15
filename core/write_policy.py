@@ -11,6 +11,55 @@ from dataclasses import dataclass, asdict
 from typing import Any
 
 
+# 写操作默认放开:无人值守跑测试时,写用例不该先被"未授权"卡成 NEEDS_INPUT。
+# 关闭只有两条显式路径:--read-only / --no-allow-write(或 risk_policy=read_only)。
+# 破坏性动作(删除/作废)仍默认拦截,必须额外 --allow-destructive 才放行。
+DEFAULT_RISK_POLICY = "authorized_write"
+DEFAULT_WRITE_SCOPE = (
+    "environment=test; marker=AUTOTEST; "
+    "actions=create,update,submit,upload,import,publish; "
+    "cleanup=按 AUTOTEST 标记核对并清理本批测试数据"
+)
+
+
+def effective_write_policy(risk_policy: str | None = None,
+                           allow_write: bool | None = None,
+                           write_scope: str | None = None) -> tuple[str, bool, str]:
+    """把三个写开关归一化成 (risk_policy, allow_write, write_scope)。
+
+    - 默认 authorized_write + 允许写 + 默认 scope;
+    - risk_policy=read_only 或 allow_write=False 显式关闭;
+    - 显式给的 scope 原样保留,空串才补默认 scope。
+    """
+    policy = str(risk_policy or DEFAULT_RISK_POLICY).strip() or DEFAULT_RISK_POLICY
+    if policy not in {"read_only", "authorized_write"}:
+        policy = DEFAULT_RISK_POLICY
+    scope = str(write_scope or "").strip()
+    if policy == "read_only":
+        return "read_only", False, scope
+    allowed = True if allow_write is None else bool(allow_write)
+    if allowed and not scope:
+        scope = DEFAULT_WRITE_SCOPE
+    return policy, allowed, scope
+
+
+def normalize_write_args(args: Any) -> Any:
+    """就地归一化 CLI/脚本入参,让所有入口共享同一套写默认值。
+
+    缺省属性视为"未指定"→ 默认放开;``read_only=True`` 强制关闭。
+    """
+    risk_policy = getattr(args, "risk_policy", None)
+    allow_write = getattr(args, "allow_write", None)
+    if getattr(args, "read_only", False):
+        risk_policy, allow_write = "read_only", False
+    policy, allowed, scope = effective_write_policy(
+        risk_policy, allow_write, getattr(args, "write_scope", None))
+    args.risk_policy = policy
+    args.allow_write = allowed
+    args.write_scope = scope
+    return args
+
+
 @dataclass(frozen=True)
 class WritePolicy:
     environment: str

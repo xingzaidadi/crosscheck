@@ -34,8 +34,15 @@ from core.case_schedule import schedule  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.manual_confirmations import load_confirmations  # noqa: E402
 from core.run_quality import score_run, write_run_quality  # noqa: E402
+from core.session_keepalive import (  # noqa: E402
+    classify_login_wall,
+    keepalive,
+    remediation_for,
+    should_retry_auth,
+)
 from core.suite_plan import classify_case  # noqa: E402
 from core.write_cleanup import append_registry, check_residue  # noqa: E402
+from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
 
@@ -169,6 +176,55 @@ def _parallel_note(workers: int, batches: list[list[int]]) -> dict:
             "cases": sum(len(batch) for batch in batches)}
 
 
+def _auth_recovery(args, workspace: Path, url: str, *, reason: str = "") -> dict:
+    """AUTH_REQUIRED 后的串行恢复:credential 模式自动重登,manual/SSO 给人工兜底。
+
+    返回状态、登录墙类别与补救动作;绝不包含 session 内容或任何凭据值。
+    """
+    from core.config import site_credentials
+    from core.workspace import set_workspace
+    from scripts.ui_run import _profile_for_url
+
+    try:
+        set_workspace(workspace)   # profile 发现以本次 --workspace 为准
+        profile = _profile_for_url(workspace, url)
+        if profile is None:
+            return {"status": "skipped", "reason": "未匹配到站点 profile,无法自动重登"}
+        mode = str(getattr(getattr(profile, "login", None), "mode", "manual") or "manual")
+        if mode != "credential":
+            wall = classify_login_wall(reason=reason) or "sso"
+            return {"status": "needs_manual", "wall": wall,
+                    "reason": "manual/SSO 登录态不能自动重建,需要一次人工登录",
+                    "remediation": remediation_for(profile, wall)}
+        creds = site_credentials(profile.credential_site) if profile.credential_site else {}
+        return keepalive(profile, creds, force=True,
+                         session_file=str(getattr(args, "session", "") or "")).to_dict()
+    except Exception as exc:  # noqa: BLE001  重登失败只影响重试,不推翻原结论
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]}
+
+
+def _retry_after_auth(result: dict, args, workspace: Path, url: str, *,
+                      concurrent: bool, rerun) -> dict:
+    """串行用例报 AUTH_REQUIRED 时重登一次并重跑;并发/显式 no_session_refresh 不重试。
+
+    ``rerun(session_path)`` 用恢复出的登录态重跑同一条用例。重登失败时保留原始
+    结论,只把登录墙类别与补救动作附在 ``auth_recovery``/``remediation`` 上。
+    """
+    if not should_retry_auth(result.get("status"), concurrent=concurrent) \
+            or getattr(args, "no_session_refresh", False):
+        return result
+    reason = str(result.get("reason") or result.get("error") or "")
+    recovery = _auth_recovery(args, workspace, url, reason=reason)
+    result["auth_recovery"] = recovery
+    if recovery.get("status") not in {"refreshed", "reused"}:
+        if recovery.get("remediation"):
+            result.setdefault("remediation", recovery["remediation"])
+        return result
+    retried = rerun(str(recovery.get("session_file") or ""))
+    retried["auth_recovery"] = {**recovery, "retried": True}
+    return retried
+
+
 def _env_error_result(case_id: str, title: str, run_id: str, exc: Exception) -> dict:
     """并发下某条用例抛异常:收敛成 ENV_ERROR,不拖垮同批其他用例。"""
     message = f"{type(exc).__name__}: {exc}"
@@ -294,11 +350,19 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     if args.url:
         from core.environments import retarget_cases
         cases = retarget_cases(cases, args.url)
-    # 前后端代码/方案/库结构是只读证据:编入清单随报告留档,不参与执行。
+    # 前后端代码/方案/库结构是只读证据:编入清单随报告留档,并抽出
+    # 接口契约与前端选择器绑定;绑定注入编译步骤,参与真实执行。
     sources = [item for item in (getattr(args, "source", None) or []) if item]
     source_manifest = ingest_sources(
         sources, report_dir / "source_manifest.json") if sources else {}
+    bindings = _source_bindings(source_manifest)
+    if bindings:
+        from core.source_bindings import apply_bindings_to_steps
+        for case in cases:
+            case["steps"] = apply_bindings_to_steps(case.get("steps"), bindings)
     plan_payload = {"schema_version": 2, "cases": []}
+    if bindings:
+        plan_payload["ui_bindings"] = {"count": len(bindings), "source": "frontend_source"}
     if source_manifest:
         plan_payload["source_manifest"] = source_manifest
     plans = []
@@ -349,12 +413,21 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         # 并发用例统一用主线程预取的登录态,不允许各自刷新 session 文件。
         request_session = session_override if index in concurrent else None
         request_refresh = True if index in concurrent else None
-        try:
-            result = run_agent_test(_compiled_request(
-                plan, args, workspace, run_id, session=request_session,
-                no_session_refresh=request_refresh))
-        except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
-            result = _env_error_result(case_id, plan.title, run_id, exc)
+
+        def _run_once(session=None):
+            try:
+                return run_agent_test(_compiled_request(
+                    plan, args, workspace, run_id,
+                    session=request_session if session is None else session,
+                    no_session_refresh=request_refresh))
+            except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
+                return _env_error_result(case_id, plan.title, run_id, exc)
+
+        # 串行遇到 AUTH_REQUIRED:重登一次再跑;并发 worker 不重登(避免并发刷新同一 session)。
+        result = _retry_after_auth(
+            _run_once(), args, workspace,
+            plan.url or str(getattr(args, "url", "") or ""),
+            concurrent=index in concurrent, rerun=_run_once)
         result["case_id"] = case_id
         result["title"] = plan.title
         evidence = _stash_evidence(result, report_dir, case_id)
@@ -432,6 +505,18 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
             "run_quality": summary["run_quality"]}
 
 
+def _source_bindings(manifest: dict) -> list[dict]:
+    """取出 ingest_sources 抽出的前端 UI 绑定;没有就返回空列表(不猜测)。"""
+    path = str(((manifest or {}).get("analysis") or {}).get("ui_bindings", {}).get("path") or "")
+    if not path:
+        return []
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return list(data.get("bindings") or [])
+
+
 def _safe_id(value: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(value))[:80]
 
@@ -451,6 +536,8 @@ def _deferred_row(raw) -> dict:
 
 
 def execute(args, report_dir: Path | None = None) -> dict:
+    # 写操作默认放开;--read-only / --no-allow-write 显式关闭。归一化后再进入任何门禁。
+    normalize_write_args(args)
     workspace = Path(args.workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     if report_dir is None:
@@ -489,6 +576,13 @@ def execute(args, report_dir: Path | None = None) -> dict:
                              risk_policy=args.risk_policy,
                              allow_write=args.allow_write,
                              write_scope=args.write_scope or "")
+    bindings = _source_bindings(source_manifest)
+    if bindings:
+        from core.source_bindings import apply_bindings_to_actions
+        for item in plans:
+            doc = getattr(item, "plan", None)
+            if isinstance(doc, dict) and doc.get("actions"):
+                doc["actions"] = apply_bindings_to_actions(doc["actions"], bindings)
     plan_payload = {"schema_version": 1, "cases": [item.to_dict() for item in plans],
                     "source_manifest": str(report_dir / "source_manifest.json")}
     (report_dir / "case_plan.json").write_text(json.dumps(plan_payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -510,27 +604,34 @@ def execute(args, report_dir: Path | None = None) -> dict:
     def _run_one(index: int) -> dict:
         item = plans[index]
         run_id = f"{report_dir.name}-{index + 1:03d}-{_safe_id(item.case_id)}"
-        try:
-            request = SimpleNamespace(
-                url=args.url, instruction=item.instruction, workspace=str(workspace),
-                role=item.role or args.role,
-                session=(session_override if index in concurrent else args.session),
-                risk_policy=args.risk_policy, allow_write=args.allow_write,
-                write_scope=args.write_scope or "",
-                allow_destructive=bool(getattr(args, "allow_destructive", False)),
-                run_id=run_id,
-                max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
-                no_session_refresh=(True if index in concurrent
-                                    else getattr(args, "no_session_refresh", False)),
-                interactive_login=getattr(args, "interactive_login", True),
-                browser=getattr(args, "browser", "chromium"),
-                # 已编译的动作/断言直连执行:传 plan 对象就不会再用散文正则二次解析,
-                # 否则"预期结果"会被重新当成操作(TC01 的 check 就是这么来的)。
-                plan=AgentTestPlan.from_dict(item.plan),
-            )
-            result = run_agent_test(request)
-        except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
-            result = _env_error_result(item.case_id, item.title, run_id, exc)
+
+        def _run_once(session=None):
+            try:
+                request = SimpleNamespace(
+                    url=args.url, instruction=item.instruction, workspace=str(workspace),
+                    role=item.role or args.role,
+                    session=(session if session is not None else
+                             (session_override if index in concurrent else args.session)),
+                    risk_policy=args.risk_policy, allow_write=args.allow_write,
+                    write_scope=args.write_scope or "",
+                    allow_destructive=bool(getattr(args, "allow_destructive", False)),
+                    run_id=run_id,
+                    max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
+                    no_session_refresh=(True if index in concurrent
+                                        else getattr(args, "no_session_refresh", False)),
+                    interactive_login=getattr(args, "interactive_login", True),
+                    browser=getattr(args, "browser", "chromium"),
+                    # 已编译的动作/断言直连执行:传 plan 对象就不会再用散文正则二次解析,
+                    # 否则"预期结果"会被重新当成操作(TC01 的 check 就是这么来的)。
+                    plan=AgentTestPlan.from_dict(item.plan),
+                )
+                return run_agent_test(request)
+            except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
+                return _env_error_result(item.case_id, item.title, run_id, exc)
+
+        result = _retry_after_auth(
+            _run_once(), args, workspace, str(args.url or ""),
+            concurrent=index in concurrent, rerun=_run_once)
         result["case_id"] = item.case_id
         result["title"] = item.title
         evidence = _stash_evidence(result, report_dir, f"{index + 1:03d}-{_safe_id(item.case_id)}")
@@ -593,10 +694,15 @@ def main() -> int:
     parser.add_argument("--only")
     parser.add_argument("--role", default="default")
     parser.add_argument("--session")
-    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
-    parser.add_argument("--allow-write", action="store_true")
+    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                        default=DEFAULT_RISK_POLICY,
+                        help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    parser.add_argument("--read-only", action="store_true",
+                        help="显式关闭写操作(等价 --risk-policy read_only --no-allow-write)")
     parser.add_argument("--allow-destructive", action="store_true",
-                        help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
+                        help="在写授权之上再放行删除/作废类不可逆动作(仅限测试环境)")
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
     parser.add_argument("--workers", type=int, default=1,

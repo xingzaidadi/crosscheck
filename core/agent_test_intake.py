@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from core.case_source import RawCase
 from core.ui_test_intake import build_ui_intent
+from core.write_policy import DEFAULT_RISK_POLICY, DEFAULT_WRITE_SCOPE
 
 
 ASSERTION_MARKERS = ("确认", "验证", "检查", "断言", "应当", "应该", "确保", "必须", "assert", "verify", "expect")
@@ -112,9 +113,10 @@ class AgentTestRequest:
     steps: str = ""
     expected: str = ""
     role: str = "default"
-    risk_policy: str = "read_only"
-    allow_write: bool = False
-    write_scope: str = ""
+    # 写操作默认放开(见 core.write_policy);显式 read_only / allow_write=False 关闭。
+    risk_policy: str = DEFAULT_RISK_POLICY
+    allow_write: bool = True
+    write_scope: str = DEFAULT_WRITE_SCOPE
     allow_destructive: bool = False
     persist_regression: bool = False
 

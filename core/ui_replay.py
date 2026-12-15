@@ -24,7 +24,7 @@ from core.asset_store import AssetStore  # noqa: E402
 from core.ui_test_intake import build_ui_intent, validate_intake  # noqa: E402
 from core.wait_policy import WAIT, pause  # noqa: E402
 from core.browser_session import open_browser  # noqa: E402
-from core.write_policy import validate_write_policy, parse_write_scope  # noqa: E402
+from core.write_policy import normalize_write_args, validate_write_policy, parse_write_scope  # noqa: E402
 from core.ui_fixture_lifecycle import cleanup_fixtures  # noqa: E402
 from core.visual_gate import compare as compare_visual  # noqa: E402
 from core.visual_store import VisualBaselineStore  # noqa: E402
@@ -337,6 +337,8 @@ def _render_html(report: dict[str, Any], output: Path) -> None:
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
+    # 写操作默认放开;--read-only / --no-allow-write 显式关闭(空 scope 补默认 scope)。
+    normalize_write_args(args)
     missing = validate_intake(cases=args.cases, base_url=args.url, session=args.session or "")
     cases_path = Path(args.cases).resolve() if args.cases else None
     if cases_path and not cases_path.is_file():

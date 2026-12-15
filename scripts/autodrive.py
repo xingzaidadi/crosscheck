@@ -33,7 +33,9 @@ def main() -> int:
     parser.add_argument("--instruction")
     parser.add_argument("--batch", help="批量模式：一个 JSON 文件，内容为 [{url,instruction,id?}, ...]")
     parser.add_argument("--role", default="default")
-    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
+    parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
+                        default="authorized_write",
+                        help="默认 authorized_write(写操作默认放开);read_only 显式关闭")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", default=True,
                       help="只规划不跑浏览器（默认）")
