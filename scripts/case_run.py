@@ -10,6 +10,7 @@ import json
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ from core.case_orchestration import (  # noqa: E402
     coverage_report,
     plan_report_case,
 )
+from core.case_schedule import schedule  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.manual_confirmations import load_confirmations  # noqa: E402
 from core.run_quality import score_run, write_run_quality  # noqa: E402
@@ -115,17 +117,131 @@ def _trace_rel(evidence: dict) -> str:
     return ""
 
 
-def _compiled_request(plan, args, workspace, run_id) -> SimpleNamespace:
+def _run_batches(batches: list[list[int]], run_one) -> dict[int, object]:
+    """按批次执行用例:单条批次就地串行跑,多条批次用线程池并发。
+
+    每个用例本来就有独立 run 目录、独立浏览器 context(``run_agent_test`` 每次
+    自起 sync_playwright),并发不共享页面状态。返回值按原下标回填,报告顺序稳定。
+    """
+    outcomes: dict[int, object] = {}
+    for batch in batches:
+        if len(batch) == 1:
+            index = batch[0]
+            outcomes[index] = run_one(index)
+            continue
+        with ThreadPoolExecutor(max_workers=len(batch),
+                                thread_name_prefix="case-run") as pool:
+            futures = {pool.submit(run_one, index): index for index in batch}
+            for future in as_completed(futures):
+                outcomes[futures[future]] = future.result()
+    return outcomes
+
+
+def _parallel_session(args, workspace: Path) -> tuple[str, str]:
+    """并发前在主线程把登录态定一次,返回 (session 路径, 告警)。
+
+    各 worker 以 ``no_session_refresh`` 跑:否则 N 个 worker 会各自触发
+    并发登录、或在同一份 session 文件上并发刷新。预取失败不阻断 —— worker
+    会各自如实报 AUTH_REQUIRED,而不是让整轮崩掉。
+    """
+    session = str(getattr(args, "session", "") or "")
+    if getattr(args, "no_session_refresh", False):
+        return session, ""
+    try:
+        from core.config import site_credentials
+        from core.login import LoginError, ensure_session
+        from core.workspace import set_workspace
+        from scripts.ui_run import _profile_for_url
+        set_workspace(workspace)   # profile 发现以本次 --workspace 为准
+        profile = _profile_for_url(workspace, args.url)
+        if profile is None:
+            return session, ""
+        creds = site_credentials(profile.credential_site) if profile.credential_site else {}
+        return ensure_session(profile, creds, session_file=session) or session, ""
+    except (LoginError, OSError, ValueError) as exc:
+        return session, f"并发前登录态预取失败: {exc}"
+
+
+def _parallel_note(workers: int, batches: list[list[int]]) -> dict:
+    return {"workers": max(1, int(workers or 1)),
+            "concurrent_batches": sum(1 for batch in batches if len(batch) > 1),
+            "serial_cases": sum(1 for batch in batches if len(batch) == 1),
+            "cases": sum(len(batch) for batch in batches)}
+
+
+def _env_error_result(case_id: str, title: str, run_id: str, exc: Exception) -> dict:
+    """并发下某条用例抛异常:收敛成 ENV_ERROR,不拖垮同批其他用例。"""
+    message = f"{type(exc).__name__}: {exc}"
+    return {"case_id": case_id, "title": title, "status": "ENV_ERROR", "run_id": run_id,
+            "error": message,
+            "execution": {"status": "ENV_ERROR", "actions": [], "assertions": [],
+                          "error": message, "duration_s": 0}}
+
+
+def run_profile_matrix(args, workspace: Path, report_dir: Path) -> dict:
+    """``--profiles a,b``:同一套用例逐环境执行,产物落 <report>/env-<名>/。
+
+    每个环境用自己 profile 的 base_url/session/workspace;顶层写 matrix.json,
+    一眼能看出哪个环境哪条用例过关、哪个环境登录态缺失。环境内仍遵循
+    ``--workers`` 的只读并发与写用例串行规则。
+    """
+    from core.environments import ensure_profile_available, resolve_environments
+    from core.workspace import set_workspace
+
+    set_workspace(workspace)   # profile 发现以本次 --workspace 为准
+    try:
+        envs = resolve_environments(getattr(args, "profiles", ""), workspace=workspace)
+    except ValueError as exc:
+        return {"status": "NEEDS_INPUT", "report_dir": str(report_dir),
+                "missing": [{"field": "profiles", "message": str(exc)}]}
+    entries: list[dict] = []
+    for env in envs:
+        ensure_profile_available(env, main_workspace=workspace)
+        local = SimpleNamespace(**vars(args))
+        local.profiles = ""
+        if env.base_url:
+            local.url = env.base_url
+        local.session = env.session_file
+        local.workspace = str(env.workspace)
+        env_dir = report_dir / f"env-{_safe_id(env.name)}"
+        result = execute(local, report_dir=env_dir)
+        entries.append({
+            "name": env.name, "account": env.profile.account,
+            "base_url": env.base_url, "workspace": str(env.workspace),
+            "session_file": env.session_file,
+            "status": result.get("status"), "report_dir": str(env_dir),
+            "total": result.get("total", 0), "pass": result.get("pass", 0),
+            "fail": result.get("fail", 0),
+            "run_quality": (result.get("run_quality") or {}).get("score"),
+            "missing": result.get("missing") or [],
+        })
+    matrix = {"schema_version": 1, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+              "profiles": [env["name"] for env in entries],
+              "environments": entries}
+    (report_dir / "matrix.json").write_text(
+        json.dumps(matrix, ensure_ascii=False, indent=2), encoding="utf-8")
+    statuses = {str(item["status"]) for item in entries}
+    status = "PASSED" if entries and statuses == {"PASSED"} else \
+        "FAILED" if statuses & {"FAILED"} else "COMPLETED"
+    return {"status": status, "mode": "matrix", "report_dir": str(report_dir),
+            "profiles": matrix["profiles"], "environments": entries, "matrix": matrix}
+
+
+def _compiled_request(plan, args, workspace, run_id, *, session=None,
+                      no_session_refresh=None) -> SimpleNamespace:
     return SimpleNamespace(
         url=plan.url or args.url, instruction=plan.source_instruction,
         workspace=str(workspace), role=plan.role or args.role,
-        session=args.session, risk_policy=args.risk_policy, allow_write=args.allow_write,
+        session=args.session if session is None else session,
+        risk_policy=args.risk_policy, allow_write=args.allow_write,
         write_scope=args.write_scope or "",
         allow_destructive=bool(getattr(args, "allow_destructive", False)),
         run_id=run_id,
         max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
-        no_session_refresh=args.no_session_refresh,
+        no_session_refresh=(getattr(args, "no_session_refresh", False)
+                            if no_session_refresh is None else no_session_refresh),
         interactive_login=getattr(args, "interactive_login", False),
+        browser=getattr(args, "browser", "chromium"),
         plan=plan,
     )
 
@@ -174,6 +290,10 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         cases = [case for case in cases
                  if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    # --url 指向另一环境时,把用例里的绝对 URL 换到该 origin(路径不变)。
+    if args.url:
+        from core.environments import retarget_cases
+        cases = retarget_cases(cases, args.url)
     # 前后端代码/方案/库结构是只读证据:编入清单随报告留档,不参与执行。
     sources = [item for item in (getattr(args, "source", None) or []) if item]
     source_manifest = ingest_sources(
@@ -200,45 +320,69 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     results: list[dict] = []
     report_cases: list[dict] = []
     confirmations = load_confirmations(getattr(args, "confirmations", None))
-    gated = 0
-    for index, (case, plan) in enumerate(zip(cases, plans), start=1):
-        case_id = str(case.get("case_id") or f"case-{index}")
-        run_id = f"{report_dir.name}-{index:03d}-{case_id.replace('/', '-')}"
+    # 并发只作用于只读用例;写用例经 schedule() 独占成批,永远串行。
+    workers = int(getattr(args, "workers", 1) or 1)
+    batches = schedule(cases, workers)
+    concurrent = {index for batch in batches if len(batch) > 1 for index in batch}
+    session_override, session_warning = "", ""
+    if concurrent:
+        session_override, session_warning = _parallel_session(args, workspace)
+    outcomes: dict[int, tuple[dict, dict, int]] = {}
+
+    def _run_one(index: int) -> tuple[dict, dict, int]:
+        case, plan = cases[index], plans[index]
+        case_id = str(case.get("case_id") or f"case-{index + 1}")
+        run_id = f"{report_dir.name}-{index + 1:03d}-{case_id.replace('/', '-')}"
         blocking = [] if getattr(args, "allow_unresolved", False) else _blocking_issues(
             case, allow_write=bool(args.allow_write), write_scope=str(args.write_scope or ""))
         if blocking:
             # 编译已判定"这条不能可靠执行":直接给结构化问题,不打开浏览器,
             # 不把落错位置的观察包装成 PASS/FAIL。
-            gated += 1
             result = _needs_input_result(case_id, plan.title, run_id, blocking)
             evidence = {"screenshots": [], "data": [], "missing": ["未执行，无运行证据"]}
-        else:
-            writing = str(case.get("risk") or "") == "write" and bool(case.get("cleanup"))
-            # 写用例先量一次基线(同一 marker 的既有残留),执行后再量一次;
-            # 两次都进 registry,报告里能看到"删前的数"和"删后的数"。
-            before = check_residue(workspace, case, run_id) if writing else None
-            result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
-            result["case_id"] = case_id
-            result["title"] = plan.title
-            evidence = _stash_evidence(result, report_dir, case_id)
-            if writing:
-                cleanup = check_residue(workspace, case, run_id)
-                cleanup["before_targets"] = (before or {}).get("targets") or []
-                result["cleanup"] = cleanup
-                cleanup_path = report_dir / "cases" / case_id / "cleanup.json"
-                cleanup_path.parent.mkdir(parents=True, exist_ok=True)
-                cleanup_path.write_text(
-                    json.dumps(cleanup, ensure_ascii=False, indent=2), encoding="utf-8")
-                evidence["data"].append(f"cases/{case_id}/cleanup.json")
-                append_registry(report_dir, cleanup)
-                if cleanup["status"] == "FAILED":
-                    # 残留 > 0:写用例的结果不可交付,技术状态直接改 FAIL。
-                    result["status"] = "FAILED"
-                    result["error"] = cleanup["message"]
+            return result, to_report_case(case, result, evidence=evidence,
+                                          confirmations=confirmations), 1
+        writing = str(case.get("risk") or "") == "write" and bool(case.get("cleanup"))
+        # 写用例先量一次基线(同一 marker 的既有残留),执行后再量一次;
+        # 两次都进 registry,报告里能看到"删前的数"和"删后的数"。
+        before = check_residue(workspace, case, run_id) if writing else None
+        # 并发用例统一用主线程预取的登录态,不允许各自刷新 session 文件。
+        request_session = session_override if index in concurrent else None
+        request_refresh = True if index in concurrent else None
+        try:
+            result = run_agent_test(_compiled_request(
+                plan, args, workspace, run_id, session=request_session,
+                no_session_refresh=request_refresh))
+        except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
+            result = _env_error_result(case_id, plan.title, run_id, exc)
+        result["case_id"] = case_id
+        result["title"] = plan.title
+        evidence = _stash_evidence(result, report_dir, case_id)
+        if writing:
+            cleanup = check_residue(workspace, case, run_id)
+            cleanup["before_targets"] = (before or {}).get("targets") or []
+            result["cleanup"] = cleanup
+            cleanup_path = report_dir / "cases" / case_id / "cleanup.json"
+            cleanup_path.parent.mkdir(parents=True, exist_ok=True)
+            cleanup_path.write_text(
+                json.dumps(cleanup, ensure_ascii=False, indent=2), encoding="utf-8")
+            evidence["data"].append(f"cases/{case_id}/cleanup.json")
+            append_registry(report_dir, cleanup)
+            if cleanup["status"] == "FAILED":
+                # 残留 > 0:写用例的结果不可交付,技术状态直接改 FAIL。
+                result["status"] = "FAILED"
+                result["error"] = cleanup["message"]
         result["trace"] = _trace_rel(evidence)
+        return result, to_report_case(case, result, evidence=evidence,
+                                      confirmations=confirmations), 0
+
+    outcomes = _run_batches(batches, _run_one)
+    gated = 0
+    for index in range(len(cases)):
+        result, row, blocked = outcomes[index]
+        gated += blocked
         results.append(result)
-        report_cases.append(to_report_case(case, result, evidence=evidence,
-                                           confirmations=confirmations))
+        report_cases.append(row)
     coverage = compiled_coverage(cases, results)
     verdicts = [row["verdict"] for row in report_cases]
     statuses = {str(item.get("status") or "") for item in results}
@@ -261,6 +405,10 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     }
     if source_manifest:
         summary["source_manifest"] = source_manifest
+    parallel = _parallel_note(workers, batches)
+    if session_warning:
+        parallel["session_warning"] = session_warning
+    summary["parallel"] = parallel
     summary["run_quality"] = score_run(summary)
     (report_dir / "coverage.json").write_text(
         json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -280,6 +428,7 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"status": output_status, "report_dir": str(report_dir),
             "results": results, "coverage": coverage, "report": report_path,
+            "parallel": summary["parallel"],
             "run_quality": summary["run_quality"]}
 
 
@@ -310,6 +459,9 @@ def execute(args, report_dir: Path | None = None) -> dict:
     else:
         report_dir = Path(report_dir).resolve()
     report_dir.mkdir(parents=True, exist_ok=True)
+    # 多环境/多账号:同一套用例逐 profile 执行,各自独立报告目录 + matrix.json 汇总。
+    if getattr(args, "profiles", ""):
+        return run_profile_matrix(args, workspace, report_dir)
     if getattr(args, "compiled", False):
         return _execute_compiled(args, workspace, report_dir)
     if not args.url:
@@ -347,28 +499,49 @@ def execute(args, report_dir: Path | None = None) -> dict:
                 "source_manifest": source_manifest}
     results: list[dict] = []
     report_cases: list[dict] = []
-    for index, (item, raw) in enumerate(zip(plans, cases), start=1):
-        run_id = f"{report_dir.name}-{index:03d}-{_safe_id(item.case_id)}"
-        request = SimpleNamespace(
-            url=args.url, instruction=item.instruction, workspace=str(workspace), role=item.role or args.role,
-            session=args.session, risk_policy=args.risk_policy, allow_write=args.allow_write,
-            write_scope=args.write_scope or "",
-            allow_destructive=bool(getattr(args, "allow_destructive", False)),
-            run_id=run_id,
-            max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
-            no_session_refresh=getattr(args, "no_session_refresh", False),
-            interactive_login=getattr(args, "interactive_login", True),
-            # 已编译的动作/断言直连执行:传 plan 对象就不会再用散文正则二次解析,
-            # 否则"预期结果"会被重新当成操作(TC01 的 check 就是这么来的)。
-            plan=AgentTestPlan.from_dict(item.plan),
-        )
-        result = run_agent_test(request)
+    # 与 --compiled 同一条排程规则:只读并发,写用例(case_schedule 判定)串行。
+    workers = int(getattr(args, "workers", 1) or 1)
+    batches = schedule(plans, workers)
+    concurrent = {index for batch in batches if len(batch) > 1 for index in batch}
+    session_override, session_warning = "", ""
+    if concurrent:
+        session_override, session_warning = _parallel_session(args, workspace)
+
+    def _run_one(index: int) -> dict:
+        item = plans[index]
+        run_id = f"{report_dir.name}-{index + 1:03d}-{_safe_id(item.case_id)}"
+        try:
+            request = SimpleNamespace(
+                url=args.url, instruction=item.instruction, workspace=str(workspace),
+                role=item.role or args.role,
+                session=(session_override if index in concurrent else args.session),
+                risk_policy=args.risk_policy, allow_write=args.allow_write,
+                write_scope=args.write_scope or "",
+                allow_destructive=bool(getattr(args, "allow_destructive", False)),
+                run_id=run_id,
+                max_steps=args.max_steps, headed=args.headed, no_persist=args.no_persist,
+                no_session_refresh=(True if index in concurrent
+                                    else getattr(args, "no_session_refresh", False)),
+                interactive_login=getattr(args, "interactive_login", True),
+                browser=getattr(args, "browser", "chromium"),
+                # 已编译的动作/断言直连执行:传 plan 对象就不会再用散文正则二次解析,
+                # 否则"预期结果"会被重新当成操作(TC01 的 check 就是这么来的)。
+                plan=AgentTestPlan.from_dict(item.plan),
+            )
+            result = run_agent_test(request)
+        except Exception as exc:  # noqa: BLE001 并发下一条崩了不拖垮同批
+            result = _env_error_result(item.case_id, item.title, run_id, exc)
         result["case_id"] = item.case_id
         result["title"] = item.title
-        evidence = _stash_evidence(result, report_dir, f"{index:03d}-{_safe_id(item.case_id)}")
+        evidence = _stash_evidence(result, report_dir, f"{index + 1:03d}-{_safe_id(item.case_id)}")
         result["trace"] = _trace_rel(evidence)
+        return result, plan_report_case(item, cases[index], result, evidence=evidence)
+
+    outcomes = _run_batches(batches, _run_one)
+    for index in range(len(plans)):
+        result, row = outcomes[index]
         results.append(result)
-        report_cases.append(plan_report_case(item, raw, result, evidence=evidence))
+        report_cases.append(row)
     report_cases.extend(deferred)
     coverage = coverage_report(plans, results, source_manifest)
     counts: dict[str, int] = {}
@@ -383,7 +556,10 @@ def execute(args, report_dir: Path | None = None) -> dict:
               "total": len(report_cases), "pass": counts.get("PASS", 0),
               "fail": counts.get("FAIL", 0),
               "skip": len(report_cases) - counts.get("PASS", 0) - counts.get("FAIL", 0),
+              "parallel": _parallel_note(workers, batches),
               "source_manifest": source_manifest}
+    if session_warning:
+        output["parallel"]["session_warning"] = session_warning
     # 跨层执行状态按实际评估结果如实落盘:api/db/event 有断言并真跑了才写 EXECUTED,
     # 有层需求但无 typed 断言写 REQUESTED_NO_ORACLE,没需求写 NOT_REQUESTED。
     for layer in ("api", "db", "event"):
@@ -423,6 +599,16 @@ def main() -> int:
                         help="在 --allow-write 之上再放行删除/作废类不可逆动作(仅限测试环境)")
     parser.add_argument("--write-scope")
     parser.add_argument("--run-id")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="只读用例并发数(各自独立浏览器 context + 独立 run 目录);"
+                             "写用例始终串行。默认 1 = 全串行")
+    parser.add_argument("--browser", choices=("chromium", "firefox", "webkit"),
+                        default="chromium",
+                        help="浏览器内核;默认 Chromium。Firefox/WebKit 需先 "
+                             "`playwright install firefox|webkit`,不承诺页面行为等价")
+    parser.add_argument("--profiles",
+                        help="多环境/多账号:逗号分隔的 profile 名,同一套用例逐环境执行,"
+                             "产物分别落 <report>/env-<名>/,并写 matrix.json 汇总")
     parser.add_argument("--max-steps", type=int, default=30)
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--interactive-login", action="store_true", default=True)

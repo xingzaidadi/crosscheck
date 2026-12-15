@@ -71,6 +71,27 @@ def test_open_browser_yields_usable_browser():
     assert not browser.is_connected()
 
 
+def test_browser_selection_default_and_invalid():
+    from core.browser_session import BROWSERS, browser_type
+
+    class FakePlaywright:
+        chromium = "c"
+        firefox = "f"
+        webkit = "w"
+
+    assert BROWSERS == ("chromium", "firefox", "webkit")
+    assert SessionOptions().browser == "chromium"
+    assert browser_type(FakePlaywright()) == "c"
+    assert browser_type(FakePlaywright(), "Firefox") == "f"
+    assert browser_type(FakePlaywright(), "webkit") == "w"
+    try:
+        browser_type(FakePlaywright(), "opera")
+    except ValueError as exc:
+        assert "opera" in str(exc)
+    else:
+        raise AssertionError("未知浏览器必须报 ValueError")
+
+
 def main():
     tests = [value for name, value in sorted(globals().items())
              if name.startswith("test_") and callable(value)]

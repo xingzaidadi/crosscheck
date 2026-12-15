@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import time
 import zipfile
@@ -34,7 +35,16 @@ SECRET_PATTERNS = (
     b"BEGIN PRIVATE KEY", b"BEGIN RSA PRIVATE KEY", b"aws_secret_access_key",
     b"client_secret:", b"access_token:", b"refresh_token:",
 )
-SECRET_SCAN_EXEMPT = {"scripts/build_release.py", "tests/test_release_policy.py"}
+SECRET_SCAN_EXEMPT = {"scripts/build_release.py", "tests/test_release_policy.py",
+                      "tests/test_credential_env_refs.py"}
+# 明文凭据检查:配置类文件里出现「password: 真值」就拒绝打包。
+# 允许占位与引用:${ENV:VAR}、TODO、<...>、空值、模板变量。
+PLAINTEXT_SUFFIXES = {".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".env", ".properties"}
+PLAINTEXT_CREDENTIAL = re.compile(
+    r"(?im)(?:^|[{,\s])\s*[\"']?(password|passwd|pwd|secret|client_secret|secret_key|"
+    r"access_key|api_key|token)[\"']?\s*[:=]\s*[\"']?([^\s\"'#]{3,})")
+_PLAINTEXT_SAFE = ("${", "{{", "<", "todo", "***", "none", "null", "~", "changeme",
+                   "placeholder", "your_", "xxx")
 
 
 def tracked_files(*, include_untracked: bool = False) -> list[str]:
@@ -83,6 +93,19 @@ def content_secret_reason(path: Path) -> str | None:
     for pattern in SECRET_PATTERNS:
         if pattern.lower() in lower:
             return f"secret pattern: {pattern.decode('ascii', errors='replace')}"
+    return plaintext_credential_reason_text(path, data)
+
+
+def plaintext_credential_reason_text(path: Path, data: bytes) -> str | None:
+    """配置类文件里的明文口令/令牌:只认占位与 ``${ENV:VAR}`` 引用,其余一律拦截。"""
+    if path.suffix.lower() not in PLAINTEXT_SUFFIXES:
+        return None
+    text = data.decode("utf-8", errors="replace")
+    for match in PLAINTEXT_CREDENTIAL.finditer(text):
+        value = match.group(2).strip().lower()
+        if value.startswith(_PLAINTEXT_SAFE):
+            continue
+        return f"plaintext credential: {match.group(1)}"
     return None
 
 

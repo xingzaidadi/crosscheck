@@ -122,6 +122,8 @@ def build_parser() -> argparse.ArgumentParser:
     agent_test.add_argument("--save-regression", action="store_true", help="保存成功轨迹供后续回归")
     agent_test.add_argument("--no-persist", action="store_true", help=argparse.SUPPRESS)
     agent_test.add_argument("--no-session-refresh", action="store_true")
+    agent_test.add_argument("--browser", choices=("chromium", "firefox", "webkit"),
+                            default="chromium", help="浏览器内核;默认 Chromium")
     agent_test.add_argument("--history", action="store_true", help="显示最近的自然语言测试历史")
     test = sub.add_parser("test", help="自然语言优先的统一测试入口")
     test.add_argument("request", nargs="*", help="URL 和自然语言目标；URL 可放在句子任意位置")
@@ -147,6 +149,12 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--save-regression", action="store_true", help="保存成功轨迹供后续回归")
     test.add_argument("--no-persist", action="store_true", help=argparse.SUPPRESS)
     test.add_argument("--no-session-refresh", action="store_true")
+    test.add_argument("--workers", type=int, default=1,
+                      help="只读用例并发数;写用例始终串行(默认 1=全串行)")
+    test.add_argument("--browser", choices=("chromium", "firefox", "webkit"),
+                      default="chromium", help="浏览器内核;默认 Chromium")
+    test.add_argument("--profiles",
+                      help="多环境/多账号:逗号分隔的 profile 名,逐环境执行并写 matrix.json")
     test.add_argument("--history", action="store_true", help="显示最近的自然语言测试历史")
     maturity = sub.add_parser("maturity-acceptance", help="验收自主 UI 测试四阶段成熟度")
     maturity.add_argument("--samples", required=True)
@@ -170,6 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
     case_run.add_argument("--session")
     case_run.add_argument("--run-id")
     case_run.add_argument("--max-steps", type=int, default=30)
+    case_run.add_argument("--workers", type=int, default=1,
+                          help="只读用例并发数;写用例始终串行(默认 1=全串行)")
+    case_run.add_argument("--browser", choices=("chromium", "firefox", "webkit"),
+                          default="chromium", help="浏览器内核;默认 Chromium")
+    case_run.add_argument("--profiles",
+                          help="多环境/多账号:逗号分隔的 profile 名,逐环境执行并写 matrix.json")
     case_run.add_argument("--headed", action="store_true")
     case_run.add_argument("--plan-only", action="store_true")
     case_run.add_argument("--risk-policy", choices=("read_only", "authorized_write"), default="read_only")
@@ -467,7 +481,7 @@ def dispatch(args: argparse.Namespace) -> int:
                                                                 "session", "risk_policy", "allow_write",
                                                                 "allow_destructive", "write_scope",
                                                                 "run_id", "max_steps", "scenarios", "headed", "save_regression", "no_persist",
-                                                                "no_session_refresh", "interactive_login"])
+                                                                "no_session_refresh", "interactive_login", "browser"])
                      + sum((["--answer", answer] for answer in args.answer or []), []))
     if args.command == "test":
         if args.history:
@@ -504,6 +518,12 @@ def dispatch(args: argparse.Namespace) -> int:
                 values.extend(["--only", args.only])
             if args.headed:
                 values.append("--headed")
+            if getattr(args, "workers", 1) != 1:
+                values.extend(["--workers", str(args.workers)])
+            if getattr(args, "browser", "chromium") != "chromium":
+                values.extend(["--browser", args.browser])
+            if getattr(args, "profiles", None):
+                values.extend(["--profiles", args.profiles])
             if args.plan_only:
                 values.append("--plan-only")
             for source in args.source or []:
@@ -535,7 +555,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/real_ui_acceptance.py", _forward(args, ["manifest", "output", "workspace"]))
     if args.command == "case-run":
         values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "run_id",
-                                 "max_steps", "headed", "plan_only", "compiled",
+                                 "max_steps", "workers", "browser", "profiles", "headed",
+                                 "plan_only", "compiled",
                                  "risk_policy", "allow_write", "write_scope",
                                  "no_persist", "no_session_refresh"])
         for source in args.source or []:

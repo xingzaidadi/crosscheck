@@ -39,9 +39,20 @@ class Profile:
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def account(self) -> str:
+        """账号别名(阶段 D 多账号):同一站点多个账号用 ``account: ops`` 区分登录态。"""
+        return str((self.raw or {}).get("account") or "").strip()
+
+    @property
+    def workspace(self) -> str:
+        """该环境绑定的 workspace(可选):登录态/报告落在环境自己的目录里。"""
+        return str((self.raw or {}).get("workspace") or "").strip()
+
+    @property
     def session_file(self) -> str:
-        """登录态按站点隔离:<workspace>/.auth/<site>.json。"""
-        return str(auth_dir() / f"{self.site}.json")
+        """登录态按站点(+账号别名)隔离:<workspace>/.auth/<site>[.<account>].json。"""
+        suffix = f".{self.account}" if self.account else ""
+        return str(auth_dir() / f"{self.site}{suffix}.json")
 
     @property
     def credential_site(self) -> str:

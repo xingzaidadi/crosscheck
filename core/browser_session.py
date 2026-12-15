@@ -25,6 +25,9 @@ class SessionOptions:
     """开一个浏览器会话需要的全部参数;None/空表示不设置。"""
 
     headless: bool = True
+    # 浏览器内核:默认 Chromium。Firefox/WebKit 是可选适配器(需 `playwright install
+    # firefox/webkit`),只保证 API 通道一致,不承诺页面行为逐像素等价。
+    browser: str = "chromium"
     storage_state: str | None = None
     viewport: dict | None = None
     record_video_dir: str | None = None
@@ -71,16 +74,27 @@ def _close_safely(target: Any) -> None:
         observe_swallowed("browser_session._close_safely", exc)
 
 
+BROWSERS = ("chromium", "firefox", "webkit")
+
+
+def browser_type(playwright: Any, name: str = "chromium") -> Any:
+    """按名字取 Playwright 浏览器驱动;默认 Chromium,未知名字给出可执行的报错。"""
+    key = str(name or "chromium").strip().lower()
+    if key not in BROWSERS:
+        raise ValueError(f"不支持的浏览器: {name!r}(可选 {'/'.join(BROWSERS)})")
+    return getattr(playwright, key)
+
+
 @contextmanager
-def open_browser(*, headless: bool = True) -> Iterator[Any]:
-    """起停一个 Chromium 浏览器;context/page 由调用方自行管理。"""
+def open_browser(*, headless: bool = True, browser: str = "chromium") -> Iterator[Any]:
+    """起停一个浏览器(默认 Chromium);context/page 由调用方自行管理。"""
     from playwright.sync_api import sync_playwright
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=headless)
+        launched = browser_type(playwright, browser).launch(headless=headless)
         try:
-            yield browser
+            yield launched
         finally:
-            _close_safely(browser)
+            _close_safely(launched)
 
 
 @contextmanager
@@ -89,7 +103,7 @@ def open_session(options: SessionOptions | None = None) -> Iterator[BrowserSessi
     options = options or SessionOptions()
     from playwright.sync_api import sync_playwright
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=options.headless)
+        browser = browser_type(playwright, options.browser).launch(headless=options.headless)
         context = browser.new_context(**options.context_kwargs())
         session = BrowserSession(playwright, browser, context)
         try:
