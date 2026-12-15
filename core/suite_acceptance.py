@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 _EXECUTED_FAIL = {"FAILED", "ENV_ERROR", "ERROR"}
+_LAYER_EXECUTED = {"PASSED", "FAILED", "INCONCLUSIVE"}
 _BLOCKED = {"BLOCKED", "AUTH_REQUIRED", "AUTH_UNCERTAIN", "SKIPPED", "SKIPPED_NEEDS_AUTH",
             "SKIPPED_UNKNOWN_STATE", "NOT_RUN", "UNKNOWN"}
 
@@ -60,6 +61,12 @@ def _unresolved_examples(results: list[dict], limit: int = 3) -> list[str]:
             if len(lines) >= limit:
                 return lines
     return lines
+
+
+def _layer_ran(entry: dict) -> bool:
+    """层真的执行过 = 有断言结果且结论已判定(与 run_quality 同一口径)。"""
+    return any(str(item.get("status") or "").upper() in _LAYER_EXECUTED
+               for item in entry.get("results") or [] if isinstance(item, dict))
 
 
 def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> dict:
@@ -138,7 +145,29 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
     elif exp_total and exp_judgeable < exp_total:
         fail_reasons.append(f"仅 {exp_judgeable}/{exp_total} 条预期可判定")
 
-    if cross_requested > cross_executed:
+    # layer_contract:用例声明(oracle.proof / required_layers)的执行层必须真的跑过;
+    # 声明了 DB/API 却没执行,只能算证据不足,不能靠"实际执行的层"自证清白。
+    layer_gaps: list[str] = []
+    for row in summary.get("cases") or []:
+        if not isinstance(row, dict):
+            continue
+        required = [str(name) for name in row.get("required_layers") or []
+                    if str(name) and str(name) != "ui"]
+        if not required:
+            continue
+        entries = row.get("layers") if isinstance(row.get("layers"), dict) else {}
+        missing = [name for name in required
+                   if not _layer_ran(entries.get(name) or {})]
+        if missing:
+            layer_gaps.append(f"{row.get('case_id')}({'/'.join(missing)})")
+    if layer_gaps:
+        inconclusive_reasons.append(
+            f"{len(layer_gaps)} 条用例声明了跨层验收但未执行: {'、'.join(layer_gaps[:5])}")
+    metrics["layer_declared_not_executed"] = len(layer_gaps)
+
+    # 请求了 N 层跨层校验,实际只执行 M 层。声明层缺失已单独判 INCONCLUSIVE,
+    # 这里只抓"没有声明缺口的执行不一致",避免同一事实被两种结论同时覆盖。
+    if cross_requested > cross_executed and not layer_gaps:
         fail_reasons.append(
             f"请求了 {cross_requested} 层跨层校验,实际只执行 {cross_executed} 层")
 

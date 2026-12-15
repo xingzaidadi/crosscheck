@@ -283,6 +283,20 @@ _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
             "AUTH_REQUIRED": "BLOCKED", "AUTH_UNCERTAIN": "BLOCKED"}
 
 
+def _declared_layers(oracles: list[dict] | None) -> list[str]:
+    """从 oracle.proof 推导用例声明的执行层:ui 永远在内,api/db 按声明。
+
+    这是 layer_contract 的输入:声明了却没执行,报告必须据此判证据不足,
+    不能再让"实际执行了什么"自己证明"该执行的都执行了"。
+    """
+    layers = ["ui"]
+    for oracle in oracles or []:
+        proof = str((oracle or {}).get("proof") or "")
+        if proof in {"api", "db"} and proof not in layers:
+            layers.append(proof)
+    return layers
+
+
 def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
                    confirmations: dict | None = None,
                    evidence: dict | None = None) -> dict:
@@ -366,6 +380,8 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "manual_confirmations": manual,
         "evidence": run_evidence,
         "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
+        # 用例声明的执行层(oracle.proof 推导):与 layers 实际执行对账。
+        "required_layers": _declared_layers(case.get("oracles")),
         "layers": dict(result.get("layers") or {}),
         "agent_run_id": str(result.get("run_id") or ""),
         "report_dir": str(result.get("report_dir") or ""),
