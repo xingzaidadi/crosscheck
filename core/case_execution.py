@@ -284,7 +284,8 @@ _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
 
 
 def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
-                   confirmations: dict | None = None) -> dict:
+                   confirmations: dict | None = None,
+                   evidence: dict | None = None) -> dict:
     """One compiled run -> the summary shape consumed by render_ui_report."""
     status = str(result.get("status") or "INCONCLUSIVE")
     execution = dict(result.get("execution") or {})
@@ -297,9 +298,14 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
             # 避免"某条弱检查 FAIL"被误读成业务判定失败。
             row["source"] = "弱·辅助｜" + str(row.get("source") or row.get("value") or "")
         annotated.append(row)
-    evidence = {}
+    run_evidence = dict(evidence or {})
     if trace_rel:
-        evidence["trace"] = trace_rel
+        run_evidence.setdefault("trace", trace_rel)
+    if not run_evidence.get("trace"):
+        # 证据清单里已含 trace 时据此回填,run_quality 按 evidence.trace 计分。
+        run_evidence["trace"] = next(
+            (str(path) for path in run_evidence.get("data") or []
+             if str(path).endswith("trace.json")), "")
     source = case.get("source") or {}
     # 预期台账:每条原文预期对账到断言;未覆盖项必须在报告里出现,不能再被静默清零。
     ledger = build_expectation_ledger(case)
@@ -359,7 +365,7 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
             "manual_confirmations": manual,
         },
         "manual_confirmations": manual,
-        "evidence": evidence,
+        "evidence": run_evidence,
         "layers": dict(result.get("layers") or {}),
         "agent_run_id": str(result.get("run_id") or ""),
         "report_dir": str(result.get("report_dir") or ""),

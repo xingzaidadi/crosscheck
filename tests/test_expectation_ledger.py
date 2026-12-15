@@ -226,3 +226,48 @@ def test_report_renders_expectation_ledger_and_capability_demand(tmp_path: Path)
     assert "预期覆盖 1/2" in report and "可判定 1" in report
     assert "提示“请选择数据”" in report
     assert "校验提示/报错文案" in report and "validation_message" in report
+
+
+# ── A1 台账归一:编码/空白差异可匹配,语义差异仍不可判定 ─────────────────
+
+
+def test_key_collapses_width_and_invisible_characters():
+    from core.expectation_ledger import _key
+
+    assert _key("ＵＡＴ０３７ 导出") == _key("UAT037 导出")
+    assert _key("导出　18 列") == _key("导出 18 列")
+    assert _key("状态​变为⁠完­成") == _key("状态变为完成")
+    # 归一化不做语义模糊:改一个词仍是不同的键。
+    assert _key("状态变为完成") != _key("状态变为已完成")
+
+
+def test_ledger_matches_full_width_and_whitespace_variants():
+    expected = "１． 导出文件包含 18 列表头"
+    ledger = build_expectation_ledger(case_with(expected, [
+        ui_oracle("导出文件包含 18 列表头"),
+    ], case_id="TC-NORM"))
+    assert ledger["rows"][0]["status"] == "strict"
+    assert ledger["unresolved"] == 0
+
+
+def test_ledger_still_rejects_semantic_differences():
+    expected = "导出文件包含 18 列表头"
+    ledger = build_expectation_ledger(case_with(expected, [
+        ui_oracle("导出文件包含 19 列表头"),
+    ], case_id="TC-DIFF"))
+    assert ledger["rows"][0]["status"] == "unmatched"
+
+
+def test_source_expected_map_overrides_to_oracle_id():
+    case = case_with("1. 表头完整", [ui_oracle("页面显示导出按钮")], case_id="TC-MAP")
+    case["source"]["expected_map"] = {"表头完整": "A-001"}
+    ledger = build_expectation_ledger(case)
+    assert ledger["rows"][0]["status"] == "strict"
+    assert ledger["rows"][0]["oracle_ids"] == ["A-001"]
+
+
+def test_source_expected_map_can_point_to_oracle_source_text():
+    case = case_with("表头完整", [ui_oracle("页面显示导出按钮")], case_id="TC-MAP2")
+    case["source"]["expected_map"] = {"表头完整": "页面显示导出按钮"}
+    ledger = build_expectation_ledger(case)
+    assert ledger["rows"][0]["status"] == "strict"

@@ -14,7 +14,8 @@ STEP_ACTIONS = ("page", "click", "fill", "select", "date", "press", "check", "un
                 "hover", "switch_tabs", "go_to_page", "select_first_row",
                 "open_first_record", "prepare_filter", "filter", "frame_click",
                 "download", "file_edit", "upload")
-ORACLE_OPERATORS = ("exists", "equals", "contains", "matches")
+ORACLE_OPERATORS = ("exists", "equals", "contains", "matches",
+                    "columns_equals", "rows_equals", "sheet_exists", "cell_equals")
 ORACLE_PROOFS = ("ui", "api", "db", "manual")
 ORACLE_STRENGTHS = ("L1", "L2", "L3")
 ISSUE_CODES = ("NEEDS_VALUE", "COMPOUND_STEP", "NAVIGATION_UNRESOLVED", "NOT_OBSERVABLE",

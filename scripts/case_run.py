@@ -47,25 +47,71 @@ def _is_ui_case(raw) -> bool:
         token in text for token in _UI_TOKENS)
 
 
-def _stash_evidence(result: dict, report_dir: Path, dir_name: str) -> str:
-    """把 agent 运行证据复制进报告目录,返回相对 trace 路径。"""
+# 运行证据清单:截图按 before/after/step 顺序,结构化产物进 data。
+_EVIDENCE_SHOTS = ("before.png", "after.png")
+_EVIDENCE_DATA = ("trace.json", "api-events.json", "planner-decisions.json",
+                  "quality.json", "semantic-map.json", "explored-path.yaml")
+_EVIDENCE_DIRS = ("api-bodies", "downloads")
+
+
+def _stash_evidence(result: dict, report_dir: Path, dir_name: str) -> dict:
+    """把 agent 运行证据复制进报告目录,返回报告可直接渲染的 evidence 结构。
+
+    所有路径都相对报告根目录;缺失项显式写进 ``missing``,由报告红字提示——
+    之前只带 trace,报告里的证据块等于空,读者无法回看截图和接口响应。
+    """
+    evidence: dict = {"screenshots": [], "data": [], "missing": []}
     agent_dir = Path(str(result.get("report_dir") or ""))
     if not agent_dir.is_dir():
-        return ""
+        evidence["missing"].append("未找到本轮 agent 运行目录")
+        return evidence
+    source = agent_dir / "evidence"
     dest = report_dir / "cases" / dir_name
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("trace.json", "before.png", "after.png"):
-        src = agent_dir / "evidence" / name
-        if src.is_file():
-            shutil.copy2(src, dest / name)
-    # API 校验证据必须随报告走:全量请求清单 + 原始响应体。
-    events = agent_dir / "evidence" / "api-events.json"
-    if events.is_file():
-        shutil.copy2(events, dest / "api-events.json")
-    bodies = agent_dir / "evidence" / "api-bodies"
-    if bodies.is_dir():
-        shutil.copytree(bodies, dest / "api-bodies", dirs_exist_ok=True)
-    return f"cases/{dir_name}/trace.json" if (dest / "trace.json").is_file() else ""
+
+    def rel(path: Path) -> str:
+        return path.resolve().relative_to(report_dir.resolve()).as_posix()
+
+    for name in _EVIDENCE_SHOTS:
+        shot = source / name
+        if shot.is_file():
+            shutil.copy2(shot, dest / shot.name)
+            evidence["screenshots"].append(rel(dest / shot.name))
+    for shot in sorted(source.glob("step-*.png")):
+        shutil.copy2(shot, dest / shot.name)
+        evidence["screenshots"].append(rel(dest / shot.name))
+    if not evidence["screenshots"]:
+        evidence["missing"].append("无截图")
+
+    page_html = source / "after.html"
+    if not page_html.is_file():
+        page_html = source / "before.html"
+    if page_html.is_file():
+        shutil.copy2(page_html, dest / page_html.name)
+        evidence["html"] = rel(dest / page_html.name)
+
+    for name in _EVIDENCE_DATA:
+        item = source / name
+        if item.is_file():
+            shutil.copy2(item, dest / item.name)
+            evidence["data"].append(rel(dest / item.name))
+    for name in _EVIDENCE_DIRS:
+        folder = source / name
+        if folder.is_dir():
+            shutil.copytree(folder, dest / name, dirs_exist_ok=True)
+            evidence["data"].extend(
+                rel(path) for path in sorted((dest / name).rglob("*")) if path.is_file())
+    if not evidence["data"]:
+        evidence["missing"].append("无结构化产物(运行轨迹/接口响应)")
+    return evidence
+
+
+def _trace_rel(evidence: dict) -> str:
+    """evidence 里的 trace.json 相对路径;报告和 run_quality 都按它认轨迹。"""
+    for path in evidence.get("data") or []:
+        if str(path).endswith("trace.json"):
+            return str(path)
+    return ""
 
 
 def _compiled_request(plan, args, workspace, run_id) -> SimpleNamespace:
@@ -164,15 +210,15 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
             # 不把落错位置的观察包装成 PASS/FAIL。
             gated += 1
             result = _needs_input_result(case_id, plan.title, run_id, blocking)
-            trace_rel = ""
+            evidence = {"screenshots": [], "data": [], "missing": ["未执行，无运行证据"]}
         else:
             result = run_agent_test(_compiled_request(plan, args, workspace, run_id))
             result["case_id"] = case_id
             result["title"] = plan.title
-            trace_rel = _stash_evidence(result, report_dir, case_id)
-        result["trace"] = trace_rel
+            evidence = _stash_evidence(result, report_dir, case_id)
+        result["trace"] = _trace_rel(evidence)
         results.append(result)
-        report_cases.append(to_report_case(case, result, trace_rel=trace_rel,
+        report_cases.append(to_report_case(case, result, evidence=evidence,
                                            confirmations=confirmations))
     coverage = compiled_coverage(cases, results)
     verdicts = [row["verdict"] for row in report_cases]
@@ -300,10 +346,10 @@ def execute(args, report_dir: Path | None = None) -> dict:
         result = run_agent_test(request)
         result["case_id"] = item.case_id
         result["title"] = item.title
-        trace_rel = _stash_evidence(result, report_dir, f"{index:03d}-{_safe_id(item.case_id)}")
-        result["trace"] = trace_rel
+        evidence = _stash_evidence(result, report_dir, f"{index:03d}-{_safe_id(item.case_id)}")
+        result["trace"] = _trace_rel(evidence)
         results.append(result)
-        report_cases.append(plan_report_case(item, raw, result, trace_rel=trace_rel))
+        report_cases.append(plan_report_case(item, raw, result, evidence=evidence))
     report_cases.extend(deferred)
     coverage = coverage_report(plans, results, source_manifest)
     counts: dict[str, int] = {}

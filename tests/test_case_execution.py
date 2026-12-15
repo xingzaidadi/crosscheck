@@ -117,7 +117,9 @@ def test_list_split_oracles_keep_exec_shape():
 
 
 def test_strict_operators_are_the_gate():
-    assert STRICT_OPERATORS == {"equals", "not_equals", "matches", "gte", "lte", "in"}
+    # 文件内容算子带明确预期值,同样可以单独判绿;sheet_exists 只证明存在,不作门禁。
+    assert STRICT_OPERATORS == {"equals", "not_equals", "matches", "gte", "lte", "in",
+                                "columns_equals", "rows_equals", "cell_equals"}
     case = minimal_case(oracles=[
         {"id": "A-1", "subject": "估算名称", "operator": "equals",
          "expected": "测试", "proof": "ui"},
