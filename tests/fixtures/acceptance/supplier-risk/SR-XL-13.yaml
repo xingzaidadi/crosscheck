@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 接口人配置页总数与接口一致（6 条，每页 20，2026-12-15 实测）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

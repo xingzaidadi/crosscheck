@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险履历页总数与查询接口一致（19 条）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

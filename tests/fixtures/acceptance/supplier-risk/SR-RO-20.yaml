@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险上报入口打开新建风险评估页，展示必填项与提交入口
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

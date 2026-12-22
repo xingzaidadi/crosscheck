@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 全部筛选抽屉点击取消后可正常关闭，返回列表
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

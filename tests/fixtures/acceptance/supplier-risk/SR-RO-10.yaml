@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 处理入口打开编辑风险评估页，可编辑风险处理信息但未提交
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

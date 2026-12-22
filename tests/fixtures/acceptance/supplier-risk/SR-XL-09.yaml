@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 详情页数据与详情接口一致（事件 251 供应商与处理状态）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

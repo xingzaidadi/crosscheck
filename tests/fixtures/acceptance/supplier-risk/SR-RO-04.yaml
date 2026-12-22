@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 按复核状态筛选高风险后列表展示高风险复核记录
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

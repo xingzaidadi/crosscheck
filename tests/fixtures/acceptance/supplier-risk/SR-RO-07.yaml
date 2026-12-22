@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 点击全部筛选展开抽屉，展示供应商/跟进人/使用部门等高级筛选
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

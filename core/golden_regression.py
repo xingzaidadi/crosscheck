@@ -127,10 +127,26 @@ def evaluate_set(spec: dict[str, Any], *, root: Path = ROOT,
             generated_dir = cases_path
 
     audit = audit_cases(cases)
+    audit_total = int(audit["total"])
+    blocked_by_open_question = 0
+    ready_excluding_open_questions = 0
+    for report in audit["cases"]:
+        error_kinds = {str(item.get("kind") or "") for item in report.get("issues") or []
+                       if item.get("severity") == "error"}
+        if "open_question" in error_kinds:
+            blocked_by_open_question += 1
+        if not (error_kinds - {"open_question"}):
+            ready_excluding_open_questions += 1
     entry["audit"] = {
-        "total": audit["total"], "ready": audit["ready"],
-        "ready_ratio": round(audit["ready"] / audit["total"], 4) if audit["total"] else 0.0,
+        "total": audit_total, "ready": audit["ready"],
+        "ready_ratio": round(audit["ready"] / audit_total, 4) if audit_total else 0.0,
         "issue_kinds": _issue_kind_counts(audit),
+        # 拆分口径:open_questions 是"待澄清"而不是质量缺陷,仍按严格口径计 error(ready 不变);
+        # 单独给出被 open_question 阻塞的条数,以及排除它之后可审的条数/比例。
+        "blocked_by_open_question": blocked_by_open_question,
+        "ready_excluding_open_questions": ready_excluding_open_questions,
+        "ready_ratio_excluding_open_questions": (
+            round(ready_excluding_open_questions / audit_total, 4) if audit_total else 0.0),
     }
 
     run_report = str(spec.get("run_report") or "")
@@ -157,6 +173,8 @@ def evaluate_set(spec: dict[str, Any], *, root: Path = ROOT,
         "strict_ratio": strict_ratio,
         "pass_rate": (entry["acceptance"] or {}).get("pass_rate"),
         "audit_ready_ratio": entry["audit"]["ready_ratio"],
+        "audit_ready_ratio_excluding_open_questions":
+            entry["audit"]["ready_ratio_excluding_open_questions"],
     }
     return entry
 

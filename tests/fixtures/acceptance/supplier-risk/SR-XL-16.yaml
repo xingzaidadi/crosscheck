@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 财务是否处理选择"是"后查询请求携带 financeHandled=true，接口总条数与页面共 11 条一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

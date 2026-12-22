@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 跳转第 2 页时查询接口携带 pageNum=2 且响应页码一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

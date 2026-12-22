@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 按风险事件等级筛选橙灯后列表展示橙灯事件
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

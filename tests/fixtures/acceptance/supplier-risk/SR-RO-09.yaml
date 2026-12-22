@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 详情页展示风险基础信息、合作信息与风险处理区
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

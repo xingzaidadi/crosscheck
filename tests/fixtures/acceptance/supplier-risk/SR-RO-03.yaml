@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 按供应商风险等级筛选红灯后列表展示红灯记录
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

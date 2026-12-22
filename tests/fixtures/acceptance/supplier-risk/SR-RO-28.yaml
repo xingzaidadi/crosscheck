@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险平台中供应商行展示的考核风险文案按"供应商+考核任务+编码+绩效灯+管控举措"拼装正确
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

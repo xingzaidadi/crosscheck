@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险履历展开后，已冻结考核数据记录的"查看"跳转考核应用详情页并展示处理方案
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

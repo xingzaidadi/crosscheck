@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险平台展开行后，考核管控子表按处理状态/使用部门/跟进人/风险复核/考核管控举措/处理说明/风险处理时间映射展示
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

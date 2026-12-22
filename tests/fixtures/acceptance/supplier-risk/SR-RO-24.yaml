@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 处理状态=待处理且风险类型=出口管制类筛选出唯一记录，点击处理跳转风险评估编辑页并展示处理说明区
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

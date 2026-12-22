@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险平台页展示 9 列、每页 10 条、共 149 条（2026-12-15 实测）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

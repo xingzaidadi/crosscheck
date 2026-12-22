@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 处理员配置页展示 6 列且共 5 条（2026-12-15 实测）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

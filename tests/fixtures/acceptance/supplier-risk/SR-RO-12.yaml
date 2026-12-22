@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 点击行内状态履历按钮，弹窗展示该风险的状态变更记录
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险关闭筛选请求携带 processStatus=CLOSED，总数与首条记录状态一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

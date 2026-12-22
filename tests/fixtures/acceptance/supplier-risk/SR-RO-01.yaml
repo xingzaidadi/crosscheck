@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险评估列表默认展示 19 列、每页 10 条、分页与筛选入口
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 供应商名称筛选后列表只剩该供应商，查询接口携带 supplierKeyword 且首条记录一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

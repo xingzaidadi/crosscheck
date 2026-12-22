@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 供应商名称无匹配时列表展示暂无数据并保留筛选值
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

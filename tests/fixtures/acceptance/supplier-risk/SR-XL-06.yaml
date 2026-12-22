@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 财务风险筛选请求携带 riskType=FINANCIAL_RISK，总数与首条记录一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

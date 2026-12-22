@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 点击转移，弹出风险处理转移确认框（当前列表页未渲染行勾选控件，只读场景不执行勾选）
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

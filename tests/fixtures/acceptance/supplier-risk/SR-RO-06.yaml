@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险类型为搜索型选择器，选中财务风险后仅展示该类记录
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

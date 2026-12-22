@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险履历展开后，洞见/风险数据记录的"处理"跳转供应商风险履历编辑页并带出风险详情
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 按处理状态筛选风险关闭后列表与分页保持稳定
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

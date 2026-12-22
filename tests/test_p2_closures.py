@@ -328,6 +328,9 @@ def test_golden_regression_default_specs_cover_two_golden_sets(tmp_path):
     supplier = golden_regression.evaluate_set(by_id["supplier-risk"], root=ROOT)
     assert supplier["total"] == 46
     assert supplier["audit"]["total"] == 46
+    # R2 口径对齐后 supplier-risk 46 条全部审计 ready(actors + 对象化 precondition 已补齐)
+    assert supplier["audit"]["ready"] == 46
+    assert supplier["audit"]["ready_ratio"] == 1.0
     # 已记录的真实验收 summary(45/45 PASS),不是臆造值
     assert supplier["acceptance"]["pass_rate"] == 1.0
     assert supplier["acceptance"]["total"] == 45
@@ -337,6 +340,10 @@ def test_golden_regression_default_specs_cover_two_golden_sets(tmp_path):
     assert cost["total"] == 68
     assert cost["casegen"]["by_status"]["executable"] >= 6
     assert cost["casegen"]["strict_ratio"] > 0
+    # casegen 产出对象化 preconditions 后,precondition 审计错误归零
+    assert cost["audit"]["issue_kinds"].get("precondition", 0) == 0
+    assert cost["audit"]["blocked_by_open_question"] >= 1
+    assert "ready_ratio_excluding_open_questions" in cost["audit"]
     assert cost["acceptance"] is None
     assert (tmp_path / "golden-out" / "cases" / "cost-baseline" / "_casegen-report.json").is_file()
 

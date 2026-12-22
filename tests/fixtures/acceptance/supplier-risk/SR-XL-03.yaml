@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 红灯筛选请求携带 supplierRiskLevel=RED，总数与首条记录风险等级一致
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

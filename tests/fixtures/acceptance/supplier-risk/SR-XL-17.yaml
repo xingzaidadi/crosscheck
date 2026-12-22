@@ -10,7 +10,9 @@ traceability:
 intent:
   under_test: 风险评估列表按查询结果导出，导出文件包含界面 18 个业务字段且行数等于查询结果数
 preconditions:
-- 已登录且具备风险评估列表查看权限
+- object: 已登录且具备风险评估列表查看权限
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

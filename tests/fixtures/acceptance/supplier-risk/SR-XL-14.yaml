@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 无匹配供应商时接口 total=0，页面展示暂无数据且保留关键词
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

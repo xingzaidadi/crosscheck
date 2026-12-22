@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 风险履历页展示 4 列且共 19 条
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

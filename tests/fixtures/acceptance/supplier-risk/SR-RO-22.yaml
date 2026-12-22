@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 财务是否处理选择"是"后查询，列表只返回财务已处理的记录且分页稳定
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

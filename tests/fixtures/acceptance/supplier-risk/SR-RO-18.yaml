@@ -9,6 +9,8 @@ traceability:
 intent:
   under_test: 点击分页第 2 页后列表展示第 2 页数据
 preconditions: []
+actors:
+- operator
 action:
   capability: ui.supplier-risk
 write_risk: read

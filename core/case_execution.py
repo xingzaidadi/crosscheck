@@ -378,7 +378,9 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "compiled_issues": [dict(item) for item in (case.get("issues") or [])
                             if isinstance(item, dict)],
         "source_module": source.get("module") or (case.get("intent") or {}).get("target_object"),
-        "source_preconditions": "\n".join(case.get("preconditions") or []),
+        "source_preconditions": "\n".join(
+            str(item.get("object") if isinstance(item, dict) else item)
+            for item in (case.get("preconditions") or [])),
         "source_steps": source.get("steps") or "",
         "source_expected": source.get("expected") or "",
         "execution": {
