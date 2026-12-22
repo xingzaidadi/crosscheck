@@ -127,6 +127,8 @@ class AgentTestPlan:
     risk_policy: str
     actions: list[dict] = field(default_factory=list)
     oracles: list[dict] = field(default_factory=list)
+    # 只读接口调用序列(R1.3):API-only 用例由执行器直接发请求,不开浏览器。
+    api_calls: list[dict] = field(default_factory=list)
     unresolved_expectations: list[str] = field(default_factory=list)
     write_risk: bool = False
     source_instruction: str = ""

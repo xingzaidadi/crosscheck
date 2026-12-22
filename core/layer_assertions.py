@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,50 @@ from urllib.parse import parse_qsl, urlsplit
 from core.ui_agent.capabilities import extract_scalar
 
 _LAYER_STATUS = ("FAILED", "NEEDS_CONFIG", "INCONCLUSIVE", "PASSED")
+
+
+def _path_params(url: str, template: str) -> dict[str, str]:
+    """按路径模板 ``/a/{id}/b`` 从请求 URL 路径里取出占位符实参(用于 request_match)。"""
+    template = str(template or "")
+    if "{" not in template:
+        return {}
+    base = template.split("?")[0].rstrip("/")
+    if not base.startswith("/"):
+        base = "/" + base.lstrip("/")
+    body = ""
+    for part in re.split(r"(\{[^}/]+\})", base):
+        if part.startswith("{") and part.endswith("}"):
+            name = part[1:-1].strip()
+            body += (f"(?P<{name}>[^/]+)" if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                     else "[^/]+")
+        else:
+            body += re.escape(part)
+    try:
+        match = re.match("^" + body + "/?$", _parse_path(url))
+    except re.error:
+        return {}
+    return match.groupdict() if match else {}
+
+
+def _request_matches(event: dict, spec: Any, path_template: str = "") -> bool:
+    """请求参数过滤:query / JSON 请求体 / 路径占位符里同名字段命中预期(数字串按数值比)。"""
+    if not isinstance(spec, dict) or not spec:
+        return True
+    query: dict[str, Any] = {}
+    with contextlib.suppress(ValueError):
+        query = dict(parse_qsl(urlsplit(str(event.get("url") or "")).query, keep_blank_values=True))
+    body = event.get("request_body_json")
+    body = body if isinstance(body, dict) else {}
+    path_params = _path_params(str(event.get("url") or ""), path_template)
+    for key, expected in spec.items():
+        if key in body and _matches(body[key], expected):
+            continue
+        if key in query and _matches(query[key], expected):
+            continue
+        if key in path_params and _matches(path_params[key], expected):
+            continue
+        return False
+    return True
 
 
 def _parse_path(url: str) -> str:
@@ -48,7 +93,7 @@ def _path_matches(url: str, path: str) -> bool:
     actual = _parse_path(url)
     if str(path).startswith("/"):
         return bool(_pattern(path).match(actual))
-    # 用例常只写端点尾段(如 POST cost-estimation/{id}/submit):按后缀匹配,
+    # 用例常只写端点尾段(如 POST orders/{id}/submit):按后缀匹配,
     # 仍要求整段对齐(前有 / 或串首),不能用裸子串。
     body = _pattern("/" + str(path).lstrip("/")).pattern
     return bool(re.match("^(?:.*/)?" + body[1:], actual))
@@ -116,7 +161,7 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
     # 漏掉 field_path/expected_params 会让 api_field/api_params 在执行期判成 NEEDS_CONFIG。
     for key in ("kind", "method", "path", "path_template", "field_path", "value",
                 "expect_success", "expected_params", "params", "present_only",
-                "scope", "event", "combine", "match", "min_count"):
+                "scope", "event", "combine", "match", "min_count", "request_match"):
         if oracle.get(key) is not None and not shape.get(key):
             shape[key] = oracle.get(key)
     kind = str(shape.get("kind") or "api_observed")
@@ -124,6 +169,8 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
     method = str(shape.get("method") or "")
     path = str(shape.get("path") or shape.get("path_template") or "")
     value = shape.get("value", oracle.get("expected"))
+    request_match = shape.get("request_match")
+    match_all = str(shape.get("match") or "").lower() == "all"
 
     if kind == "api_request":
         if not method and not path:
@@ -132,16 +179,29 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         if not events:
             return {**row, "status": "INCONCLUSIVE", "message": "no XHR/fetch traffic captured"}
         matched = _filtered(events, method=method, path=path)
+        if request_match:
+            matched = [item for item in matched
+                       if _request_matches(item, request_match, path)]
         row["evidence"] = [_event_id(item) for item in matched]
         if not matched:
             row["actual"] = [item.get("url") for item in events[:20]]
             return {**row, "status": "FAILED",
                     "message": f"no {method or '*'} {path or '*'} request observed"}
         if shape.get("expect_success"):
-            ok = [item for item in matched if 200 <= int(item.get("status") or 0) < 300]
             row["actual"] = [item.get("status") for item in matched]
-            if not ok:
-                return {**row, "status": "FAILED", "message": "request observed but status not 2xx"}
+            if match_all:
+                bad = [item.get("status") for item in matched
+                       if not 200 <= int(item.get("status") or 0) < 300]
+                if bad:
+                    row["actual"] = bad
+                    return {**row, "status": "FAILED",
+                            "message": f"request observed but status not 2xx on {len(bad)} "
+                                       f"of {len(matched)} matching request(s)"}
+            else:
+                ok = [item for item in matched if 200 <= int(item.get("status") or 0) < 300]
+                if not ok:
+                    return {**row, "status": "FAILED",
+                            "message": "request observed but status not 2xx"}
         row["actual"] = [item.get("status") for item in matched]
         return {**row, "status": "PASSED", "message": f"observed {len(matched)} matching request(s)"}
 
@@ -152,9 +212,19 @@ def evaluate_api_oracle(oracle: dict, events: list[dict] | None) -> dict[str, An
         if not events:
             return {**row, "status": "INCONCLUSIVE", "message": "no XHR/fetch traffic captured"}
         matched = _filtered(events, method=method, path=path)
+        if request_match:
+            matched = [item for item in matched
+                       if _request_matches(item, request_match, path)]
         row["evidence"] = [_event_id(item) for item in matched]
         actual = [item.get("status") for item in matched]
         row["actual"] = actual
+        if match_all:
+            if matched and all(str(item) == str(expected_status) for item in actual):
+                return {**row, "status": "PASSED",
+                        "message": "expected status observed on all matching requests"}
+            return {**row, "status": "FAILED",
+                    "message": "expected status not observed on all matching requests"
+                    if matched else "no matching request observed"}
         if any(str(item) == str(expected_status) for item in actual):
             return {**row, "status": "PASSED", "message": "expected status observed"}
         return {**row, "status": "FAILED", "message": "expected status not observed"}

@@ -28,7 +28,7 @@ import yaml
 
 from core.case_v2 import STRICT_OPERATORS, validate_v2
 from core.fixture_registry import load_ledger, merge_fixture
-from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, quotes
+from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, clean_api_path, is_readonly_api, quotes
 from core.provenance import build_provenance
 from core.ui_state_patterns import ui_state_oracles
 
@@ -237,6 +237,12 @@ class PageProfile:
             rows = ref
         return [dict(item) for item in (rows or []) if isinstance(item, dict)]
 
+    def api_placeholders(self) -> dict[str, str]:
+        """接口路径占位符 → 夹具键。业务映射在 profile(api_placeholders),core 零业务。"""
+        return {str(key): str(value)
+                for key, value in (self.data.get("api_placeholders") or {}).items()
+                if key and value}
+
 
 def _resolve_url(profile: PageProfile, route: dict[str, Any]) -> tuple[str, list[DataRequirement], list[Issue]]:
     """按路由模板和夹具生成 URL;夹具缺失 → 数据需求缺失,不编造 id。"""
@@ -438,9 +444,275 @@ def _api_oracle(method: str, path: str, source: str) -> dict[str, Any]:
         "id": "", "subject": f"{method.upper()} {path}", "operator": "equals",
         "expected": 200, "proof": "api", "strength": "L1", "kind": "api_status",
         "source": source,
-        "exec": {"kind": "api_status", "value": path, "expected": 200,
-                 "method": method.upper(), "path": path, "source": source, "fields": []},
+        "exec": {"kind": "api_status", "value": 200, "expected": 200,
+                 "method": method.upper(), "path": path, "path_template": path,
+                 "source": source, "fields": []},
     }
+
+
+# ── 接口层编译(R1.3):步骤里的 HTTP 调用 → 只读 api_calls;预期行 → api 断言 ──
+_API_PARAM_LINE = re.compile(r"^参数\s*[:：]\s*(.+)$")
+_API_BOUNDARY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*边界值\s*[:：]\s*(.+)$")
+_API_BODY_LINE = re.compile(r"^body\s*[:：]", re.I)
+_API_WRITE_WORD = re.compile(r"\b(?:PUT|DELETE|PATCH|POST)\b")
+_API_BLOCK_WORD = re.compile(r"拦截|报错|错误|失败|提示|拒绝|无效|异常")
+_API_SUCCESS_WORD = re.compile(r"正常|默认|最大|最小|成功|有效|通过")
+_API_FIELD_LIST = re.compile(r"(?:必含字段|返回字段|响应字段)\s*[:：]\s*(.+)")
+_API_SLASH_FIELDS = re.compile(
+    r"^([A-Za-z_]\w*(?:\s*/\s*[A-Za-z_]\w*)+)\s*(?:字段)?\s*(?:一致|正确|存在|完整|相同|匹配)\s*$")
+_API_PARAM_RESULT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+)\s*(?:→|->|=>)\s*(.+)$")
+_API_RETURN_STRUCT = re.compile(r"返回\s*(?:\{[^}]*\}|[A-Z][A-Za-z0-9_]*\s*(?:结构|响应|对象|列表))")
+_API_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _split_top_level(text: str) -> list[str]:
+    """按顶层逗号切分,尊重引号与 []{}() 嵌套(参数/边界值行共用)。"""
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    current: list[str] = []
+    for char in str(text or ""):
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            current.append(char)
+        elif char in "[{(":
+            depth += 1
+            current.append(char)
+        elif char in "]})":
+            depth = max(0, depth - 1)
+            current.append(char)
+        elif char in ",，" and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    tail = "".join(current).strip()
+    if tail:
+        parts.append(tail)
+    return [part for part in parts if part]
+
+
+def _parse_literal(token: str) -> Any:
+    text = str(token or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [_parse_literal(item) for item in _split_top_level(inner)] if inner else []
+    lowered = text.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    return text
+
+
+def _parse_params(text: str) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    for token in _split_top_level(text):
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", token)
+        if match:
+            params[match.group(1)] = _parse_literal(match.group(2))
+    return params
+
+
+def _expected_blocks(expected_lines: list[str], key: str, literal: Any) -> bool:
+    """该参数值在预期里被显式描述为被拦截/报错 → 属于负向边界,不发请求。"""
+    pattern = re.compile(r"^" + re.escape(str(key)) + r"\s*=\s*"
+                         + re.escape(str(literal)) + r"\s*(?:→|->|=>)\s*(.+)$")
+    for line in expected_lines:
+        match = pattern.match(line.strip())
+        if match and _API_BLOCK_WORD.search(match.group(1)):
+            return True
+    return False
+
+
+def _resolve_api_path(profile: PageProfile, path: str, source: str,
+                      requirements: list[DataRequirement],
+                      issues: list[Issue]) -> str:
+    """把 {placeholder} 换成 profile 夹具值;夹具缺失 → 记数据需求缺失,不编造 id。"""
+    keys = _API_PLACEHOLDER.findall(path or "")
+    if not keys:
+        return path
+    placeholders = profile.api_placeholders()
+    values: dict[str, str] = {}
+    for key in keys:
+        fixture_key = placeholders.get(key, key)
+        fixture = profile.fixture(fixture_key)
+        refs = [str(item) for item in fixture.get("refs") or [] if item]
+        value = str(fixture.get("value") or "") or (refs[0] if refs else "")
+        available = fixture.get("present") is True and bool(value)
+        requirements.append(DataRequirement(
+            key=fixture_key,
+            description=str(fixture.get("description") or f"接口路径占位符 {key} 的取值数据"),
+            status="available" if available else "missing", refs=refs,
+            reason="" if available else str(fixture.get("blocked_reason") or "")))
+        if not available:
+            return ""
+        values[key] = value
+    try:
+        return path.format(**values)
+    except (KeyError, IndexError, ValueError):
+        issues.append(Issue("API_ENDPOINT_UNRESOLVED", f"接口路径占位符无法解析:{path}", source))
+        return ""
+
+
+def _api_calls_from_steps(profile: PageProfile, steps_text: str,
+                          expected_text: str) -> tuple[list[dict[str, Any]], list[DataRequirement], list[Issue]]:
+    """把接口层步骤编译成只读可执行的 api_calls:方法+路径(+参数变体/边界值)。"""
+    calls: list[dict[str, Any]] = []
+    requirements: list[DataRequirement] = []
+    issues: list[Issue] = []
+    expected_lines = _lines(expected_text)
+    base_index = -1
+    base_extended = False
+    for line in _lines(steps_text):
+        http = HTTP_RE.search(line)
+        if http:
+            calls.append({"method": http.group(1).upper(), "path": clean_api_path(http.group(2)),
+                          "params": {}, "source": line})
+            base_index = len(calls) - 1
+            base_extended = False
+            continue
+        if base_index < 0 or _API_BODY_LINE.match(line):
+            continue
+        base = calls[base_index]
+        variants: list[tuple[dict[str, Any], str]] | None = None
+        param_line = _API_PARAM_LINE.match(line)
+        boundary_line = _API_BOUNDARY_LINE.match(line)
+        if param_line:
+            raw = param_line.group(1).strip()
+            variants = [(_parse_params(raw), line)] if "=" in raw else [({}, line)]
+        elif boundary_line:
+            key = boundary_line.group(1)
+            variants = []
+            for token in _split_top_level(boundary_line.group(2)):
+                literal = _parse_literal(token)
+                if _expected_blocks(expected_lines, key, literal):
+                    continue
+                variants.append(({key: literal}, line))
+        if variants is None:
+            continue
+        built = [dict(base, params=dict(params), source=source) for params, source in variants]
+        if not base_extended:
+            if built:
+                calls[base_index:base_index + 1] = built
+            else:
+                calls.pop(base_index)
+                base_index = -1
+            base_extended = True
+        else:
+            calls.extend(built)
+    resolved: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for call in calls:
+        path = _resolve_api_path(profile, str(call.get("path") or ""),
+                                 str(call.get("source") or ""), requirements, issues)
+        if not path:
+            continue
+        item = {"method": call["method"], "path": path,
+                "params": dict(call.get("params") or {}), "source": str(call.get("source") or "")}
+        key = json.dumps([item["method"], item["path"], item["params"]], sort_keys=True, default=str)
+        if key in seen:
+            continue
+        seen.add(key)
+        resolved.append(item)
+    return resolved, requirements, issues
+
+
+def _api_field_oracle(method: str, path: str, field: str, source: str) -> dict[str, Any]:
+    # exec 里绝不放 "path" 键:api_field 的 path 是 JSON 字段路径(validate_v2 校验)。
+    return {
+        "id": "", "subject": f"响应字段 {field}", "operator": "exists", "expected": "*",
+        "proof": "api", "strength": "L2", "kind": "api_field", "source": source,
+        "exec": {"kind": "api_field", "method": method.upper(), "path_template": path,
+                 "field_path": field, "present_only": True, "value": "*", "expected": "*",
+                 "source": source, "fields": []},
+    }
+
+
+def _api_status_oracle(method: str, path: str, *, expected: int, source: str,
+                       request_match: dict[str, Any] | None = None, match_all: bool = False,
+                       subject: str = "") -> dict[str, Any]:
+    exec_shape: dict[str, Any] = {"kind": "api_status", "method": method.upper(),
+                                  "path_template": path, "value": expected, "expected": expected,
+                                  "source": source, "fields": []}
+    if request_match:
+        exec_shape["request_match"] = dict(request_match)
+    if match_all:
+        exec_shape["match"] = "all"
+    return {"id": "", "subject": subject or f"{method.upper()} {path}", "operator": "equals",
+            "expected": expected, "proof": "api", "strength": "L1", "kind": "api_status",
+            "source": source, "exec": exec_shape}
+
+
+def _api_request_oracle(method: str, path: str, source: str, *, match_all: bool = True) -> dict[str, Any]:
+    exec_shape: dict[str, Any] = {"kind": "api_request", "method": method.upper(),
+                                  "path_template": path, "expect_success": True,
+                                  "value": True, "expected": True, "source": source, "fields": []}
+    if match_all:
+        exec_shape["match"] = "all"
+    return {"id": "", "subject": f"{method.upper()} {path}", "operator": "equals",
+            "expected": True, "proof": "api", "strength": "L1", "kind": "api_request",
+            "source": source, "exec": exec_shape}
+
+
+def _api_line_oracles(line: str, calls: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[Issue], bool]:
+    """接口层预期行 → api 断言(api_request/api_status/api_field);返回 (oracles, issues, partial)。"""
+    if not calls:
+        return [], [], False
+    method = str(calls[0].get("method") or "").upper()
+    path = str(calls[0].get("path") or "")
+    found: list[dict[str, Any]] = []
+    partial = False
+    http = HTTP_RE.search(line)
+    if http:
+        found.append(_api_oracle(http.group(1), clean_api_path(http.group(2)), line))
+    if not found:
+        field_list = _API_FIELD_LIST.search(line)
+        if field_list:
+            for token in re.split(r"[、,，/\s]+", field_list.group(1)):
+                field = token.strip()
+                if (field and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", field)
+                        and field not in {o["exec"]["field_path"] for o in found}):
+                    found.append(_api_field_oracle(method, path, field, line))
+    if not found:
+        slash = _API_SLASH_FIELDS.match(line.strip())
+        if slash:
+            for field in [item.strip() for item in slash.group(1).split("/") if item.strip()]:
+                found.append(_api_field_oracle(method, path, field, line))
+            # 只证明了字段存在,等值/正确性语义未覆盖 → 记部分覆盖。
+            partial = bool(re.search(r"一致|正确|相同|匹配", line))
+    if not found:
+        result = _API_PARAM_RESULT.match(line.strip())
+        if result:
+            key, raw_value, rhs = result.group(1), result.group(2), result.group(3)
+            if _API_SUCCESS_WORD.search(rhs) and not _API_BLOCK_WORD.search(rhs):
+                matched_calls = [call for call in calls
+                                 if str((call.get("params") or {}).get(key)) == raw_value]
+                if matched_calls:
+                    found.append(_api_status_oracle(
+                        method, path, expected=200, source=line,
+                        request_match={key: int(raw_value)}, match_all=True,
+                        subject=f"{key}={raw_value} → HTTP 200"))
+    if not found:
+        if _API_RETURN_STRUCT.search(line):
+            found.append(_api_request_oracle(method, path, line))
+    if not found:
+        return [], [], False
+    issues = [Issue("INTERFACE_LEVEL", "该预期属于接口层,已路由到 API 断言", line)]
+    if partial:
+        issues.append(Issue("PARTIAL_LINE_COVERAGE", "该行仅部分可判读,剩余语义未覆盖", line))
+    return found, issues, partial
 
 
 _REMAINDER_PUNCT = re.compile(r"[\s，,。；;：:、]+")
@@ -502,7 +774,8 @@ def _pattern_oracles(profile: PageProfile, line: str) -> tuple[list[dict[str, An
     return oracles, issues, partial
 
 
-def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tuple[list[dict[str, Any]], list[Issue], list[str], list[dict[str, Any]]]:
+def _compile_oracles(profile: PageProfile, expected_text: str, url: str, *,
+                     api_ctx: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], list[Issue], list[str], list[dict[str, Any]]]:
     oracles: list[dict[str, Any]] = []
     issues: list[Issue] = []
     unmapped: list[str] = []
@@ -539,6 +812,18 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
         if re.search(r"是否(?:正常|正确|一致|符合|成功|完整|可用|有效)", line):
             unmapped.append(line)
             issues.append(Issue("UNMAPPED_EXPECTATION", "疑问句预期没有可观察的期望值", line))
+            continue
+        if api_ctx is not None:
+            # 只读接口用例:预期只走 API 断言编译,不混入 UI 断言(页面根本没打开)。
+            api_oracles, api_issues, api_partial = _api_line_oracles(line, api_ctx["calls"])
+            if api_oracles:
+                oracles.extend(api_oracles)
+                issues.extend(api_issues)
+                if api_partial:
+                    unmapped.append(line)
+            else:
+                unmapped.append(line)
+                issues.append(Issue("UNMAPPED_EXPECTATION", "预期无法转成可机判断言", line))
             continue
         http = HTTP_RE.search(line)
         if http:
@@ -825,18 +1110,32 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
     module = str(getattr(raw, "module", "") or "")
     route = profile.route_for(module)
     issues: list[Issue] = []
-    url, requirements, url_issues = _resolve_url(profile, route)
-    issues.extend(url_issues)
-
-    steps, step_issues = _compile_steps(profile, route, str(getattr(raw, "steps_text", "") or ""), url)
-    issues.extend(step_issues)
+    steps_text = str(getattr(raw, "steps_text", "") or "")
+    expected_text = str(getattr(raw, "expected_text", "") or "")
+    api_layer = str(route.get("layer") or "") == "api"
+    api_calls: list[dict[str, Any]] = []
+    if api_layer:
+        # 接口层用例没有页面路由:URL 只作为请求 base,步骤即接口调用清单。
+        url, requirements = profile.base_url, []
+        steps, step_issues = [], []
+        api_calls, api_requirements, api_issues = _api_calls_from_steps(
+            profile, steps_text, expected_text)
+        requirements.extend(api_requirements)
+        issues.extend(api_issues)
+    else:
+        url, requirements, url_issues = _resolve_url(profile, route)
+        issues.extend(url_issues)
+        steps, step_issues = _compile_steps(profile, route, steps_text, url)
+        issues.extend(step_issues)
+    readonly_calls = bool(api_calls) and all(
+        is_readonly_api(call["method"], call["path"]) for call in api_calls)
+    api_ctx = {"calls": api_calls} if readonly_calls else None
     oracles, oracle_issues, unmapped, conditional_oracles = _compile_oracles(
-        profile, str(getattr(raw, "expected_text", "") or ""), url)
+        profile, expected_text, url, api_ctx=api_ctx)
     issues.extend(oracle_issues)
 
     # "预期按钮不可点击"的拦截类用例:执行器没有 attempt-and-expect-fail 语义,
     # 保留死点击只会得到一个假的 FAILED。移除该点击并转人工复核。
-    expected_text = str(getattr(raw, "expected_text", "") or "")
     if re.search(r"不可点击|不支持提交|不显示.{0,4}(?:提交|保存)", expected_text):
         kept: list[dict[str, Any]] = []
         for step in steps:
@@ -911,7 +1210,6 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         deduped_issues.append(issue)
     issues = deduped_issues
 
-    steps_text = str(getattr(raw, "steps_text", "") or "")
     write = bool(WRITE_TEXT.search(steps_text))
     destructive = bool(DESTRUCTIVE_TEXT.search(steps_text))
     cleanup = _cleanup_for(profile, module, steps_text) if write else None
@@ -922,7 +1220,38 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
     step_bad = any(i.code in {"UNMAPPED_STEP", "AMBIGUOUS_STEP", "NEEDS_VALUE",
                               "EXPECTED_BLOCK_UNSUPPORTED"} for i in issues)
 
-    if route.get("layer") == "api" or (has_api and not has_ui):
+    write_calls = [call for call in api_calls if not is_readonly_api(call["method"], call["path"])]
+    strict_api = [o for o in oracles if str(o.get("proof")) == "api"
+                  and str(o.get("operator")) in STRICT_OPERATORS]
+    if api_layer:
+        # 接口层:只有"全部调用只读 + 有严格 API 断言 + 数据齐"才可交给只读 API 执行器。
+        if step_bad:
+            status = "needs_review"
+        elif write_calls:
+            verbs = ", ".join(sorted({f"{call['method']} {call['path']}" for call in write_calls}))
+            issues.append(Issue("API_WRITE_UNSUPPORTED",
+                                f"接口调用含写操作({verbs}),只读 API 执行器不执行写请求", module))
+            status = "needs_api"
+        elif missing_data:
+            status = "blocked_by_data"
+        elif not api_calls:
+            if _API_WRITE_WORD.search(steps_text):
+                issues.append(Issue("API_WRITE_UNSUPPORTED",
+                                    "步骤含写接口方法(PUT/POST/DELETE/PATCH),只读 API 执行器不执行写请求",
+                                    module))
+            else:
+                issues.append(Issue("API_ENDPOINT_UNRESOLVED", "接口层用例未给出可调用的 HTTP 方法与路径", module))
+            status = "needs_api"
+        elif not strict_api:
+            issues.append(Issue("NO_JUDGEABLE_ORACLE",
+                                "没有严格算子断言(equals/not_equals/matches),执行也无法判绿"))
+            status = "needs_review"
+        else:
+            status = "executable"
+            if unmapped:
+                issues.append(Issue("PARTIAL_COVERAGE",
+                                    f"{len(unmapped)} 行预期未覆盖,仅执行已机判的断言"))
+    elif route.get("layer") == "api" or (has_api and not has_ui):
         status = "needs_api"
     elif step_bad:
         status = "needs_review"
@@ -984,6 +1313,10 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         case["cleanup"] = cleanup
     if conditional_oracles:
         case["conditional_oracles"] = conditional_oracles
+    if status == "executable" and api_calls and all(
+            is_readonly_api(call["method"], call["path"]) for call in api_calls):
+        # 只读 API 执行清单:仅 executable 的接口层用例携带,执行器按它真实发请求。
+        case["api_calls"] = api_calls
     errors = validate_v2(case)
     if errors:
         issues.extend(Issue("CONTRACT_INVALID", err) for err in errors)
@@ -1011,7 +1344,13 @@ def generate_all(raw_cases: Iterable[Any], profile: PageProfile, *,
 
 
 def _strict_count(oracles: list[dict[str, Any]]) -> int:
-    """严格断言数:UI 层且算子属于 STRICT_OPERATORS(能单独判绿)。"""
+    """严格断言数:UI/API 层且算子属于 STRICT_OPERATORS(能单独判绿)。"""
+    return sum(1 for o in oracles
+               if str(o.get("proof")) in {"ui", "api"} and str(o.get("operator")) in STRICT_OPERATORS)
+
+
+def _ui_strict_count(oracles: list[dict[str, Any]]) -> int:
+    """UI 层严格断言数(单独口径,便于对比跨层断言加入前后的 UI 覆盖)。"""
     return sum(1 for o in oracles
                if str(o.get("proof")) == "ui" and str(o.get("operator")) in STRICT_OPERATORS)
 
@@ -1022,6 +1361,7 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
     by_data: dict[str, list[str]] = {}
     rows: list[dict[str, Any]] = []
     oracles_total = strict_total = 0
+    ui_oracles_total = ui_strict_total = 0
     for item in results:
         by_status[item.status] = by_status.get(item.status, 0) + 1
         for issue in item.issues:
@@ -1031,8 +1371,12 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
                 by_data.setdefault(requirement.key, []).append(item.case["case_id"])
         oracles = list(item.case.get("oracles") or [])
         strict = _strict_count(oracles)
+        ui_oracles = [o for o in oracles if str(o.get("proof")) == "ui"]
+        ui_strict = _ui_strict_count(ui_oracles)
         oracles_total += len(oracles)
         strict_total += strict
+        ui_oracles_total += len(ui_oracles)
+        ui_strict_total += ui_strict
         rows.append({
             "case_id": item.case["case_id"],
             "title": item.case["title"],
@@ -1041,6 +1385,8 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
             "oracles": len(oracles),
             "strict_oracles": strict,
             "strict_ratio": round(strict / len(oracles), 4) if oracles else 0.0,
+            "ui_oracles": len(ui_oracles),
+            "ui_strict_oracles": ui_strict,
             "data_missing": [r.key for r in item.data if r.status == "missing"],
             "issues": [asdict(i) for i in item.issues],
         })
@@ -1052,6 +1398,9 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
         "oracles_total": oracles_total,
         "strict_oracles_total": strict_total,
         "strict_ratio": round(strict_total / oracles_total, 4) if oracles_total else 0.0,
+        "ui_oracles_total": ui_oracles_total,
+        "ui_strict_oracles_total": ui_strict_total,
+        "ui_strict_ratio": round(ui_strict_total / ui_oracles_total, 4) if ui_oracles_total else 0.0,
         "cases_with_strict_oracles": sum(1 for row in rows if row["strict_oracles"]),
         "cases": rows,
     }

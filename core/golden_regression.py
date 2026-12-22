@@ -114,6 +114,9 @@ def evaluate_set(spec: dict[str, Any], *, root: Path = ROOT,
             "oracles_total": gen["oracles_total"],
             "strict_oracles_total": gen["strict_oracles_total"],
             "strict_ratio": gen["strict_ratio"],
+            "ui_oracles_total": gen.get("ui_oracles_total"),
+            "ui_strict_oracles_total": gen.get("ui_strict_oracles_total"),
+            "ui_strict_ratio": gen.get("ui_strict_ratio"),
             "executable_rate": round(executable / total, 4) if total else 0.0,
         }
         cases = [item.case for item in results]

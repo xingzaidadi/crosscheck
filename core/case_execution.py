@@ -225,17 +225,23 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
         role=role,
         risk_policy=risk_policy,
     )
-    plan.actions = steps_to_actions(case.get("steps")) or [
-        {"action": "observe", "target": "current_page"}]
+    plan.api_calls = [dict(item) for item in (case.get("api_calls") or [])
+                      if isinstance(item, dict)]
+    has_ui_oracle = any(str((oracle or {}).get("proof") or "") == "ui"
+                        for oracle in case.get("oracles") or [])
+    # 纯接口用例(只声明 api 断言 + 有 api_calls):不需要浏览器动作与 ui 层。
+    api_only = bool(plan.api_calls) and not has_ui_oracle
+    plan.actions = [] if api_only else (
+        steps_to_actions(case.get("steps")) or [{"action": "observe", "target": "current_page"}])
     # 首个 page 步骤已由 plan.url 完成导航,不再重复 goto。
-    if (plan.actions and plan.actions[0].get("action") == "goto"
+    if (not api_only and plan.actions and plan.actions[0].get("action") == "goto"
             and str(plan.actions[0].get("url") or "") == plan.url):
         plan.actions.pop(0)
         if not plan.actions:
             plan.actions = [{"action": "observe", "target": "current_page"}]
     plan.oracles = oracles_to_plan_oracles(case.get("oracles"))
     # 编译出的 API/DB 断言必须实际执行,否则又会回到"存在但从未运行"。
-    layers = ["ui"]
+    layers = [] if api_only else ["ui"]
     for oracle in case.get("oracles") or []:
         proof = str((oracle or {}).get("proof") or "")
         if proof in {"api", "db", "event"}:
@@ -295,13 +301,14 @@ _VERDICT = {"PASSED": "PASS", "FAILED": "FAIL", "INCONCLUSIVE": "INCONCLUSIVE",
             "AUTH_REQUIRED": "BLOCKED", "AUTH_UNCERTAIN": "BLOCKED"}
 
 
-def _declared_layers(oracles: list[dict] | None) -> list[str]:
+def _declared_layers(oracles: list[dict] | None, *, api_only: bool = False) -> list[str]:
     """从 oracle.proof 推导用例声明的执行层:ui 永远在内,api/db 按声明。
 
     这是 layer_contract 的输入:声明了却没执行,报告必须据此判证据不足,
     不能再让"实际执行了什么"自己证明"该执行的都执行了"。
+    纯接口用例(api_only)不声明 ui 层。
     """
-    layers = ["ui"]
+    layers = [] if api_only else ["ui"]
     for oracle in oracles or []:
         proof = str((oracle or {}).get("proof") or "")
         if proof in {"api", "db"} and proof not in layers:
@@ -409,7 +416,10 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         # PRD 条目追溯:需求/规则/风险 ID 随报告走,run_quality 据此统计条目覆盖。
         "requirements": traceability_ids(case)["requirements"],
         # 用例声明的执行层(oracle.proof 推导):与 layers 实际执行对账。
-        "required_layers": _declared_layers(case.get("oracles")),
+        "required_layers": _declared_layers(case.get("oracles"), api_only=bool(
+            case.get("api_calls")) and not any(
+            str((oracle or {}).get("proof") or "") == "ui"
+            for oracle in case.get("oracles") or [])),
         "layers": dict(result.get("layers") or {}),
         "agent_run_id": str(result.get("run_id") or ""),
         "report_dir": str(result.get("report_dir") or ""),

@@ -178,6 +178,152 @@ def _path_blocked(run_id: str, budget: dict) -> dict:
                           "error": message, "duration_s": 0}}
 
 
+def _session_state(args, workspace: Path, plan, run_id: str) -> dict:
+    """登录态解析(含刷新与回退):返回 {auth_error, profile, session, session_source, login_warning}。"""
+    session = args.session or ""
+    profile = _profile_for(workspace, args.url, getattr(args, "site", "") or "")
+    credential_site = profile.credential_site if profile else ""
+    creds = site_credentials(credential_site) if credential_site else {}
+    session_source = "explicit" if session else "none"
+    login_warning = ""
+    auth_error = None
+    if profile and not args.no_session_refresh:
+        try:
+            session = ensure_session(profile, creds, session_file=session,
+                                     headless=not args.headed)
+            session_source = "ensure_session" if session else session_source
+        except (LoginError, OSError, ValueError) as exc:
+            # 重登失败但手上已有可用的登录态文件(显式 --session 或 profile .auth):
+            # 先用它跑,真过期了页面级登录墙会照实报;不要因为"刷不了新凭据"整批硬拦。
+            if session and Path(session).is_file():
+                login_warning = f"登录态刷新失败,沿用已有登录态: {exc}"[:300]
+                session_source = "explicit_unverified"
+            else:
+                auth_error = _auth_required(profile, str(exc), extra={
+                    "run_id": run_id, "login": login_preflight(profile, creds),
+                    "plan": plan.to_dict()})
+    elif session and not Path(session).is_file():
+        auth_error = _auth_required(profile, "session file does not exist", extra={
+            "run_id": run_id, "plan": plan.to_dict()})
+    # 缺陷6:凭据登录拿不到 session 时,回退到已沉淀的登录态(profile .auth / discovered),
+    # 不再无视上次人工登录结果反复要求登录。优先级在 _resolve_session 内保证。
+    if auth_error is None and (not session or not Path(session).is_file()):
+        resolved = _resolve_session(workspace, args.session or "", profile)
+        session = resolved["session"]
+        session_source = resolved["source"]
+    return {"auth_error": auth_error, "profile": profile, "session": session,
+            "session_source": session_source, "login_warning": login_warning}
+
+
+def _api_only_plan(plan) -> bool:
+    """纯接口计划(R1.3):有 api_calls、没有任何 ui 断言、也没有浏览器动作。"""
+    calls = [item for item in (getattr(plan, "api_calls", None) or []) if isinstance(item, dict)]
+    if not calls:
+        return False
+    if any(str(item.get("proof") or "") == "ui" for item in plan.oracles or []):
+        return False
+    return not any(str(action.get("action") or "") not in {"", "page", "goto", "observe"}
+                   for action in plan.actions or [])
+
+
+def _run_api_only(args, request, plan, workspace: Path, run_dir: Path, run_id: str, *,
+                  session: str, session_source: str, login_warning: str,
+                  reusable_asset: dict | None) -> dict:
+    """纯接口计划执行:不开浏览器,用登录态 cookie 发只读请求并原生评估 api 层。"""
+    from core.api_execution import ApiTransportError, execute_api_calls
+
+    api_kinds = {"api_request", "api_status", "api_field", "api_state", "api_value",
+                 "api_params", "api_absent", "api_observed"}
+    api_oracles = [item for item in plan.oracles
+                   if item.get("proof") == "api" or item.get("kind") in api_kinds]
+    login_meta = {"level": "not_checked", "score": 0, "reasons": ["api_only"],
+                  "url": "", "title": "", "warning": ""}
+    collector = ApiEventCollector()
+    outcome: dict = {"events": [], "calls": [], "duration_s": 0}
+    error = ""
+    try:
+        outcome = execute_api_calls(plan.api_calls, base_url=plan.url or args.url,
+                                    session_file=session or None)
+    except (ApiTransportError, ValueError) as exc:
+        error = str(exc)[:500]
+    collector.events.extend(outcome["events"])
+    flushed = collector.flush(run_dir / "evidence")
+    evidence_paths = [str(flushed["path"])]
+    if error:
+        api_layer = {"layer": "api", "status": "NEEDS_CONFIG",
+                     "counts": {"passed": 0, "failed": 0, "needs_config": 1,
+                                "inconclusive": 0, "blocking": False},
+                     "blocks": False, "results": [], "message": error,
+                     "evidence": evidence_paths, "events": len(outcome["events"])}
+        execution = {"status": "ENV_ERROR", "actions": [], "assertions": [],
+                     "evidence": evidence_paths, "duration_s": 0, "error": error,
+                     "api_calls": outcome["calls"]}
+    else:
+        api_layer = evaluate_api_layer(api_oracles, outcome["events"])
+        api_layer["evidence"] = evidence_paths
+        exec_status = {"PASSED": "PASSED", "FAILED": "FAILED"}.get(
+            str(api_layer.get("status") or ""), "INCONCLUSIVE")
+        execution = {
+            "status": exec_status,
+            "actions": [{"action": "api_request", "method": call["method"],
+                         "target": call["url"]} for call in outcome["calls"]],
+            "assertions": [],
+            "evidence": evidence_paths,
+            "duration_s": outcome["duration_s"],
+            "error": "" if exec_status == "PASSED" else str(api_layer.get("message") or ""),
+            "api_calls": outcome["calls"],
+        }
+    layer_status = {"api": api_layer}
+    hardening = harden_run(workspace=workspace, plan=plan.to_dict(), result=execution) \
+        if request.persist_regression else {
+            "status": "NOT_SAVED",
+            "message": "即时测试默认不沉淀回归资产；使用 --save-regression 可保存成功轨迹",
+        }
+    readiness = connector_readiness(workspace)
+    cross_layer = cross_layer_plan(workspace, plan.requested_layers)
+    failed_layers = [layer for layer, value in layer_status.items()
+                     if layer != "ui" and value.get("status") == "FAILED"]
+    blocking_layers = [layer for layer, value in layer_status.items()
+                       if layer != "ui" and value.get("blocks")]
+    if failed_layers and execution.get("status") == "PASSED":
+        execution["status"] = "FAILED"
+        execution["error"] = "cross-layer expectation failed: " + ", ".join(failed_layers)
+    elif blocking_layers and execution.get("status") == "PASSED":
+        execution["status"] = "INCONCLUSIVE"
+        execution["error"] = "cross-layer evidence incomplete: " + ", ".join(blocking_layers)
+    report = {"status": execution["status"], "run_id": run_id, "plan": plan.to_dict(),
+              "execution": execution, "layers": layer_status, "hardening": hardening,
+              "login_signal": login_meta,
+              "capabilities": {
+                  "scenarios": generate_scenarios(request.instruction),
+                  "scenario_drafts": scenario_execution_drafts(request),
+                  "connector_readiness": readiness,
+                  "cross_layer_plan": cross_layer,
+                  "visual": {"status": "NOT_REQUESTED"},
+                  "role": request.role,
+                  "history": history_summary(workspace),
+              },
+              "report_dir": str(run_dir)}
+    report["asset_reused"] = bool(reusable_asset)
+    if reusable_asset:
+        report["asset_id"] = reusable_asset.get("asset_id")
+    if plan.unresolved_expectations:
+        report["unverified_expectations"] = {
+            "status": "INCONCLUSIVE",
+            "items": list(plan.unresolved_expectations),
+            "note": "这些预期未能抽成可判断言,本轮未验证;其余可绑断言已真实执行判定。",
+        }
+    report["provenance"] = {
+        "session_source": session_source,
+        "planning": _summarize_planning_source(execution),
+    }
+    if login_warning:
+        report["login_warning"] = login_warning
+    (run_dir / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
+                                          encoding="utf-8")
+    return report
+
+
 def run(args) -> dict:
     # 写操作默认放开;--read-only / --no-allow-write 显式关闭。
     normalize_write_args(args)
@@ -239,40 +385,21 @@ def run(args) -> dict:
                     "message": "以下预期无法从页面客观判定，请补充可观察标准",
                     "value": item,
                 } for item in plan.unresolved_expectations]}
-    session = args.session or ""
-    profile = _profile_for(workspace, args.url, getattr(args, "site", "") or "")
-    credential_site = profile.credential_site if profile else ""
-    creds = site_credentials(credential_site) if credential_site else {}
-    session_source = "explicit" if session else "none"
-    login_warning = ""
-    if profile and not args.no_session_refresh:
-        try:
-            session = ensure_session(profile, creds, session_file=session,
-                                     headless=not args.headed)
-            session_source = "ensure_session" if session else session_source
-        except (LoginError, OSError, ValueError) as exc:
-            # 重登失败但手上已有可用的登录态文件(显式 --session 或 profile .auth):
-            # 先用它跑,真过期了页面级登录墙会照实报;不要因为"刷不了新凭据"整批硬拦。
-            if session and Path(session).is_file():
-                login_warning = f"登录态刷新失败,沿用已有登录态: {exc}"[:300]
-                session_source = "explicit_unverified"
-            else:
-                return _auth_required(profile, str(exc), extra={
-                    "run_id": run_id, "login": login_preflight(profile, creds),
-                    "plan": plan.to_dict()})
-    elif session and not Path(session).is_file():
-        return _auth_required(profile, "session file does not exist", extra={
-            "run_id": run_id, "plan": plan.to_dict()})
-    # 缺陷6:凭据登录拿不到 session 时,回退到已沉淀的登录态(profile .auth / discovered),
-    # 不再无视上次人工登录结果反复要求登录。优先级在 _resolve_session 内保证。
-    if not session or not Path(session).is_file():
-        resolved = _resolve_session(workspace, args.session or "", profile)
-        session = resolved["session"]
-        session_source = resolved["source"]
+    state = _session_state(args, workspace, plan, run_id)
+    if state["auth_error"]:
+        return state["auth_error"]
+    profile = state["profile"]
+    session = state["session"]
+    session_source = state["session_source"]
+    login_warning = state["login_warning"]
     reusable_asset = None if injected_plan is not None else find_reusable_asset(workspace, plan.to_dict())
     if reusable_asset:
         plan.actions = list((reusable_asset.get("payload") or {}).get("actions") or plan.actions)
         plan.oracles = list((reusable_asset.get("payload") or {}).get("oracles") or plan.oracles)
+    if _api_only_plan(plan):
+        return _run_api_only(args, request, plan, workspace, run_dir, run_id,
+                             session=session, session_source=session_source,
+                             login_warning=login_warning, reusable_asset=reusable_asset)
     from core.browser_session import SessionOptions, open_session
     with open_session(SessionOptions(headless=not args.headed,
                                      browser=getattr(args, "browser", "chromium"),
