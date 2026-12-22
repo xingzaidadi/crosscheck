@@ -50,11 +50,31 @@ _ROOT = Path(__file__).resolve().parent.parent
 
 
 def _case_files(suite_dir: Path) -> list[Path]:
-    return sorted((suite_dir / "cases").glob("*.yaml"))
+    cases_dir = suite_dir / "cases"
+    if cases_dir.is_dir():
+        return sorted(cases_dir.glob("*.yaml"))
+    # 也接受 casegen 产物目录(cases/generated/<suite> 直接放 <case_id>.yaml)
+    return sorted(path for path in suite_dir.glob("*.yaml") if not path.name.startswith("_"))
 
 
 def _expected_text(case: dict) -> str:
-    return str((case.get("assertions") or {}).get("source_text") or "")
+    text = str((case.get("assertions") or {}).get("source_text") or "")
+    if text:
+        return text
+    # casegen 产出的 v2 用例把预期散文放在 source.expected
+    return str((case.get("source") or {}).get("expected") or "")
+
+
+def _candidate_questions(cands: list[dict]) -> list[str]:
+    """把候选断言转成可挂进用例 open_questions 的人审问题(确定性、可 diff)。"""
+    questions: list[str] = []
+    for c in cands:
+        expected = c.get("expected")
+        suffix = f" 期望={expected}" if expected not in (None, "") else ""
+        questions.append(
+            f"[oracle_autogen] 确认候选断言:{c.get('subject')} {c.get('operator')}{suffix}"
+            f"(来源:{c.get('source') or 'det'})")
+    return questions
 
 
 def _llm_candidates(text: str, case_id: str) -> list[dict]:
@@ -188,11 +208,14 @@ def run(suite: str, workspace: str | None, use_llm: bool,
             report["candidates_total"] += len(cands)
 
         summary = summarize(cands)
+        questions = _candidate_questions(cands)
         report["cases"].append({
             "case_id": case_id, "case_key": key,
             "candidates": len(cands),
             "high": len(summary["high"]),
             "source": "llm" if used_llm else ("det" if cands else "none"),
+            # 候选自动挂到用例 open_questions(人审队列);promote 时持久化进用例 YAML
+            "open_questions": questions,
             # 冻结完整断言 → 报告即候选快照,可复现晋级/人审/diff
             "case_candidates": [_freeze(c) for c in cands],
         })
@@ -205,6 +228,11 @@ def run(suite: str, workspace: str | None, use_llm: bool,
             for layer in ("ui", "api", "db"):
                 if layered.get(layer):
                     assertions[layer] = layered[layer]
+            existing = [str(q) for q in case.get("open_questions") or []]
+            for question in questions:
+                if question not in existing:
+                    existing.append(question)
+            case["open_questions"] = existing
             case.setdefault("approval", {})["status"] = "draft"
             path.write_text(yaml.safe_dump(case, allow_unicode=True, sort_keys=False),
                             encoding="utf-8")

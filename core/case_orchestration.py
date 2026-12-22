@@ -180,6 +180,12 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
     run_evidence = dict(evidence or {})
     if trace_rel:
         run_evidence.setdefault("trace", trace_rel)
+    if not run_evidence.get("trace"):
+        # 与 to_report_case 同款回填:证据清单里已含 trace 时据此补上,
+        # 否则 run_quality 会把已跑完的用例算成“缺少 trace 证据”。
+        run_evidence["trace"] = next(
+            (str(path) for path in run_evidence.get("data") or []
+             if str(path).endswith("trace.json")), "")
     return {
         "case_id": item.case_id,
         "title": item.title,
@@ -214,6 +220,12 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
             "capability_demand": [],
         },
         "evidence": run_evidence,
+        # 已执行断言的严格/弱口径:与 --compiled 行同构,run_quality 与
+        # --min-strict-ratio 都能直接按声明计数,不必再猜。
+        "strict_oracles": sum(1 for row in assertions if row.get("gating", True)),
+        "weak_oracles": sum(1 for row in assertions if not row.get("gating", True)),
+        # 散文用例没有 v2 traceability 字段:保留同名键,报告/评分按空列表处理。
+        "requirements": list(getattr(raw, "requirements", []) or []),
         # 写用例清理核对(执行前/后残留计数);只读用例为 None。
         "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
         # 用例声明的执行层(计划里的 required_layers):与 layers 实际执行对账。

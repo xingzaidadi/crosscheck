@@ -3,6 +3,8 @@
 把"读源码/读 API 文档产契约"从 workspace 散脚本上移为 core 一等能力:
   - provider `java_spring`:复用 core.discovery.srcmap.build_contracts(已有 Java 引擎)。
   - provider `openapi`   :读 openapi.json/swagger.json(无源码时的兜底)。
+  - provider `python_http`:静态解析 FastAPI / Flask 装饰器路由(Pydantic 模型→字段)。
+  - provider `express`   :静态抽取 Node/Express 路由注册(挂载前缀组合,不猜字段)。
 新增来源只需 register() 一个 provider,下游(契约→ExecSpec草稿、readiness 翻转)不改。
 
 契约到位后,readiness 可据此把"卡在没建模"的用例从 ready:false 自动翻 true,
@@ -47,8 +49,20 @@ def _openapi(source: str, *, site: str = "", **_: Any) -> Contract:
     return extract(source, site=site)
 
 
+def _python_http(source: str, *, site: str = "", **_: Any) -> Contract:
+    from core.contract_ingest.python_http import extract
+    return extract(source, site=site)
+
+
+def _express(source: str, *, site: str = "", **_: Any) -> Contract:
+    from core.contract_ingest.node_express import extract
+    return extract(source, site=site)
+
+
 register("java_spring", _java_spring)
 register("openapi", _openapi)
+register("python_http", _python_http)
+register("express", _express)
 
 __all__ = [
     "Contract", "ContractEndpoint", "ContractField", "normalize",

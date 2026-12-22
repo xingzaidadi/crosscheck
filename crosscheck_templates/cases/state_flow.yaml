@@ -1,0 +1,48 @@
+# 状态流转类模板:动作后状态必须变化,且页面与数据库同一状态。
+schema_version: 2
+case_id: TPL-STATE-01
+title: 订单提交审核后状态从待提交变为待审核
+traceability:
+  requirements: [ORDER-STATE]
+  rules: [RULE-STATE-TRANSITION]
+  risks: [RISK-STATE-STUCK]
+intent:
+  under_test: 提交审核动作把订单状态推进到待审核
+preconditions:
+  - 订单 ORD-2001 当前状态为待提交
+action:
+  capability: order.submit
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders/ORD-2001
+  - action: click
+    target: 提交审核
+oracles:
+  - id: S-001
+    subject: 页面订单状态
+    operator: equals
+    expected: 待审核
+    proof: ui
+    strength: strict
+    source: 状态列更新为待审核
+    exec: {kind: text_equals, selector: "#orderStatus", value: "待审核"}
+  - id: S-002
+    subject: 数据库订单状态
+    operator: equals
+    expected: 待审核
+    proof: db
+    strength: strict
+    source: 状态流转已落库
+    exec: {kind: db_scalar, db: app_test, table: orders, column: status, where: "order_no = 'ORD-2001'", value: 待审核}
+  - id: S-003
+    subject: 提交按钮不再出现
+    operator: equals
+    expected: false
+    proof: ui
+    strength: strict
+    source: 待审核状态不可再次提交
+    exec: {kind: visibility, selector: "#submitReview", expected: false}
+risk: read_only
+wait: {}
+open_questions: []

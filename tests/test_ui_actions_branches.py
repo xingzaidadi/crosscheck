@@ -276,6 +276,44 @@ def test_date_and_text_failure_paths():
         assert replay(page, [{"action": "text", "label": "字段", "value": "v"}])[0]["ok"] is False
 
 
+def test_click_row_index_targets_the_nth_row():
+    """row_index:同名行内按钮没有唯一文本时,按 0 起的行序号定位(第 2 行 = 1)。"""
+    html = ("<table><thead><tr><th>名称</th><th>操作</th></tr></thead><tbody>"
+            "<tr><td>甲</td><td><button onclick=\"document.getElementById('picked').innerText='甲'\">编辑</button></td></tr>"
+            "<tr><td>乙</td><td><button onclick=\"document.getElementById('picked').innerText='乙'\">编辑</button></td></tr>"
+            "<tr><td>丙</td><td><button onclick=\"document.getElementById('picked').innerText='丙'\">编辑</button></td></tr>"
+            "</tbody></table><div id=picked></div>")
+    with _page(html) as page:
+        clicked = replay(page, [{"action": "click", "text": "编辑", "role": "button",
+                                 "row_index": 1}])[0]
+        assert clicked["ok"] is True, clicked
+        assert page.locator("#picked").inner_text() == "乙"
+
+
+def test_click_row_text_wins_over_row_index():
+    """行文本比行号稳:同时给出时按 row_text 过滤,row_index 不再生效。"""
+    html = ("<table><tbody>"
+            "<tr><td>甲</td><td><button onclick=\"document.getElementById('picked').innerText='甲'\">编辑</button></td></tr>"
+            "<tr><td>乙</td><td><button onclick=\"document.getElementById('picked').innerText='乙'\">编辑</button></td></tr>"
+            "</tbody></table><div id=picked></div>")
+    with _page(html) as page:
+        clicked = replay(page, [{"action": "click", "text": "编辑", "role": "button",
+                                 "row_text": "乙", "row_index": 0}])[0]
+        assert clicked["ok"] is True, clicked
+        assert page.locator("#picked").inner_text() == "乙"
+
+
+def test_click_row_index_out_of_range_reports_row_count():
+    """行号越界要报清楚:命中几行、想要第几行,而不是落到别的行点错按钮。"""
+    html = ("<table><tbody>"
+            "<tr><td>甲</td><td><button>编辑</button></td></tr>"
+            "</tbody></table>")
+    with _page(html) as page:
+        result = replay(page, [{"action": "click", "text": "编辑", "row_index": 3}])[0]
+        assert result["ok"] is False, result
+        assert "3" in result["error"] and "1" in result["error"], result["error"]
+
+
 def main():
     import tempfile
     tests = [value for name, value in sorted(globals().items())

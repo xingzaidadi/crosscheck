@@ -15,7 +15,8 @@ import os
 import re
 import urllib.request
 
-from core.case_compile import _KIND_MAP, _oracle_from, compile_case
+from core.case_compile import _oracle_from, compile_case
+from core.oracle_kinds import KIND_MAP as _KIND_MAP
 
 ALLOWED_KINDS = sorted(_KIND_MAP)
 _KIND_GUIDE = {

@@ -1,0 +1,48 @@
+# 导出类模板:触发下载后校验文件列头/行数,不把"文件存在"当通过。
+schema_version: 2
+case_id: TPL-EXPORT-01
+title: 订单导出文件列头与行数正确
+traceability:
+  requirements: [ORDER-EXPORT]
+  rules: [RULE-EXPORT-COLUMNS]
+  risks: [RISK-EXPORT-TRUNCATED]
+intent:
+  under_test: 导出的订单明细文件包含固定列头且行数与筛选结果一致
+preconditions:
+  - 当前筛选结果共 3 条订单
+action:
+  capability: order.export
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders
+  - action: download
+    target: 导出
+oracles:
+  - id: E-001
+    subject: 导出文件列头
+    operator: columns_equals
+    expected: [订单号, 状态, 金额]
+    proof: ui
+    strength: strict
+    source: 导出文件列头固定为订单号/状态/金额
+    exec: {kind: download_file, columns: [订单号, 状态, 金额]}
+  - id: E-002
+    subject: 导出数据行数
+    operator: rows_equals
+    expected: 3
+    proof: ui
+    strength: strict
+    source: 导出行数等于筛选结果
+    exec: {kind: download_file, rows: 3}
+  - id: E-003
+    subject: 导出数与库内筛选数一致
+    operator: equals
+    expected: 3
+    proof: db
+    strength: strict
+    source: 库内同条件共 3 条
+    exec: {kind: db_scalar, db: app_test, table: orders, column: status, where: "status = '已完成'", value: 已完成}
+risk: read_only
+wait: {}
+open_questions: []

@@ -1,0 +1,46 @@
+# 权限类模板:无权限账号看不到写操作、直接调接口被拒(403),两边都要断言。
+schema_version: 2
+case_id: TPL-PERM-01
+title: 只读账号看不到删除入口且接口返回 403
+traceability:
+  requirements: [RBAC-READONLY]
+  rules: [RULE-DELETE-PERMISSION]
+  risks: [RISK-PRIVILEGE-LEAK]
+intent:
+  under_test: 只读角色对订单删除入口与删除接口的权限控制
+preconditions:
+  - 使用只读角色账号登录
+action:
+  capability: order.delete
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders
+oracles:
+  - id: P-001
+    subject: 删除按钮可见性
+    operator: equals
+    expected: false
+    proof: ui
+    strength: strict
+    source: 只读角色列表不展示删除按钮
+    exec: {kind: visibility, selector: "#deleteOrder", expected: false}
+  - id: P-002
+    subject: 删除接口状态码
+    operator: equals
+    expected: 403
+    proof: api
+    strength: strict
+    source: 只读角色调用删除接口被拒绝
+    exec: {kind: api_status, method: DELETE, path: "/api/orders/{id}", value: 403}
+  - id: P-003
+    subject: 数据库订单仍在
+    operator: equals
+    expected: true
+    proof: db
+    strength: strict
+    source: 越权删除未生效
+    exec: {kind: db_row_exists, db: app_test, table: orders, where: {order_no: ORD-3001}}
+risk: read_only
+wait: {}
+open_questions: []

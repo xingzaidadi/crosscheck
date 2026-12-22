@@ -33,6 +33,7 @@ from core.case_orchestration import (  # noqa: E402
 from core.case_schedule import schedule  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.manual_confirmations import load_confirmations  # noqa: E402
+from core.path_limits import check_path_budget  # noqa: E402
 from core.run_quality import score_run, write_run_quality  # noqa: E402
 from core.session_keepalive import (  # noqa: E402
     classify_login_wall,
@@ -164,7 +165,8 @@ def _parallel_session(args, workspace: Path) -> tuple[str, str]:
         if profile is None:
             return session, ""
         creds = site_credentials(profile.credential_site) if profile.credential_site else {}
-        return ensure_session(profile, creds, session_file=session) or session, ""
+        return ensure_session(profile, creds, session_file=session,
+                              headless=not getattr(args, "headed", False)) or session, ""
     except (LoginError, OSError, ValueError) as exc:
         return session, f"并发前登录态预取失败: {exc}"
 
@@ -232,6 +234,106 @@ def _env_error_result(case_id: str, title: str, run_id: str, exc: Exception) -> 
             "error": message,
             "execution": {"status": "ENV_ERROR", "actions": [], "assertions": [],
                           "error": message, "duration_s": 0}}
+
+
+def _announce_path_budget(budget: dict) -> None:
+    """路径预算 not-ok 时把完整说明打到 stderr,JSON 输出之外也直接可见。"""
+    message = str(budget.get("message") or "")
+    if message:
+        print(f"路径检查：{message}", file=sys.stderr)
+
+
+def _path_blocked_result(budget: dict, report_dir: Path) -> dict:
+    """证据路径越过 Windows 260 上限:开跑前拒绝,不把 WinError 206 甩给用户。"""
+    error = str(budget.get("message") or "工作区或证据路径过长")
+    payload = {"status": "ENV_ERROR", "mode": "path-guard",
+               "report_dir": str(report_dir), "path_budget": budget, "error": error}
+    # 留一份机器可读的原因,便于事后解释"为什么一条用例都没跑"。
+    summary = {"schema_version": 2, "run_id": report_dir.name,
+               "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+               "mode": "path-guard", "status": "ENV_ERROR",
+               "total": 0, "pass": 0, "fail": 0, "needs_input": 0, "skip": 0,
+               "cases": [], "results": [], "path_budget": budget, "error": error}
+    try:
+        report_dir.mkdir(parents=True, exist_ok=True)
+        (report_dir / "summary.json").write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return payload
+
+
+def _check_case_paths(workspace: Path, report_dir: Path, run_ids: list[str],
+                      case_ids: list[str]) -> dict:
+    """按本条用例的真实 run_id/case_id 估最深证据路径(调用方决定拦/提示)。"""
+    return check_path_budget(workspace, report_dir=report_dir,
+                             run_ids=run_ids, case_ids=case_ids)
+
+
+def _strict_stats(report_cases: list[dict]) -> dict:
+    """本轮严格/弱断言计数:优先用声明的 oracle 口径,缺失时退回已执行断言。"""
+    strict = weak = 0
+    for case in report_cases:
+        declared_strict, declared_weak = case.get("strict_oracles"), case.get("weak_oracles")
+        if declared_strict is None and declared_weak is None:
+            rows = [row for row in ((case.get("acceptance") or {}).get("results") or [])
+                    if isinstance(row, dict)]
+            declared_strict = sum(1 for row in rows if row.get("gating", True))
+            declared_weak = sum(1 for row in rows if not row.get("gating", True))
+        strict += int(declared_strict or 0)
+        weak += int(declared_weak or 0)
+    total = strict + weak
+    return {"strict": strict, "weak": weak,
+            "ratio": round(strict / total, 4) if total else None}
+
+
+def evaluate_strict_gate(report_cases: list[dict], threshold) -> dict | None:
+    """``--min-strict-ratio`` 执行期门禁:严格断言占比不足时整轮判失败。
+
+    阈值作用于本轮声明的断言(编译用例的 oracle / 散文用例已执行的断言)。一条
+    可统计的断言都没有时同样不放行:没有严格断言的运行不能被当作通过。
+    """
+    if threshold is None:
+        return None
+    threshold = float(threshold)
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("--min-strict-ratio 必须在 0 到 1 之间")
+    stats = _strict_stats(report_cases)
+    ratio = stats["ratio"]
+    passed = ratio is not None and ratio + 1e-9 >= threshold
+    if passed:
+        message = ""
+    elif ratio is None:
+        message = "没有任何可统计的断言(严格/弱),无法证明本轮执行了严格断言"
+    else:
+        message = (f"严格断言占比 {ratio:.0%} 低于阈值 {threshold:.0%}"
+                   f"(严格 {stats['strict']} / 弱 {stats['weak']});"
+                   "请把 contains/exists 等弱断言改为 equals/matches 等严格算子,或补验收断言")
+    return {"name": "min_strict_ratio", "threshold": threshold, "ratio": ratio,
+            "strict": stats["strict"], "weak": stats["weak"],
+            "status": "PASSED" if passed else "FAILED", "message": message}
+
+
+def _repeat_count(args) -> int:
+    raw = getattr(args, "repeat", 1)
+    value = 1 if raw is None else int(raw)
+    if value < 1 or value > 20:
+        raise ValueError("--repeat 必须在 1 到 20 之间")
+    return value
+
+
+def _stability(rounds: list[dict[int, tuple]], case_ids: list[str]) -> dict:
+    """多轮执行结果对账:同一用例跨轮 verdict 不一致即为 flaky。"""
+    flaky = []
+    for index, case_id in enumerate(case_ids):
+        verdicts = []
+        for round_outcomes in rounds:
+            outcome = round_outcomes.get(index)
+            row = outcome[1] if isinstance(outcome, tuple) and len(outcome) > 1 else {}
+            verdicts.append(str((row or {}).get("verdict") or ""))
+        if len(set(verdicts)) > 1:
+            flaky.append({"case_id": case_id, "verdicts": verdicts})
+    return {"repeat": len(rounds), "flaky": flaky, "flaky_count": len(flaky)}
 
 
 def run_profile_matrix(args, workspace: Path, report_dir: Path) -> dict:
@@ -340,13 +442,32 @@ def _needs_input_result(case_id: str, title: str, run_id: str,
     }
 
 
-def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
+def _execute_compiled(args, workspace: Path, report_dir: Path, *,
+                      startup_budget: dict | None = None) -> dict:
     """Run compiled v2 cases straight from their steps/oracles (no prose pass)."""
     cases = load_compiled_cases(args.cases)
     if args.only:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         cases = [case for case in cases
                  if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    # 每条用例的 run_id/报告目录都会嵌进证据路径;先用真实编号算一次最深路径。
+    # workspace 本身不深、但用例号很长时,同样会在 api-bodies 落盘处越过 260。
+    compiled_run_ids = [
+        f"{report_dir.name}-{index + 1:03d}-"
+        f"{str(case.get('case_id') or f'case-{index + 1}').replace('/', '-')}"
+        for index, case in enumerate(cases)]
+    compiled_case_ids = [str(case.get("case_id") or f"case-{index + 1}")
+                         for index, case in enumerate(cases)]
+    deep_budget = _check_case_paths(workspace, report_dir,
+                                    compiled_run_ids, compiled_case_ids)
+    path_budget = (deep_budget if deep_budget["status"] != "ok"
+                   else (startup_budget or deep_budget))
+    if path_budget["status"] == "over":
+        _announce_path_budget(path_budget)
+        return _path_blocked_result(path_budget, report_dir)
+    if path_budget["status"] == "tight" and (
+            startup_budget is None or startup_budget["status"] == "ok"):
+        _announce_path_budget(path_budget)
     # --url 指向另一环境时,把用例里的绝对 URL 换到该 origin(路径不变)。
     if args.url:
         from core.environments import retarget_cases
@@ -356,14 +477,18 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     sources = [item for item in (getattr(args, "source", None) or []) if item]
     source_manifest = ingest_sources(
         sources, report_dir / "source_manifest.json") if sources else {}
-    bindings = _source_bindings(source_manifest)
+    payload = _ui_bindings_payload(source_manifest)
+    bindings = payload["bindings"]
+    binding_gaps = payload["unresolved_labels"]
     if bindings:
         from core.source_bindings import apply_bindings_to_steps
         for case in cases:
             case["steps"] = apply_bindings_to_steps(case.get("steps"), bindings)
     plan_payload = {"schema_version": 2, "cases": []}
-    if bindings:
-        plan_payload["ui_bindings"] = {"count": len(bindings), "source": "frontend_source"}
+    if bindings or binding_gaps:
+        plan_payload["ui_bindings"] = {
+            "count": len(bindings), "unresolved_count": len(binding_gaps),
+            "unresolved_labels": binding_gaps[:20], "source": "frontend_source"}
     if source_manifest:
         plan_payload["source_manifest"] = source_manifest
     plans = []
@@ -394,10 +519,12 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         session_override, session_warning = _parallel_session(args, workspace)
     outcomes: dict[int, tuple[dict, dict, int]] = {}
 
-    def _run_one(index: int) -> tuple[dict, dict, int]:
+    def _run_one(index: int, round_index: int = 1) -> tuple[dict, dict, int]:
         case, plan = cases[index], plans[index]
         case_id = str(case.get("case_id") or f"case-{index + 1}")
-        run_id = f"{report_dir.name}-{index + 1:03d}-{case_id.replace('/', '-')}"
+        suffix = "" if round_index == 1 else f"-r{round_index}"
+        run_id = f"{report_dir.name}-{index + 1:03d}-{case_id.replace('/', '-')}{suffix}"
+        evidence_dir = case_id if round_index == 1 else f"{case_id}/round-{round_index}"
         blocking = [] if getattr(args, "allow_unresolved", False) else _blocking_issues(
             case, allow_write=bool(args.allow_write), write_scope=str(args.write_scope or ""))
         if blocking:
@@ -431,16 +558,16 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
             concurrent=index in concurrent, rerun=_run_once)
         result["case_id"] = case_id
         result["title"] = plan.title
-        evidence = _stash_evidence(result, report_dir, case_id)
+        evidence = _stash_evidence(result, report_dir, evidence_dir)
         if writing:
             cleanup = check_residue(workspace, case, run_id)
             cleanup["before_targets"] = (before or {}).get("targets") or []
             result["cleanup"] = cleanup
-            cleanup_path = report_dir / "cases" / case_id / "cleanup.json"
+            cleanup_path = report_dir / "cases" / evidence_dir / "cleanup.json"
             cleanup_path.parent.mkdir(parents=True, exist_ok=True)
             cleanup_path.write_text(
                 json.dumps(cleanup, ensure_ascii=False, indent=2), encoding="utf-8")
-            evidence["data"].append(f"cases/{case_id}/cleanup.json")
+            evidence["data"].append(f"cases/{evidence_dir}/cleanup.json")
             append_registry(report_dir, cleanup)
             if cleanup["status"] == "FAILED":
                 # 残留 > 0:写用例的结果不可交付,技术状态直接改 FAIL。
@@ -450,7 +577,13 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         return result, to_report_case(case, result, evidence=evidence,
                                       confirmations=confirmations), 0
 
-    outcomes = _run_batches(batches, _run_one)
+    repeat = _repeat_count(args)
+    rounds = [_run_batches(batches, _run_one)]
+    for round_index in range(2, repeat + 1):
+        # 第 2 轮起独立 run_id/证据子目录:证据不覆盖,稳定性能对着现场核。
+        rounds.append(_run_batches(
+            batches, lambda index, r=round_index: _run_one(index, round_index=r)))
+    outcomes = rounds[0]
     gated = 0
     for index in range(len(cases)):
         result, row, blocked = outcomes[index]
@@ -462,6 +595,13 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     statuses = {str(item.get("status") or "") for item in results}
     output_status = "PASSED" if results and all(v == "PASS" for v in verdicts) else \
         "FAILED" if statuses & {"FAILED", "ENV_ERROR", "BLOCKED"} else "COMPLETED"
+    # 弱断言执行期门禁:占比不足时整轮不能算通过,结论随 summary 留档。
+    strict_gate = evaluate_strict_gate(report_cases,
+                                       getattr(args, "min_strict_ratio", None))
+    if strict_gate and strict_gate["status"] == "FAILED":
+        output_status = "FAILED"
+    stability = (_stability(rounds, [row["case_id"] for row in report_cases])
+                 if repeat > 1 else None)
     summary = {
         "schema_version": 2,
         "run_id": report_dir.name,
@@ -477,13 +617,25 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
         "results": results,
         "coverage": coverage,
     }
+    if strict_gate:
+        summary["quality_gate"] = strict_gate
+    if stability:
+        summary["stability"] = stability
     if source_manifest:
         summary["source_manifest"] = source_manifest
+    if binding_gaps:
+        # 前端文案没解析出来 = 下一轮补 i18n 词典/补 testid 的清单,必须随报告走。
+        summary["source_gaps"] = {"kind": "unresolved_labels",
+                                  "count": len(binding_gaps),
+                                  "items": binding_gaps[:50]}
     parallel = _parallel_note(workers, batches)
     if session_warning:
         parallel["session_warning"] = session_warning
     summary["parallel"] = parallel
     summary["run_quality"] = score_run(summary)
+    if path_budget["status"] != "ok":
+        # 路径贴近上限但未越过:随报告留档,提醒下次把 workspace 挪短。
+        summary["path_budget"] = path_budget
     (report_dir / "coverage.json").write_text(
         json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "summary.json").write_text(
@@ -503,19 +655,28 @@ def _execute_compiled(args, workspace: Path, report_dir: Path) -> dict:
     return {"status": output_status, "report_dir": str(report_dir),
             "results": results, "coverage": coverage, "report": report_path,
             "parallel": summary["parallel"],
-            "run_quality": summary["run_quality"]}
+            "run_quality": summary["run_quality"],
+            **({"quality_gate": strict_gate} if strict_gate else {}),
+            **({"stability": stability} if stability else {}),
+            **({"path_budget": path_budget} if path_budget["status"] != "ok" else {})}
+
+
+def _ui_bindings_payload(manifest: dict) -> dict:
+    """取出 ingest_sources 抽出的前端 UI 绑定与缺口;没有就返回空(不猜测)。"""
+    path = str(((manifest or {}).get("analysis") or {}).get("ui_bindings", {}).get("path") or "")
+    if not path:
+        return {"bindings": [], "unresolved_labels": []}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"bindings": [], "unresolved_labels": []}
+    return {"bindings": list(data.get("bindings") or []),
+            "unresolved_labels": list(data.get("unresolved_labels") or [])}
 
 
 def _source_bindings(manifest: dict) -> list[dict]:
     """取出 ingest_sources 抽出的前端 UI 绑定;没有就返回空列表(不猜测)。"""
-    path = str(((manifest or {}).get("analysis") or {}).get("ui_bindings", {}).get("path") or "")
-    if not path:
-        return []
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return list(data.get("bindings") or [])
+    return _ui_bindings_payload(manifest)["bindings"]
 
 
 def _safe_id(value: str) -> str:
@@ -540,18 +701,26 @@ def execute(args, report_dir: Path | None = None) -> dict:
     # 写操作默认放开;--read-only / --no-allow-write 显式关闭。归一化后再进入任何门禁。
     normalize_write_args(args)
     workspace = Path(args.workspace).resolve()
-    workspace.mkdir(parents=True, exist_ok=True)
     if report_dir is None:
         report_dir = workspace / "reports" / "case-runs" / (
             args.run_id or f"case_run_{time.strftime('%Y%m%d_%H%M%S')}")
     else:
         report_dir = Path(report_dir).resolve()
+    # 开跑前先算路径预算:workspace 本身或报告目录已越过 Windows 260 上限时,
+    # 建目录就会失败。提前拦下并给出明确改法,而不是让整批用例都报 WinError 206。
+    startup_budget = check_path_budget(workspace, report_dir=report_dir)
+    if startup_budget["status"] != "ok":
+        _announce_path_budget(startup_budget)
+    if startup_budget["status"] == "over":
+        return _path_blocked_result(startup_budget, report_dir)
+    workspace.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     # 多环境/多账号:同一套用例逐 profile 执行,各自独立报告目录 + matrix.json 汇总。
     if getattr(args, "profiles", ""):
         return run_profile_matrix(args, workspace, report_dir)
     if getattr(args, "compiled", False):
-        return _execute_compiled(args, workspace, report_dir)
+        return _execute_compiled(args, workspace, report_dir,
+                                 startup_budget=startup_budget)
     if not args.url:
         return {"status": "NEEDS_INPUT", "report_dir": str(report_dir),
                 "missing": [{"field": "url", "message": "未编译用例需要 --url"}]}
@@ -592,6 +761,19 @@ def execute(args, report_dir: Path | None = None) -> dict:
         (report_dir / "coverage.json").write_text(json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"status": "PLANNED", "report_dir": str(report_dir), "coverage": coverage,
                 "source_manifest": source_manifest}
+    # 与 --compiled 一致:用真实 case_id 估算证据路径,越过 260 就在开跑前拦下。
+    deep_budget = _check_case_paths(
+        workspace, report_dir,
+        [f"{report_dir.name}-{index + 1:03d}-{_safe_id(item.case_id)}"
+         for index, item in enumerate(plans)],
+        [f"{index + 1:03d}-{_safe_id(item.case_id)}"
+         for index, item in enumerate(plans)])
+    path_budget = deep_budget if deep_budget["status"] != "ok" else startup_budget
+    if path_budget["status"] == "over":
+        _announce_path_budget(path_budget)
+        return _path_blocked_result(path_budget, report_dir)
+    if path_budget["status"] == "tight" and startup_budget["status"] == "ok":
+        _announce_path_budget(path_budget)
     results: list[dict] = []
     report_cases: list[dict] = []
     # 与 --compiled 同一条排程规则:只读并发,写用例(case_schedule 判定)串行。
@@ -602,9 +784,13 @@ def execute(args, report_dir: Path | None = None) -> dict:
     if concurrent:
         session_override, session_warning = _parallel_session(args, workspace)
 
-    def _run_one(index: int) -> dict:
+    def _run_one(index: int, round_index: int = 1) -> dict:
         item = plans[index]
-        run_id = f"{report_dir.name}-{index + 1:03d}-{_safe_id(item.case_id)}"
+        suffix = "" if round_index == 1 else f"-r{round_index}"
+        run_id = f"{report_dir.name}-{index + 1:03d}-{_safe_id(item.case_id)}{suffix}"
+        evidence_dir = f"{index + 1:03d}-{_safe_id(item.case_id)}"
+        if round_index > 1:
+            evidence_dir = f"{evidence_dir}/round-{round_index}"
 
         def _run_once(session=None):
             try:
@@ -635,11 +821,17 @@ def execute(args, report_dir: Path | None = None) -> dict:
             concurrent=index in concurrent, rerun=_run_once)
         result["case_id"] = item.case_id
         result["title"] = item.title
-        evidence = _stash_evidence(result, report_dir, f"{index + 1:03d}-{_safe_id(item.case_id)}")
+        evidence = _stash_evidence(result, report_dir, evidence_dir)
         result["trace"] = _trace_rel(evidence)
-        return result, plan_report_case(item, cases[index], result, evidence=evidence)
+        return result, plan_report_case(item, cases[index], result,
+                                        trace_rel=result["trace"], evidence=evidence)
 
-    outcomes = _run_batches(batches, _run_one)
+    repeat = _repeat_count(args)
+    rounds = [_run_batches(batches, _run_one)]
+    for round_index in range(2, repeat + 1):
+        rounds.append(_run_batches(
+            batches, lambda index, r=round_index: _run_one(index, round_index=r)))
+    outcomes = rounds[0]
     for index in range(len(plans)):
         result, row = outcomes[index]
         results.append(result)
@@ -652,6 +844,14 @@ def execute(args, report_dir: Path | None = None) -> dict:
     statuses = {str(item.get("status") or "") for item in results}
     output_status = "PASSED" if results and statuses == {"PASSED"} else \
         "FAILED" if statuses & {"FAILED", "ENV_ERROR", "BLOCKED"} else "COMPLETED"
+    # 与 --compiled 同一把门禁:弱断言占比过高/没有严格断言时整轮不能算通过。
+    strict_gate = evaluate_strict_gate(report_cases,
+                                       getattr(args, "min_strict_ratio", None))
+    if strict_gate and strict_gate["status"] == "FAILED":
+        output_status = "FAILED"
+    stability = (_stability(rounds, [str(row.get("case_id") or "")
+                                     for row in report_cases[:len(plans)]])
+                 if repeat > 1 else None)
     output = {"status": output_status, "mode": "ui-only" if ui_only else "case",
               "report_dir": str(report_dir), "results": results, "coverage": coverage,
               "counts": counts, "cases": report_cases,
@@ -672,8 +872,22 @@ def execute(args, report_dir: Path | None = None) -> dict:
                    for entry in entries)
         output[f"{layer}_execution"] = (
             "EXECUTED" if evaluated else "REQUESTED_NO_ORACLE" if requested else "NOT_REQUESTED")
+    if path_budget["status"] != "ok":
+        # 路径贴近上限但未越过:随 summary 留档,提醒下次把 workspace 挪短。
+        output["path_budget"] = path_budget
+    if strict_gate:
+        output["quality_gate"] = strict_gate
+    if stability:
+        output["stability"] = stability
+    # 与 --compiled 同口径:散文执行链也折算运行质量分并落盘,汇总页才有
+    # 质量分/覆盖率/失败归因可读(否则只有 --compiled 的报告才有)。
+    output["run_quality"] = score_run(output)
     (report_dir / "coverage.json").write_text(json.dumps(coverage, ensure_ascii=False, indent=2), encoding="utf-8")
     (report_dir / "summary.json").write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        write_run_quality(report_dir)
+    except Exception as exc:  # noqa: BLE001  评分失败不推翻执行结果
+        output["run_quality_error"] = str(exc)
     try:
         from core.reporting import render_summary
         output["report"] = str(render_summary(report_dir))
@@ -724,11 +938,21 @@ def main() -> int:
     parser.add_argument("--no-persist", action="store_true")
     parser.add_argument("--no-session-refresh", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--min-strict-ratio", type=float, default=None,
+                        help="本轮最低严格断言占比(0~1);低于阈值整轮判 FAILED,"
+                             "并在 summary.quality_gate 留档")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="同一批用例重复执行轮数(默认 1);多轮结果不一致的用例"
+                             "标记为 flaky,写入 summary.stability")
     parser.add_argument("--allow-unresolved", action="store_true",
                         help="编译诊断命中阻断项时仍强行执行(默认转 NEEDS_INPUT)")
     parser.add_argument("--confirmations",
                         help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
     args = parser.parse_args()
+    if args.min_strict_ratio is not None and not 0.0 <= args.min_strict_ratio <= 1.0:
+        parser.error("--min-strict-ratio 必须在 0 到 1 之间")
+    if not 1 <= args.repeat <= 20:
+        parser.error("--repeat 必须在 1 到 20 之间")
     result = execute(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] in {"PASSED", "PLANNED", "COMPLETED"} else 1

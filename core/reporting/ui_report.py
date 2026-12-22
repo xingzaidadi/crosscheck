@@ -121,6 +121,168 @@ def _cleanup_layer(item: dict) -> list[dict]:
     }]
 
 
+_COVERAGE_LABELS = (("pages", "页面"), ("api", "接口"), ("db", "数据库"),
+                    ("rules", "规则"), ("requirements", "PRD 条目"))
+_ATTRIBUTION_LABELS = (("locator", "定位失效"), ("assertion", "断言失败"),
+                       ("environment", "环境问题"), ("auth", "登录/权限"),
+                       ("cleanup", "清理失败"), ("other", "其他"))
+
+
+def _pct(value) -> str:
+    try:
+        return f"{float(value or 0.0):.0%}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _quality_layer(quality: dict) -> dict:
+    dimensions = [item for item in quality.get("dimensions") or []
+                  if isinstance(item, dict)]
+    rows = []
+    for dim in dimensions:
+        applicable = bool(dim.get("applicable"))
+        rows.append([dim.get("label") or dim.get("name"),
+                     _pct(dim.get("weight")) if applicable else "—",
+                     _pct(dim.get("ratio")) if applicable else "N/A",
+                     dim.get("score") if applicable else "—"])
+    actual = f"{quality.get('score')} / 100（{quality.get('grade') or ''}）"
+    penalties = [item for item in quality.get("penalties") or []
+                 if isinstance(item, dict)]
+    if penalties:
+        actual += " · 扣分：" + "，".join(
+            f"{item.get('label')} -{item.get('points')}" for item in penalties)
+    layer = {
+        "name": "运行质量分",
+        "badge": f"等级 {quality.get('grade') or '—'}",
+        "expected": "衡量本次运行的可判定程度与证据完整度，不代表被测系统业务通过率",
+        "actual": actual,
+        "cols": ["维度", "权重", "比率", "得分"],
+        "rows": rows,
+    }
+    findings = [str(item) for item in quality.get("findings") or []]
+    if findings:
+        layer["note"] = "主要发现：" + "；".join(findings[:8])
+    return layer
+
+
+def _coverage_layer(coverage: dict) -> dict:
+    rows = []
+    for key, label in _COVERAGE_LABELS:
+        entry = coverage.get(key) if isinstance(coverage.get(key), dict) else {}
+        if key == "requirements":
+            # 用例没写 traceability 时不出空行，避免旧 summary 出现"PRD 条目 0/0"。
+            if not int(entry.get("total") or 0):
+                continue
+            rows.append([label, entry.get("total", 0), entry.get("covered", 0),
+                         "—", _pct(entry.get("rate")), "—"])
+        elif key == "pages":
+            rows.append([label, entry.get("total", 0), entry.get("executed", 0),
+                         "—", _pct(entry.get("rate")), "—"])
+        elif key == "rules":
+            rows.append([label, entry.get("total", 0), entry.get("covered", 0),
+                         "—", _pct(entry.get("rate")), "—"])
+        else:
+            rows.append([label, entry.get("requested", 0), entry.get("executed", 0),
+                         entry.get("passed", 0), _pct(entry.get("rate")),
+                         _pct(entry.get("pass_rate"))])
+    pages = coverage.get("pages") if isinstance(coverage.get("pages"), dict) else {}
+    api = coverage.get("api") if isinstance(coverage.get("api"), dict) else {}
+    db = coverage.get("db") if isinstance(coverage.get("db"), dict) else {}
+    rules = coverage.get("rules") if isinstance(coverage.get("rules"), dict) else {}
+    requirements = (coverage.get("requirements")
+                    if isinstance(coverage.get("requirements"), dict) else {})
+    badge = (f"页面 {_pct(pages.get('rate'))} · 接口 {_pct(api.get('rate'))}"
+             f" · 数据库 {_pct(db.get('rate'))} · 规则 {_pct(rules.get('rate'))}")
+    if int(requirements.get("total") or 0):
+        badge += f" · PRD 条目 {_pct(requirements.get('rate'))}"
+    return {
+        "name": "覆盖率",
+        "badge": badge,
+        "expected": "页面执行、接口/数据库跨层执行、规则严格断言覆盖、PRD 条目覆盖",
+        "actual": "覆盖率 = 已执行 / 声明；通过率 = 通过 / 声明",
+        "cols": ["维度", "总量", "已执行", "通过", "覆盖率", "通过率"],
+        "rows": rows,
+    }
+
+
+def _attribution_layer(attribution: dict, locatable) -> dict:
+    rows = [[label, int(attribution.get(key) or 0)]
+            for key, label in _ATTRIBUTION_LABELS]
+    facts = locatable if isinstance(locatable, dict) else {}
+    failed = int(facts.get("failed_cases") or 0)
+    located = int(facts.get("locatable") or 0)
+    rate = _pct(facts.get("rate"))
+    return {
+        "name": "失败归因",
+        "badge": f"失败 {failed} 条 · 可定位率 {rate}",
+        "expected": "失败用例都有主因归类，且有现场证据可定位",
+        "actual": f"失败用例 {failed} 条，其中有现场证据可定位 {located} 条（{rate}）",
+        "cols": ["类别", "数量"],
+        "rows": rows,
+    }
+
+
+def _source_gap_layer(gaps) -> dict | None:
+    if not isinstance(gaps, dict):
+        return None
+    items = [item for item in gaps.get("items") or [] if item]
+    if not items:
+        return None
+    rows = []
+    for item in items[:50]:
+        if isinstance(item, dict):
+            rows.append([item.get("text") or "", item.get("file") or "",
+                         item.get("kind") or "", item.get("selector") or "—"])
+        else:
+            rows.append([str(item), "", "", "—"])
+    return {
+        "name": "未解析前端文案（i18n 缺口）",
+        "badge": f"{int(gaps.get('count') or len(items))} 条",
+        "expected": "前端按钮/标签文案能解析成可点击、可断言的文本",
+        "actual": "这些控件既点不到也断不了言：补 i18n 词典或补 data-testid 后重跑",
+        "cols": ["文案", "文件", "控件类型", "已有关联选择器"],
+        "rows": rows,
+    }
+
+
+def _quality_overview(summary: dict, run_dir: Path) -> dict | None:
+    """汇总页顶部的运行质量板块:质量分、覆盖率、失败归因、i18n 缺口。
+
+    优先读 summary 里已算好的 run_quality(避免重算口径漂移);旧 summary 没有
+    时回填同目录 run_quality.json。都没有时只渲染 i18n 缺口(若有)。
+    """
+    quality = summary.get("run_quality")
+    if not isinstance(quality, dict):
+        quality_path = run_dir / "run_quality.json"
+        if quality_path.is_file():
+            try:
+                quality = json.loads(quality_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                quality = None
+    layers: list[dict] = []
+    if isinstance(quality, dict) and (quality.get("dimensions")
+                                      or quality.get("score") is not None):
+        layers.append(_quality_layer(quality))
+        facts = quality.get("facts") if isinstance(quality.get("facts"), dict) else {}
+        coverage = facts.get("coverage")
+        if isinstance(coverage, dict) and coverage:
+            layers.append(_coverage_layer(coverage))
+        attribution = facts.get("failure_attribution")
+        if isinstance(attribution, dict) and attribution:
+            layers.append(_attribution_layer(attribution,
+                                             facts.get("failure_locatable")))
+    gap_layer = _source_gap_layer(summary.get("source_gaps"))
+    if gap_layer:
+        layers.append(gap_layer)
+    if not layers:
+        return None
+    return {
+        "score": quality.get("score") if isinstance(quality, dict) else None,
+        "grade": quality.get("grade") if isinstance(quality, dict) else "",
+        "layers": layers,
+    }
+
+
 def render_summary(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
@@ -209,7 +371,7 @@ def render_summary(run_dir: str | Path) -> Path:
             },
         ))
     return render(str(summary.get("run_id") or run_dir.name), results, run_dir,
-                  write_summary=False)
+                  write_summary=False, overview=_quality_overview(summary, run_dir))
 
 
 def main() -> int:

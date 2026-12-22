@@ -27,6 +27,7 @@ from core.ui_agent.capabilities import (  # noqa: E402
 )
 from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: E402
 from core.workspace import set_workspace  # noqa: E402
+from core.path_limits import check_path_budget  # noqa: E402
 from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
 from scripts.ui_run import _profile_for_url, _profile_for  # noqa: E402
 
@@ -167,10 +168,23 @@ def _auth_required(profile, reason: str, *, page=None, extra: dict | None = None
     return payload
 
 
+def _path_blocked(run_id: str, budget: dict) -> dict:
+    """证据路径越过 Windows 260 上限:开跑前拒绝,给出改法而不是 WinError 206。"""
+    message = str(budget.get("message") or "工作区或证据路径过长")
+    print(f"路径检查：{message}", file=sys.stderr)
+    return {"status": "ENV_ERROR", "run_id": run_id, "path_budget": budget,
+            "error": message,
+            "execution": {"status": "ENV_ERROR", "actions": [], "assertions": [],
+                          "error": message, "duration_s": 0}}
+
+
 def run(args) -> dict:
     # 写操作默认放开;--read-only / --no-allow-write 显式关闭。
     normalize_write_args(args)
     workspace = Path(args.workspace).resolve()
+    workspace_budget = check_path_budget(workspace)
+    if workspace_budget["status"] == "over":
+        return _path_blocked(str(getattr(args, "run_id", "") or ""), workspace_budget)
     workspace.mkdir(parents=True, exist_ok=True)
     set_workspace(workspace)
     instruction = args.instruction
@@ -185,6 +199,11 @@ def run(args) -> dict:
     )
     missing = validate_request(request)
     run_id = args.run_id or f"agent_test_{time.strftime('%Y%m%d_%H%M%S')}"
+    # run_id 会拼进 reports/agent-tests/<run_id>/evidence/api-bodies 等深层目录,
+    # 单独再按真实 run_id 算一次;workspace 短但 run_id 长时同样会越线。
+    run_budget = check_path_budget(workspace, run_ids=[run_id])
+    if run_budget["status"] == "over":
+        return _path_blocked(run_id, run_budget)
     run_dir = workspace / "reports" / "agent-tests" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     if missing:
@@ -228,7 +247,8 @@ def run(args) -> dict:
     login_warning = ""
     if profile and not args.no_session_refresh:
         try:
-            session = ensure_session(profile, creds, session_file=session)
+            session = ensure_session(profile, creds, session_file=session,
+                                     headless=not args.headed)
             session_source = "ensure_session" if session else session_source
         except (LoginError, OSError, ValueError) as exc:
             # 重登失败但手上已有可用的登录态文件(显式 --session 或 profile .auth):

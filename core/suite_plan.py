@@ -12,7 +12,12 @@ from typing import Any
 
 _UI = re.compile(r"页面|页签|按钮|展示|显示|输入|点击|切换|弹窗|前端|UI|浏览器", re.I)
 _API = re.compile(r"接口|API|HTTP|请求|响应|调用\s*(GET|POST|PUT|DELETE)|/[\w.-]+/api/", re.I)
-_DB = re.compile(r"数据库|查库|落库|表\b|字段|SQL|记录表|唯一索引|审计字段|数据一致", re.I)
+# 否定语境里的“请求/接口”不算声明了 API 层:`不发起保存请求` 只是前置条件说明。
+_NEGATED_API = re.compile(
+    r"(?:不|未|没|无|勿|禁止|避免|不会|不要)\s*"
+    r"(?:发起|发送|发出|触发|调用|产生|进行)\s*[^。；;\n]{0,8}?(?:请求|接口|响应|API)", re.I)
+# `表\b` 需要排除“报表/列表/图表”这类普通词,只有独立成词的“表”才算数据库证据。
+_DB = re.compile(r"数据库|查库|落库|(?<![报列图])表\b|字段|SQL|记录表|唯一索引|审计字段|数据一致", re.I)
 _WRITE = re.compile(r"新增|创建|提交|保存|修改|删除|审批|转办|退回|关闭|撤回|下单|发起")
 _QUERY = re.compile(r"查询|搜索|筛选|列表|分页|统计|角标|页签|展示|查看|详情")
 _PERMISSION = re.compile(r"权限|角色|数据隔离|可见|不可见|越权|账号")
@@ -24,6 +29,12 @@ def _case_text(raw: Any) -> str:
     return "\n".join(str(getattr(raw, field, "") or "") for field in (
         "name", "module", "tags", "preconditions", "notes", "steps_text", "expected_text"
     ))
+
+
+def _api_required(text: str) -> bool:
+    if not _API.search(text):
+        return False
+    return bool(_API.search(_NEGATED_API.sub("", text)))
 
 
 def suite_fingerprint(raws: list[Any]) -> str:
@@ -47,7 +58,7 @@ def classify_case(raw: Any) -> dict[str, Any]:
     required = []
     if _UI.search(text):
         required.append("ui")
-    if _API.search(text):
+    if _API.search(text) and _api_required(text):
         required.append("api")
     if _DB.search(text):
         required.append("db")

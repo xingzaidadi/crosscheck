@@ -164,11 +164,16 @@ def analyze_sources(values: list[str], out_dir: Path) -> dict[str, Any]:
     for item in front.get("warnings") or []:
         analysis["warnings"].append({"source": str(item.get("file") or ""),
                                      "error": str(item.get("error") or "")})
-    if front.get("bindings"):
+    unresolved = list(front.get("unresolved_labels") or [])
+    # 缺口和绑定同样重要:没有绑定但有"文案没解析出来"时,也必须落盘,
+    # 否则报告会表现为"扫描了源码但一切正常",把真实缺口悄悄吞掉。
+    if front.get("bindings") or unresolved:
         binding_path = out_dir / "ui_bindings.json"
         binding_path.parent.mkdir(parents=True, exist_ok=True)
         binding_path.write_text(json.dumps(front, ensure_ascii=False, indent=2), encoding="utf-8")
-        analysis["ui_bindings"] = {"count": len(front["bindings"]),
+        analysis["ui_bindings"] = {"count": len(front.get("bindings") or []),
                                    "files_scanned": front.get("files_scanned", 0),
+                                   "unresolved_count": len(unresolved),
+                                   "unresolved_labels": unresolved[:20],
                                    "path": str(binding_path)}
     return analysis

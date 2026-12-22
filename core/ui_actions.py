@@ -297,7 +297,8 @@ def _click(page, step, ui) -> None:
     """按 role+name 或 text 点击;组件库按钮(图标/嵌套 span/空格文案)常让 role/exact 匹配落空,
     故依次自愈:role+name → text 精确 → text 模糊 → `:has-text` 第一个可见可点元素。
 
-    row_text:把同名行内按钮限定到含该文本的表格行(履历页同名『处理/查看』按记录跳转)。"""
+    row_text:把同名行内按钮限定到含该文本的表格行(履历页同名『处理/查看』按记录跳转)。
+    row_index:没有唯一行文本时按 0 起的行序号定位;row_text 存在时优先用它(文本抗排序变化)。"""
     name = step.get("name") or step.get("text") or ""
     scope = page
     row_text = str(step.get("row_text") or "").strip()
@@ -306,6 +307,16 @@ def _click(page, step, ui) -> None:
         if not rows.count():
             raise RuntimeError(f"找不到含『{row_text}』的表格行")
         scope = rows.last              # 展开子表时包装行在前,最内层记录行在后
+    elif step.get("row_index") is not None:
+        try:
+            index = int(step["row_index"])
+        except (TypeError, ValueError):
+            raise RuntimeError(f"row_index 不是整数: {step['row_index']!r}") from None
+        rows = page.locator("tbody tr")
+        total = rows.count()
+        if index < 0 or index >= total:
+            raise RuntimeError(f"第 {index} 行不存在:表格当前共 {total} 行")
+        scope = rows.nth(index)
     attempts = []
     if step.get("selector"):
         attempts.append(lambda: scope.locator(str(step["selector"])).first)

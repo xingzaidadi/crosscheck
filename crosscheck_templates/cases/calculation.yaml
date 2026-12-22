@@ -1,0 +1,46 @@
+# 计算类模板:页面展示金额必须等于规则计算值,并回查数据库同一口径。
+schema_version: 2
+case_id: TPL-CALC-01
+title: 订单应付合计与规则计算一致
+traceability:
+  requirements: [ORDER-AMOUNT]
+  rules: [RULE-AMOUNT-SUM]
+  risks: []
+intent:
+  under_test: 应付合计 = 各明细金额之和(保留两位小数)
+preconditions:
+  - 订单 ORD-1001 含两条明细:100.10、23.45
+action:
+  capability: order.detail
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders/ORD-1001
+oracles:
+  - id: C-001
+    subject: 页面应付合计
+    operator: equals
+    expected: "123.55"
+    proof: ui
+    strength: strict
+    source: 100.10 + 23.45 = 123.55
+    exec: {kind: text_equals, selector: "#amountTotal", value: "123.55"}
+  - id: C-002
+    subject: 按明细求和复算
+    operator: equals
+    expected: "123.55"
+    proof: ui
+    strength: strict
+    source: 页面金额与明细列求和一致
+    exec: {kind: formula_equals, selector: "#amountTotal", formula: "sum", value: "123.55", precision: 2}
+  - id: C-003
+    subject: 数据库合计金额
+    operator: equals
+    expected: "123.55"
+    proof: db
+    strength: strict
+    source: 数据库口径与页面一致
+    exec: {kind: db_scalar, db: app_test, table: order_amount, column: total, where: "order_no = 'ORD-1001'", value: "123.55"}
+risk: read_only
+wait: {}
+open_questions: []

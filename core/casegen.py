@@ -26,7 +26,9 @@ from typing import Any, Iterable
 
 import yaml
 
-from core.case_v2 import validate_v2
+from core.case_v2 import STRICT_OPERATORS, validate_v2
+from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, quotes
+from core.provenance import build_provenance
 
 # ── 动作词表(与 core.case_execution.STEP_ACTION_MAP 对齐)────────────────
 STEP_VERBS = {
@@ -46,7 +48,7 @@ WRITE_TEXT = re.compile(r"新建|保存|提交|删除|转办|复制|导入|上�
 DESTRUCTIVE_TEXT = re.compile(r"删除|废弃|作废|无需测算")
 
 # 页面上可被断言为"不可见/不可用"的否定词
-ABSENCE = re.compile(r"不显示|不可见|不出现|不展示|隐藏|不可用|不可点击|置灰|禁用|无(?:输入框|按钮)")
+ABSENCE = re.compile(r"不显示|不会(?:显示|出现|展示)|不可见|不出现|不展示|隐藏|不可用|不可点击|置灰|禁用|无(?:输入框|按钮)")
 # 未给具体值的动作:输入/选择但没有值
 VALUE_HINT = re.compile(r"[「“\"]([^」”\"]{1,60})[」”\"]")
 
@@ -59,51 +61,8 @@ API_LAYER = re.compile(
     re.I,
 )
 
-# 前置数据状态关键词 → 夹具键
-DATA_KEYWORDS: list[tuple[re.Pattern, str, str]] = [
-    (re.compile(r"estimationType\s*=\s*DEMAND"),
-     "demand_editable", "estimationType=DEMAND 且可编辑（WAITING_ESTIMATION）的测算单"),
-    (re.compile(r"跨境汽运|国际跨境企业中国始发标准费项"),
-     "cross_border_truck", "报价模板为『国际跨境汽运中国始发标准费项』且含车型信息表的测算单"),
-    (re.compile(r"无关联模板|templates\s*为空"),
-     "no_template_record", "templates 为空数组的测算单"),
-    (re.compile(r"子表已锁定|已锁定"),
-     "locked_subtable", "任一子表已锁定的测算单/草稿"),
-    (re.compile(r"无有效依赖链|无有效模板"),
-     "no_dependency_template", "勾选的报价模板无有效依赖链的测算单"),
-    (re.compile(r"招采.{0,6}(定选|已完成)|定选审批中"),
-     "sourcing_gated", "关联招采处于定选/已完成状态的测算单"),
-    (re.compile(r"部分(?:合规|成功).{0,8}Excel|部分数据不合规"),
-     "import_excel_partial", "部分行不合规的导入 Excel 文件"),
-    (re.compile(r"全量不合规|格式完全错误的\s*Excel"),
-     "import_excel_invalid", "全量不合规的导入 Excel 文件"),
-    (re.compile(r"合规的(?:导入)?\s*Excel|准备合规"),
-     "import_excel_valid", "符合模板格式的导入 Excel 文件"),
-    (re.compile(r"旧格式草稿"),
-     "legacy_draft", "localStorage 中的旧格式草稿"),
-    (re.compile(r"超过\s*40\s*列|多列的子表"),
-     "wide_subtable", "列数超过 40 的测算子表"),
-    (re.compile(r"PENDING_APPROVAL|审批中"),
-     "pending_approval_record", "状态为 PENDING_APPROVAL 的测算单"),
-    (re.compile(r"REJECTED|已驳回"),
-     "rejected_record", "状态为 REJECTED 的测算单"),
-    (re.compile(r"REVOKED|已撤回"),
-     "revoked_record", "状态为 REVOKED 的测算单"),
-    (re.compile(r"NON_ESTIMATION|无需测算"),
-     "non_estimation_record", "状态为 NON_ESTIMATION 的测算单"),
-    (re.compile(r"DEPRECATED|已废弃"),
-     "deprecated_record", "状态为 DEPRECATED 的测算单"),
-    (re.compile(r"COMPLETED|已完成"),
-     "completed_manual", "状态为 COMPLETED 的手工测算单"),
-    (re.compile(r"WAITING_ESTIMATION|待测算"),
-     "editable_manual", "状态为 WAITING_ESTIMATION 的可编辑手工测算单"),
-    (re.compile(r"模拟.{0,8}(?:BPM|回调|接口异常|接口错误|异常|失败)"),
-     "external_stub", "需要外部系统回调/请求模拟的能力(BPM 等)"),
-    (re.compile(r"localStorage|浏览器控制台"),
-     "legacy_draft", "localStorage 草稿夹具(旧格式/无效格式)"),
-    (re.compile(r"存在已发布的报价模板|status=PUBLISHED"),
-     "published_quote_template", "已发布（PUBLISHED/QUOTE）的报价模板"),
-]
+# 前置数据状态关键词 → 夹具键的业务词表在 workspace profile 的 ``data_keywords``
+# (本模块只读 profile,不含任何业务词)。
 
 
 @dataclass
@@ -140,8 +99,8 @@ def _lines(text: str) -> list[str]:
 
 
 def _q(text: str) -> list[str]:
-    """取全角/直角引号里的字面文本。"""
-    return [m.group(1).strip() for m in re.finditer(r"[「“\"《【]([^」”\"》】]{1,80})[」”\"》】]", text)]
+    """取全角/直角引号里的字面文本(与 case_compile 共用同一正则)。"""
+    return quotes(text)
 
 
 class PageProfile:
@@ -195,6 +154,33 @@ class PageProfile:
     def data_hooks(self) -> list[dict[str, Any]]:
         """URL 参数 → 数据集依赖。分页/筛选能否观察取决于数据量,页模型显式声明。"""
         return [dict(item) for item in self.data.get("data_hooks") or []]
+
+    def data_keywords(self) -> list[tuple[re.Pattern, str, str]]:
+        """前置数据关键词 → 夹具键。业务词表在 profile(data_keywords),core 零业务。"""
+        rows: list[tuple[re.Pattern, str, str]] = []
+        for item in self.data.get("data_keywords") or []:
+            if not isinstance(item, dict) or not item.get("pattern") or not item.get("fixture"):
+                continue
+            rows.append((re.compile(str(item["pattern"])), str(item["fixture"]),
+                         str(item.get("description") or item["fixture"])))
+        return rows
+
+    def status_fixtures(self) -> dict[str, str]:
+        """状态码 → 夹具键。profile 显式 ``status_fixtures`` 优先,缺省从 ``*_record`` 夹具推导。"""
+        mapping = {str(code): str(key)
+                   for code, key in (self.data.get("status_fixtures") or {}).items()
+                   if code and key}
+        for key in (self.data.get("fixtures") or {}):
+            if str(key).endswith("_record"):
+                code = str(key)[:-len("_record")].upper()
+                mapping.setdefault(code, str(key))
+        return mapping
+
+    def status_text(self) -> dict[str, str]:
+        """状态码 → 页面展示文案。业务文案在 profile(status_text),缺省回落到状态码本身。"""
+        return {str(code): str(text)
+                for code, text in (self.data.get("status_text") or {}).items()
+                if code and text}
 
     def normalize_path(self, url: str) -> str:
         for alias, real in (self.data.get("path_aliases") or {}).items():
@@ -280,7 +266,7 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
         if page_match:
             steps.append({"action": "go_to_page", "value": int(page_match.group(1))})
             continue
-        # 行内操作常写成「点击某测算单的『复制』按钮」,点击与按钮名之间隔着描述;
+        # 行内操作常写成「点击某条记录的『复制』按钮」,点击与按钮名之间隔着描述;
         # 只允许有限跨度,避免跨句误抓。
         click_match = re.search(
             r"(点击|单击|点一下)[^。；;]{0,24}?"
@@ -350,22 +336,24 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
     return deduped, issues
 
 
-STATUS_TEXT = {
-    "WAITING_ESTIMATION": "待测算", "COMPLETED": "已完成", "PENDING_APPROVAL": "审批中",
-    "REJECTED": "已驳回", "REVOKED": "已撤回", "NON_ESTIMATION": "无需测算",
-    "DEPRECATED": "已废弃", "SYNC_FAILED": "同步失败",
-}
+# 状态码 → 页面文案的映射在 profile(status_text),core 零业务。
 
 
 def _oracle(kind: str, *, value: Any, expected: Any, operator: str, source: str,
-            subject: str = "", strength: str = "L1", **extra: Any) -> dict[str, Any]:
-    return {
+            subject: str = "", strength: str = "L1", restricted: bool = False,
+            **extra: Any) -> dict[str, Any]:
+    oracle = {
         "id": "", "subject": subject or str(value), "operator": operator,
         "expected": expected, "proof": "ui", "strength": strength,
         "kind": kind, "source": source,
         "exec": {"kind": kind, "value": value, "expected": expected, "source": source,
                  "fields": [], **extra},
     }
+    if restricted:
+        # 受限断言:只覆盖行的部分语义(公共列/控件存在性等),原行仍留在 open_questions。
+        oracle["restricted"] = True
+        oracle["exec"]["restricted"] = True
+    return oracle
 
 
 def _api_oracle(method: str, path: str, source: str) -> dict[str, Any]:
@@ -378,10 +366,13 @@ def _api_oracle(method: str, path: str, source: str) -> dict[str, Any]:
     }
 
 
-def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tuple[list[dict[str, Any]], list[Issue], list[str]]:
+def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tuple[list[dict[str, Any]], list[Issue], list[str], list[dict[str, Any]]]:
     oracles: list[dict[str, Any]] = []
     issues: list[Issue] = []
     unmapped: list[str] = []
+    # 条件分支(步骤未触发)的状态等值只登记到 conditional_oracles(不参与判绿/不执行),
+    # 供人审或后续补分支步骤时参考;绝不能混进 oracles 造成误报。
+    conditional_oracles: list[dict[str, Any]] = []
     columns = [str(item) for item in profile.data.get("columns") or []]
     # 条件分支(未由步骤触发)、状态断言(需要读激活态而非"文本存在")不猜断言:
     # 宁可记为未覆盖,也不把"页面上恰好有这行字"冒充成业务行为已验证。
@@ -395,6 +386,17 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
         if conditional.match(line):
             unmapped.append(line)
             issues.append(Issue("CONDITIONAL_BRANCH", "条件分支未由步骤触发,不生成断言", line))
+            branch_status = re.search(r"状态(?:变为|更新为|切换为)\s*([A-Z_]{4,})", line)
+            if branch_status:
+                code = branch_status.group(1)
+                text = profile.status_text().get(code, code)
+                conditional_oracles.append({
+                    "line": line, "kind": "field_value_equals", "subject": "状态",
+                    "operator": "equals", "expected": text, "code": code,
+                    "reason": "条件分支未由步骤触发,仅登记受限断言供人审/补步骤",
+                })
+                issues.append(Issue("RESTRICTED_ORACLE",
+                                    "条件分支仅登记受限断言(不参与判绿),分支语义未覆盖", line))
             continue
         # "xxx 是否正常"是疑问句,不是可观察的期望值;曾把它当提示文案生成 contains
         # 断言,必然误报。整行转未覆盖,交人工补成具体断言。
@@ -402,7 +404,7 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
             unmapped.append(line)
             issues.append(Issue("UNMAPPED_EXPECTATION", "疑问句预期没有可观察的期望值", line))
             continue
-        http = re.search(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s，。；]+)", line, re.I)
+        http = HTTP_RE.search(line)
         if http:
             line_oracles.append(_api_oracle(http.group(1), http.group(2), line))
             issues.append(Issue("INTERFACE_LEVEL", "该预期属于接口层,已路由到 API 断言", line))
@@ -413,7 +415,7 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
         status_match = re.search(r"状态(?:变为|更新为|切换为|为)\s*([A-Z_]{4,})", line)
         if status_match:
             code = status_match.group(1)
-            text = STATUS_TEXT.get(code, code)
+            text = profile.status_text().get(code, code)
             line_oracles.append(_oracle("field_value_equals", value="状态", expected=text,
                                         operator="equals", source=line, subject="状态", strength="L2"))
         total_match = re.search(r"共\s*(\d+)\s*条|total\s*=\s*0", line)
@@ -474,6 +476,23 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
                     absent_labels.append(label)
                     line_oracles.append(_oracle("enabled", value=label, expected=False,
                                                 operator="equals", source=line, subject=f"按钮 {label}"))
+            # "不会显示#N/A或ERROR" 这类不带引号的否定预期:按 或/、/斜杠 切出字面
+            # token,逐个断言为不可见(exact 文本匹配);按钮/引号文案仍走上面的分支。
+            plain = re.search(r"(?:不会|不)(?:显示|出现|展示)([^，。；\n]+)", line)
+            if plain and not _q(plain.group(1)):
+                chunk = re.sub(r"[（(].*?[）)]", "", plain.group(1)).strip()
+                for token in re.split(r"或|、|,|，", chunk):
+                    token = token.strip().strip("。；;")
+                    if not token or len(token) > 20 or re.search(r"[\s「」“”\"']", token):
+                        continue
+                    if token.endswith(("按钮", "控件", "输入框", "选择器")) or token in {"任何", "内容"}:
+                        continue
+                    if any(o.get("kind") == "visibility" and o.get("expected") is False
+                           and (o.get("exec") or {}).get("value") == token
+                           for o in [*oracles, *line_oracles]):
+                        continue
+                    line_oracles.append(_oracle("visibility", value=token, expected=False,
+                                                operator="equals", source=line, subject=token))
         enabled_match = re.search(r"「([^」]{1,20})」按钮(可切换|可用|可点击)", line)
         if enabled_match:
             line_oracles.append(_oracle("enabled", value=enabled_match.group(1), expected=True,
@@ -495,6 +514,25 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
         # "不显示/不可用"里也含"显示"二字,做存在性判断前先剥掉否定短语,
         # 否则刚被拒绝的行级断言又会从另一条路生成一条假断言。
         positive = re.sub(r"不显示|不可见|不出现|不展示|隐藏|不可用|不可点击|置灰|禁用", "", line)
+        # "<前置状态>显示：动作A/动作B/动作C": 列出的全是 profile 登记的控件/
+        # 行内操作 → 只做存在性受限断言;行级状态语义无法证明,原行仍进 open_questions。
+        action_list = re.search(
+            r"^(.{1,24}?)(?:显示|展示)[:：]\s*([^\s，。；:：]+(?:\s*/\s*[^\s，。；:：]+)+)\s*$", line)
+        if action_list and not quote:
+            tokens = [t.strip() for t in re.split(r"/", action_list.group(2)) if t.strip()]
+            known = profile.controls("") | profile.row_actions() | profile.known_texts()
+            if tokens and all(t in known for t in tokens):
+                for token in dict.fromkeys(tokens):
+                    if any(o.get("kind") == "visibility" and o.get("expected") is True
+                           and (o.get("exec") or {}).get("value") == token
+                           for o in [*oracles, *line_oracles]):
+                        continue
+                    line_oracles.append(_oracle("visibility", value=token, expected=True,
+                                                operator="equals", source=line, subject=token,
+                                                restricted=True))
+                issues.append(Issue("RESTRICTED_ORACLE",
+                                    "操作列表仅做控件存在性受限断言,行级状态语义未覆盖", line))
+                unmapped.append(line)
         if quote and presence_words.search(positive) and not state_words.search(positive):
             for text in quote:
                 if text in absent_labels or text in row_blocked or text in columns:
@@ -521,9 +559,13 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
             if not any(i.line == line and i.code == "UNMAPPED_EXPECTATION" for i in issues):
                 issues.append(Issue("UNMAPPED_EXPECTATION", "预期无法转成可机判断言", line))
     # 同一用例里"需求触发的列集合 / 手工测算的列集合"是互斥页签的断言;
-    # 单次执行只落在最后一页,全部断言必然有一组误报。此处不猜,转人工拆用例。
+    # 单次执行只落在最后一页,全部断言必然有一组误报。不猜整组,改为保留各视图
+    # 列集合的交集作受限断言,其余列与视图绑定语义留在 open_questions 交人审。
     view_sets = [o for o in oracles if str(o.get("kind")) == "visible_fields"]
     if len(view_sets) > 1 and len({tuple(o.get("exec", {}).get("fields") or []) for o in view_sets}) > 1:
+        field_sets = [list(o.get("exec", {}).get("fields") or []) for o in view_sets]
+        common = [field for field in field_sets[0]
+                  if all(field in fields for fields in field_sets[1:])]
         for oracle in view_sets:
             if oracle in oracles:
                 oracles.remove(oracle)
@@ -531,10 +573,19 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
             issues.append(Issue("MULTI_VIEW_ORACLE",
                                 "同一用例断言了互斥视图的列集合,单次执行只能覆盖一个视图",
                                 str(oracle.get("source") or "")))
+        if common:
+            restricted_oracle = _oracle("visible_fields", value=", ".join(common),
+                                        expected=True, operator="equals",
+                                        source="多视图公共列: " + ", ".join(common),
+                                        subject="表格公共列", fields=common, restricted=True)
+            oracles.append(restricted_oracle)
+            issues.append(Issue("RESTRICTED_ORACLE",
+                                f"互斥视图仅保留 {len(common)} 个公共列的受限断言: "
+                                + ", ".join(common), restricted_oracle["source"]))
     for index, oracle in enumerate(oracles, 1):
         oracle["id"] = f"A-{index:03d}"
         oracle["exec"]["id"] = oracle["id"]
-    return oracles, issues, unmapped
+    return oracles, issues, unmapped, conditional_oracles
 
 
 def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -> list[DataRequirement]:
@@ -543,7 +594,7 @@ def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -
     text = "\n".join([getattr(raw, "preconditions", "") or "",
                       getattr(raw, "test_data", "") or ""])
     found: dict[str, DataRequirement] = {}
-    for pattern, key, description in DATA_KEYWORDS:
+    for pattern, key, description in profile.data_keywords():
         if not pattern.search(text):
             continue
         fixture = profile.fixture(key)
@@ -557,7 +608,8 @@ def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -
     return list(found.values())
 
 
-def generate_case(raw, profile: PageProfile) -> GeneratedCase:
+def generate_case(raw, profile: PageProfile, *, source_file: str = "",
+                  commit: str = "") -> GeneratedCase:
     module = str(getattr(raw, "module", "") or "")
     route = profile.route_for(module)
     issues: list[Issue] = []
@@ -566,7 +618,7 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
 
     steps, step_issues = _compile_steps(profile, route, str(getattr(raw, "steps_text", "") or ""), url)
     issues.extend(step_issues)
-    oracles, oracle_issues, unmapped = _compile_oracles(
+    oracles, oracle_issues, unmapped, conditional_oracles = _compile_oracles(
         profile, str(getattr(raw, "expected_text", "") or ""), url)
     issues.extend(oracle_issues)
 
@@ -604,27 +656,25 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
                 status="available" if fixture.get("present") and refs else "missing",
                 refs=refs,
             ))
-    # 步骤里显式点名的状态(REJECTED/REVOKED/...)同样需要对应记录:
+    # 步骤里显式点名的状态码(REJECTED/REVOKED/...)同样需要对应记录:
     # "分别进入 7 种状态"这类用例只在步骤里列状态码,不扫就会误判为可执行。
-    status_fixtures = {
-        "PENDING_APPROVAL": "pending_approval_record", "REJECTED": "rejected_record",
-        "REVOKED": "revoked_record", "NON_ESTIMATION": "non_estimation_record",
-        "DEPRECATED": "deprecated_record",
-    }
-    for code in set(re.findall(r"\b(WAITING_ESTIMATION|PENDING_APPROVAL|REJECTED|REVOKED|"
-                               r"COMPLETED|NON_ESTIMATION|DEPRECATED)\b",
-                               str(getattr(raw, "steps_text", "") or ""))):
-        key = status_fixtures.get(code)
-        if not key:
-            continue
-        fixture = profile.fixture(key)
-        refs = [str(item) for item in fixture.get("refs") or [] if item]
-        data.append(DataRequirement(
-            key=key,
-            description=str(fixture.get("description") or f"状态为 {code} 的测算单"),
-            status="available" if fixture.get("present") and refs else "missing",
-            refs=refs,
-        ))
+    status_fixtures = profile.status_fixtures()
+    status_tokens = sorted(status_fixtures, key=len, reverse=True)
+    if status_tokens:
+        token_re = re.compile(r"\b(" + "|".join(re.escape(token) for token in status_tokens) + r")\b")
+        step_text = str(getattr(raw, "steps_text", "") or "")
+        for code in sorted(set(token_re.findall(step_text))):
+            key = status_fixtures.get(code)
+            if not key:
+                continue
+            fixture = profile.fixture(key)
+            refs = [str(item) for item in fixture.get("refs") or [] if item]
+            data.append(DataRequirement(
+                key=key,
+                description=str(fixture.get("description") or f"状态为 {code} 的测试记录"),
+                status="available" if fixture.get("present") and refs else "missing",
+                refs=refs,
+            ))
     merged: list[DataRequirement] = []
     for item in [*requirements, *data]:
         if item.key not in {row.key for row in merged}:
@@ -684,6 +734,7 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
             "under_test": case_id,
         },
         "preconditions": _lines(getattr(raw, "preconditions", "") or ""),
+        "actors": ["operator"],
         "action": {"capability": "ui_run", "inputs": {"url": url}},
         "steps": steps,
         "oracles": oracles,
@@ -698,6 +749,11 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
             "name": "casegen", "version": 1, "page_profile": profile.data.get("site", ""),
             "status": status, "source_row": int(getattr(raw, "row", 0) or 0),
         },
+        "provenance": build_provenance(
+            "casegen", source_file=source_file,
+            source_row=int(getattr(raw, "row", 0) or 0), commit=commit,
+            page_profile=str(profile.data.get("site", "")),
+        ),
         "source": {
             "module": module,
             "steps": str(getattr(raw, "steps_text", "") or ""),
@@ -705,6 +761,8 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
         },
     }
     # 结构化格式本身必须过合同校验;不过就在 issues 里写明,不允许带病执行。
+    if conditional_oracles:
+        case["conditional_oracles"] = conditional_oracles
     errors = validate_v2(case)
     if errors:
         issues.extend(Issue("CONTRACT_INVALID", err) for err in errors)
@@ -725,8 +783,16 @@ def generate_case(raw, profile: PageProfile) -> GeneratedCase:
     return GeneratedCase(case=case, status=status, issues=issues, data=merged, coverage=coverage)
 
 
-def generate_all(raw_cases: Iterable[Any], profile: PageProfile) -> list[GeneratedCase]:
-    return [generate_case(raw, profile) for raw in raw_cases]
+def generate_all(raw_cases: Iterable[Any], profile: PageProfile, *,
+                 source_file: str = "", commit: str = "") -> list[GeneratedCase]:
+    return [generate_case(raw, profile, source_file=source_file, commit=commit)
+            for raw in raw_cases]
+
+
+def _strict_count(oracles: list[dict[str, Any]]) -> int:
+    """严格断言数:UI 层且算子属于 STRICT_OPERATORS(能单独判绿)。"""
+    return sum(1 for o in oracles
+               if str(o.get("proof")) == "ui" and str(o.get("operator")) in STRICT_OPERATORS)
 
 
 def report(results: list[GeneratedCase]) -> dict[str, Any]:
@@ -734,6 +800,7 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
     by_issue: dict[str, int] = {}
     by_data: dict[str, list[str]] = {}
     rows: list[dict[str, Any]] = []
+    oracles_total = strict_total = 0
     for item in results:
         by_status[item.status] = by_status.get(item.status, 0) + 1
         for issue in item.issues:
@@ -741,11 +808,18 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
         for requirement in item.data:
             if requirement.status == "missing":
                 by_data.setdefault(requirement.key, []).append(item.case["case_id"])
+        oracles = list(item.case.get("oracles") or [])
+        strict = _strict_count(oracles)
+        oracles_total += len(oracles)
+        strict_total += strict
         rows.append({
             "case_id": item.case["case_id"],
             "title": item.case["title"],
             "status": item.status,
             "coverage": item.coverage,
+            "oracles": len(oracles),
+            "strict_oracles": strict,
+            "strict_ratio": round(strict / len(oracles), 4) if oracles else 0.0,
             "data_missing": [r.key for r in item.data if r.status == "missing"],
             "issues": [asdict(i) for i in item.issues],
         })
@@ -754,6 +828,10 @@ def report(results: list[GeneratedCase]) -> dict[str, Any]:
         "by_status": by_status,
         "by_issue": by_issue,
         "data_blocked": by_data,
+        "oracles_total": oracles_total,
+        "strict_oracles_total": strict_total,
+        "strict_ratio": round(strict_total / oracles_total, 4) if oracles_total else 0.0,
+        "cases_with_strict_oracles": sum(1 for row in rows if row["strict_oracles"]),
         "cases": rows,
     }
 

@@ -6,6 +6,10 @@
 用法:
   # 有后端源码(Java/Spring)
   python scripts/contract_ingest.py java_spring <源码根> --context demand --site ebuy-demand --workspace workspace
+  # 有 Python 后端源码(FastAPI / Flask 路由 + Pydantic 模型)
+  python scripts/contract_ingest.py python_http <源码根> --site my-system --workspace workspace
+  # 有 Node 后端源码(Express 路由注册)
+  python scripts/contract_ingest.py express <源码根> --site my-system --workspace workspace
   # 无源码,有 OpenAPI/Swagger 文档
   python scripts/contract_ingest.py openapi <openapi.json> --site my-system --workspace workspace
 """
@@ -24,7 +28,7 @@ from core import contract_ingest as ci  # noqa: E402
 def main() -> int:
     parser = argparse.ArgumentParser(description="摄取接口契约并生成 ExecSpec/负例草稿")
     parser.add_argument("provider", choices=ci.providers())
-    parser.add_argument("source", help="源码根(java_spring)或文档路径(openapi)")
+    parser.add_argument("source", help="源码根(java_spring/python_http/express)或文档路径(openapi)")
     parser.add_argument("--context", default="", help="服务上下文前缀(java_spring 用)")
     parser.add_argument("--site", default="")
     parser.add_argument("--workspace", default="workspace")

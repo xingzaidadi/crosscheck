@@ -57,6 +57,25 @@ def mark_gating(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
+def _file_check(item: dict) -> str:
+    shape = item.get("exec") if isinstance(item.get("exec"), dict) else {}
+    return str(shape.get("check") or item.get("check") or item.get("operator") or "")
+
+
+def _measure_page_total(page, items: list[dict]) -> dict[str, Any]:
+    """为 ``rows_equals_page_total`` 量测页面"共 N 条";只有唯一值才可用。"""
+    if not any(str(item.get("kind") or "") == "download_file"
+               and _file_check(item) == "rows_equals_page_total" for item in items):
+        return {}
+    from core.ui_exec import _page_totals
+
+    distinct = sorted(set(_page_totals(page)))
+    if len(distinct) == 1:
+        return {"page_total": distinct[0]}
+    # 页面上出现多个不同的"共 N 条"时不猜,让断言判 INCONCLUSIVE。
+    return {"page_totals": distinct} if distinct else {}
+
+
 def verify(page, oracles: list[dict], instruction: str,
            files: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """求值 UI 断言。
@@ -67,10 +86,12 @@ def verify(page, oracles: list[dict], instruction: str,
     from core.file_oracles import evaluate_file_oracle
 
     ui_oracles = [item for item in oracles if _is_ui_oracle(item)]
+    enriched = enrich_oracles(ui_oracles, instruction)
+    context = {**(files or {}), **_measure_page_total(page, enriched)}
     rows: list[dict[str, Any]] = []
-    for item in enrich_oracles(ui_oracles, instruction):
+    for item in enriched:
         if str(item.get("kind") or "") == "download_file":
-            rows.append(evaluate_file_oracle(item, files))
+            rows.append(evaluate_file_oracle(item, context))
         else:
             rows.append(_evaluate_oracle(page, item))
     return mark_gating(rows)

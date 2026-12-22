@@ -1,6 +1,6 @@
 {
-  "total": 28,
-  "passed": 28,
+  "total": 31,
+  "passed": 31,
   "results": [
     {
       "id": "P0-01",
@@ -45,7 +45,7 @@
       "verification_level": "contract",
       "environment": "offline",
       "evidence": "tests/test_run_suite_cli.py",
-      "details": "[suite] demo · schema=1/1 · compile_candidates=1 · structure_score=90.0\n[suite] 评分: C:\\Users\\MI\\AppData\\Local\\Temp\\tmpyjpn6d9d\\workspace\\suites\\demo\\reports\\suite_score.json\n[suite] 未确认非生产环境: suite.authorization.confirmed_non_production 必须为 true\n[suite] demo · schema=1/1 · compile_candidates=1 · structure_score=90.0\n[suite] 评分: C:\\Users\\MI\\AppData\\Local\\Temp\\tmpyjpn6d9d\\workspace\\suites\\demo\\reports\\suite_score.json\n[suite] execution_ready=1 selected=1 invalid=0 plan=C:\\Users\\MI\\AppData\\Local\\Temp\\tmpyjpn6d9d\\workspace\\suites\\demo\\reports\\execution_plan.json\n[suite] lifecycle=C:\\Users\\MI\\AppData\\Local\\Temp\\tmpyjpn6d9d\\workspace\\suites\\demo\\reports\\execution_readiness.json\nrun_suite CLI passed"
+      "details": "Temp\\mico-task-1525490594\\tmpn_q48ro7\\workspace\\suites\\demo\\reports\\suite_score.json\n[suite] execution_ready=1 selected=1 invalid=0 plan=C:\\Users\\MI\\AppData\\Local\\Temp\\mico-task-1525490594\\tmpn_q48ro7\\workspace\\suites\\demo\\reports\\execution_plan.json\n[suite] lifecycle=C:\\Users\\MI\\AppData\\Local\\Temp\\mico-task-1525490594\\tmpn_q48ro7\\workspace\\suites\\demo\\reports\\execution_readiness.json\nrun_suite CLI passed\nC:\\Users\\MI\\Desktop\\vendor-test-agent\\run_suite.py:150: DeprecationWarning: C:\\Users\\MI\\Desktop\\vendor-test-agent\\run_suite.py 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md\n  warnings.warn(f\"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md\", DeprecationWarning, stacklevel=1)\nC:\\Users\\MI\\Desktop\\vendor-test-agent\\run_suite.py:150: DeprecationWarning: C:\\Users\\MI\\Desktop\\vendor-test-agent\\run_suite.py 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md\n  warnings.warn(f\"{__file__} 是兼容入口,推荐使用 `crosscheck` 统一命令;见 docs/DEPRECATIONS.md\", DeprecationWarning, stacklevel=1)"
     },
     {
       "id": "P1-01",
@@ -126,7 +126,7 @@
       "verification_level": "contract",
       "environment": "offline",
       "evidence": "tests/test_product_cli.py",
-      "details": "✓ workspace 骨架已建好: C:\\Users\\MI\\AppData\\Local\\Temp\\tmp815q8ful\\workspace\n  接入新业务(零改框架码,详见 docs/ONBOARDING.md):\n    1) config/db.yaml      ← 填库连接(cp db.example.yaml)\n    2) profiles/<站点>.yaml ← 站点与登录(cp _example.yaml);run_verify login 建登录态\n    3) config/case_routes.yaml ← 路由(cp case_routes.example.yaml);查询类先 run_verify probe 产映射并人审\n    4) suites/ 放 canonical 套件 → crosscheck plan/run --workspace C:\\Users\\MI\\AppData\\Local\\Temp\\tmp815q8ful\\workspace\nproduct CLI passed"
+      "details": "✓ workspace 骨架已建好: C:\\Users\\MI\\AppData\\Local\\Temp\\mico-task-1525490594\\tmp_f5m5e04\\workspace\n  接入新业务(零改框架码,详见 docs/ONBOARDING.md):\n    1) config/db.yaml      ← 填库连接(cp db.example.yaml)\n    2) profiles/<站点>.yaml ← 站点与登录(cp _example.yaml);run_verify login 建登录态\n    3) config/case_routes.yaml ← 路由(cp case_routes.example.yaml);查询类先 run_verify probe 产映射并人审\n    4) suites/ 放 canonical 套件 → crosscheck plan/run --workspace C:\\Users\\MI\\AppData\\Local\\Temp\\mico-task-1525490594\\tmp_f5m5e04\\workspace\nproduct CLI passed"
     },
     {
       "id": "P2-05",
@@ -253,6 +253,33 @@
       "environment": "offline",
       "evidence": "tests/test_evidence_sufficiency.py",
       "details": ""
+    },
+    {
+      "id": "P2-19",
+      "title": "Golden regression sets and trend",
+      "passed": true,
+      "verification_level": "contract",
+      "environment": "offline",
+      "evidence": "tests/test_p2_closures.py",
+      "details": "p1-8 golden regression / p2-9 generate-and-run / p2-10 feedback passed"
+    },
+    {
+      "id": "P2-20",
+      "title": "One-shot generate-and-run closure",
+      "passed": true,
+      "verification_level": "contract",
+      "environment": "offline",
+      "evidence": "tests/test_p2_closures.py",
+      "details": "p1-8 golden regression / p2-9 generate-and-run / p2-10 feedback passed"
+    },
+    {
+      "id": "P2-21",
+      "title": "Failure attribution feedback into case issues",
+      "passed": true,
+      "verification_level": "contract",
+      "environment": "offline",
+      "evidence": "tests/test_p2_closures.py",
+      "details": "p1-8 golden regression / p2-9 generate-and-run / p2-10 feedback passed"
     }
   ]
 }

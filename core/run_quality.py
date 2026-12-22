@@ -15,6 +15,21 @@ from typing import Any
 _EXECUTED_STATUSES = {"PASSED", "FAILED", "INCONCLUSIVE"}
 _BLOCKED_STATUSES = {"BLOCKED", "AUTH_REQUIRED", "AUTH_UNCERTAIN", "ENV_ERROR"}
 _GATED_STATUSES = {"NEEDS_INPUT", "DEFERRED"}
+# 计入"失败用例"的状态:执行失败、被环境/权限阻断、清理失败。
+_FAILED_STATUSES = {"FAILED", "ENV_ERROR", "AUTH_REQUIRED", "AUTH_UNCERTAIN",
+                    "TIMEOUT", "BLOCKED"}
+
+# 失败归因标签与分类逻辑统一在 core.failure_class(与 executor/断路器同源)。
+from core.failure_class import canonical_failure as _canonical_failure
+
+_ATTRIBUTION_LABELS = (
+    ("locator", "定位失效"),
+    ("assertion", "断言失败"),
+    ("environment", "环境问题"),
+    ("auth", "登录/权限"),
+    ("cleanup", "清理失败"),
+    ("other", "其他"),
+)
 
 # name, label, weight(可适用时按比例归一)
 _DIMENSIONS = (
@@ -57,9 +72,9 @@ def _layer_executed(entry: dict) -> bool:
 
 def _judged(case: dict) -> bool:
     gate = _gate(case)
-    if gate:
-        return int(gate.get("passed") or 0) + int(gate.get("failed") or 0) > 0
-    # 旧报告没有 gate 时,退化为"有门禁断言且技术结论确定"。
+    if gate and int(gate.get("passed") or 0) + int(gate.get("failed") or 0) > 0:
+        return True
+    # gate 没有可判定行(用例没有预期台账)时,退化为"有门禁断言且技术结论确定"。
     results = ((case.get("acceptance") or {}).get("results") or [])
     return (bool(case.get("strict_oracles"))
             and any(isinstance(row, dict) and row.get("gating", True) for row in results)
@@ -86,6 +101,126 @@ def _evidence_ratio(case: dict) -> float:
     return (sum(1 for item in components if item) / len(components)) if components else 0.0
 
 
+def _failed_assertions(case: dict) -> list[dict]:
+    """门禁断言里明确 passed=false 的行。
+
+    断言结果可能落在 execution.assertions(运行时判定)或 acceptance.results
+    (验收判定);只认门禁行,非门禁的观察项失败不代表用例失败。
+    """
+    execution = case.get("execution") if isinstance(case.get("execution"), dict) else {}
+    acceptance = case.get("acceptance") if isinstance(case.get("acceptance"), dict) else {}
+    rows = list(execution.get("assertions") or []) + list(acceptance.get("results") or [])
+    return [item for item in rows if isinstance(item, dict)
+            and item.get("gating", True) and item.get("passed") is False]
+
+
+def _cleanup_failed(case: dict) -> bool:
+    cleanup = case.get("cleanup")
+    return (isinstance(cleanup, dict)
+            and str(cleanup.get("status") or "").upper() == "FAILED")
+
+
+def _is_failed_case(case: dict) -> bool:
+    if _cleanup_failed(case):
+        return True
+    if _status(case) in _FAILED_STATUSES:
+        return True
+    return str(case.get("verdict") or "").upper() in {"FAIL", "INCONCLUSIVE"}
+
+
+def _classify_failure(case: dict) -> str:
+    """给失败用例归一个主因:清理 > 登录/权限 > 环境 > 定位 > 断言 > 其他。
+
+    主因决定"下一轮该修什么":定位失效要补选择器/绑定,断言失败要看需求口径,
+    环境问题要补 profile/网络,互不混淆。归因统一走 ``core.failure_class``,
+    与 executor/断路器同源;正则只在结构化状态拿不到时兜底。
+    """
+    return _canonical_failure(case)
+
+
+def _locatable(case: dict) -> bool:
+    """失败可定位 = 有 trace 现场证据,且能说清失败在哪(原因/错误/失败断言)。"""
+    evidence = case.get("evidence") if isinstance(case.get("evidence"), dict) else {}
+    if not evidence.get("trace"):
+        return False
+    execution = case.get("execution") if isinstance(case.get("execution"), dict) else {}
+    has_reason = bool(str(case.get("reason") or "").strip()
+                      or str(execution.get("error") or "").strip())
+    return has_reason or bool(_failed_assertions(case))
+
+
+def _declared_layers(case: dict) -> set[str]:
+    return {str(name) for name in case.get("required_layers") or []
+            if str(name) and str(name) != "ui"}
+
+
+def _layer_coverage(cases: list[dict], name: str) -> dict[str, Any]:
+    requested = executed = passed = 0
+    for case in cases:
+        entries = _layer_entries(case)
+        if name in _declared_layers(case) or name in entries:
+            requested += 1
+        entry = entries.get(name) or {}
+        if entry and _layer_executed(entry):
+            executed += 1
+            if str(entry.get("status") or "").upper() == "PASSED":
+                passed += 1
+    return {
+        "requested": requested,
+        "executed": executed,
+        "passed": passed,
+        "rate": round(executed / requested, 4) if requested else 0.0,
+        "pass_rate": round(passed / requested, 4) if requested else 0.0,
+    }
+
+
+def _requirement_facts(cases: list[dict]) -> dict[str, Any]:
+    """PRD 条目覆盖:有意执行且有可判定门禁断言的用例才算覆盖该需求。"""
+    declared: dict[str, bool] = {}
+    for case in cases:
+        for req in case.get("requirements") or []:
+            req = str(req)
+            if not req.strip():
+                continue
+            covered = (_status(case) in _EXECUTED_STATUSES and _judged(case))
+            declared[req] = bool(declared.get(req)) or covered
+    total = len(declared)
+    covered = sum(1 for value in declared.values() if value)
+    uncovered = sorted(req for req, value in declared.items() if not value)
+    return {"total": total, "covered": covered,
+            "rate": round(covered / total, 4) if total else 0.0,
+            "uncovered": uncovered[:20]}
+
+
+def _coverage_facts(cases: list[dict]) -> dict[str, Any]:
+    total = len(cases)
+    pages_executed = sum(1 for case in cases if _status(case) in _EXECUTED_STATUSES)
+    rules_covered = sum(1 for case in cases if int(case.get("strict_oracles") or 0) > 0)
+    return {
+        "pages": {"total": total, "executed": pages_executed,
+                  "rate": round(pages_executed / total, 4) if total else 0.0},
+        "api": _layer_coverage(cases, "api"),
+        "db": _layer_coverage(cases, "db"),
+        "rules": {"total": total, "covered": rules_covered,
+                  "rate": round(rules_covered / total, 4) if total else 0.0},
+        # PRD 需求条目覆盖(不再是"有用例+有严格断言"的代理指标)。
+        "requirements": _requirement_facts(cases),
+    }
+
+
+def _failure_facts(cases: list[dict]) -> tuple[dict[str, int], dict[str, Any]]:
+    attribution = {key: 0 for key, _label in _ATTRIBUTION_LABELS}
+    failed = [case for case in cases if _is_failed_case(case)]
+    for case in failed:
+        attribution[_classify_failure(case)] += 1
+    locatable = sum(1 for case in failed if _locatable(case))
+    return attribution, {
+        "failed_cases": len(failed),
+        "locatable": locatable,
+        "rate": round(locatable / len(failed), 4) if failed else 0.0,
+    }
+
+
 def _grade(score: float) -> str:
     for threshold, grade in _GRADE_BANDS:
         if score >= threshold:
@@ -105,7 +240,12 @@ def score_run(summary: dict) -> dict[str, Any]:
             "grade": "NO_DATA",
             "dimensions": [],
             "penalties": [],
-            "facts": {"total_cases": 0},
+            "facts": {
+                "total_cases": 0,
+                "coverage": _coverage_facts([]),
+                "failure_attribution": {key: 0 for key, _label in _ATTRIBUTION_LABELS},
+                "failure_locatable": {"failed_cases": 0, "locatable": 0, "rate": 0.0},
+            },
             "findings": ["没有可评分的用例结果"],
         }
 
@@ -182,6 +322,12 @@ def score_run(summary: dict) -> dict[str, Any]:
     if uncertain:
         penalties.append({"kind": "inconclusive", "label": "结论不确定",
                           "count": uncertain, "points": min(uncertain, 5)})
+    stability = summary.get("stability") if isinstance(summary.get("stability"), dict) else {}
+    flaky_count = int(stability.get("flaky_count") or 0)
+    if flaky_count:
+        # 多轮结果不一致的用例即使某轮跑绿也不能当稳定通过。
+        penalties.append({"kind": "flaky", "label": "结果不稳定(flaky)",
+                          "count": flaky_count, "points": min(flaky_count * 3, 10)})
     penalty_points = sum(item["points"] for item in penalties)
     raw = weighted * 100 - penalty_points
     score = round(max(0.0, min(100.0, raw)), 1)
@@ -207,6 +353,19 @@ def score_run(summary: dict) -> dict[str, Any]:
     if not exp_total:
         findings.append("用例没有预期台账，无法衡量预期覆盖")
 
+    attribution, locatable_facts = _failure_facts(cases)
+    coverage_facts = _coverage_facts(cases)
+    if coverage_facts["api"]["requested"] and coverage_facts["api"]["rate"] < 1.0:
+        findings.append("API 层有请求但未全部执行，接口断言覆盖不足")
+    if coverage_facts["db"]["requested"] and coverage_facts["db"]["rate"] < 1.0:
+        findings.append("DB 层有请求但未全部执行，数据断言覆盖不足")
+    req_facts = coverage_facts.get("requirements") or {}
+    if req_facts.get("uncovered"):
+        findings.append("PRD 条目未覆盖：" + "、".join(req_facts["uncovered"][:10]))
+    if flaky_count:
+        flaky_ids = [str(item.get("case_id") or "") for item in stability.get("flaky") or []]
+        findings.append(f"结果不稳定(flaky)用例 {flaky_count} 条：" + "、".join(flaky_ids[:10]))
+
     return {
         "schema_version": 1,
         "score": score,
@@ -230,9 +389,20 @@ def score_run(summary: dict) -> dict[str, Any]:
             "expectation_judgeable": exp_judgeable,
             "cross_layer_requested": requested_layers,
             "executed_layers": executed_layers,
+            "coverage": coverage_facts,
+            "failure_attribution": attribution,
+            "failure_locatable": locatable_facts,
+            "flaky_cases": flaky_count,
         },
         "findings": findings[:20],
     }
+
+
+def _pct(value: Any) -> str:
+    try:
+        return f"{float(value or 0.0):.0%}"
+    except (TypeError, ValueError):
+        return "—"
 
 
 def _render_markdown(result: dict) -> str:
@@ -256,10 +426,48 @@ def _render_markdown(result: dict) -> str:
         lines += ["", "## 扣分", "", "| 类型 | 数量 | 扣分 |", "|---|---:|---:|"]
         for item in result["penalties"]:
             lines.append(f"| {item['label']} | {item['count']} | -{item['points']} |")
+    facts = result.get("facts") or {}
+    coverage = facts.get("coverage") or {}
+    if coverage:
+        pages = coverage.get("pages") or {}
+        api = coverage.get("api") or {}
+        db = coverage.get("db") or {}
+        rules = coverage.get("rules") or {}
+        lines += [
+            "", "## 覆盖率", "",
+            "| 维度 | 总量 | 已执行 | 通过 | 覆盖率 | 通过率 |",
+            "|---|---:|---:|---:|---:|---:|",
+            f"| 页面 | {pages.get('total', 0)} | {pages.get('executed', 0)} | — | "
+            f"{_pct(pages.get('rate'))} | — |",
+            f"| 接口 | {api.get('requested', 0)} | {api.get('executed', 0)} | "
+            f"{api.get('passed', 0)} | {_pct(api.get('rate'))} | {_pct(api.get('pass_rate'))} |",
+            f"| 数据库 | {db.get('requested', 0)} | {db.get('executed', 0)} | "
+            f"{db.get('passed', 0)} | {_pct(db.get('rate'))} | {_pct(db.get('pass_rate'))} |",
+            f"| 规则 | {rules.get('total', 0)} | {rules.get('covered', 0)} | — | "
+            f"{_pct(rules.get('rate'))} | — |",
+        ]
+        requirements = coverage.get("requirements") or {}
+        if requirements.get("total"):
+            lines.append(
+                f"| PRD 条目 | {requirements.get('total', 0)} | "
+                f"{requirements.get('covered', 0)} | — | "
+                f"{_pct(requirements.get('rate'))} | — |")
+    attribution = facts.get("failure_attribution") or {}
+    if attribution:
+        lines += ["", "## 失败归因", "", "| 类别 | 数量 |", "|---|---:|"]
+        for key, label in _ATTRIBUTION_LABELS:
+            lines.append(f"| {label} | {int(attribution.get(key) or 0)} |")
+    locatable = facts.get("failure_locatable") or {}
+    if locatable:
+        lines += [
+            "", "## 失败可定位率", "",
+            f"- 失败用例：{locatable.get('failed_cases', 0)}；"
+            f"有现场证据可定位：{locatable.get('locatable', 0)}；"
+            f"可定位率：{_pct(locatable.get('rate'))}",
+        ]
     if result.get("findings"):
         lines += ["", "## 主要发现", ""]
         lines += [f"- {item}" for item in result["findings"]]
-    facts = result.get("facts") or {}
     lines += [
         "",
         f"- 用例总数：{facts.get('total_cases')}；已执行：{facts.get('executed_cases')}；"

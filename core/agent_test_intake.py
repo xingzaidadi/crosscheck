@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from urllib.parse import urlparse
 
 from core.case_source import RawCase
+from core.file_expectations import file_oracles, unparsed_file_expectations
 from core.ui_test_intake import build_ui_intent
 from core.write_policy import DEFAULT_RISK_POLICY, DEFAULT_WRITE_SCOPE
 
@@ -693,12 +694,18 @@ def _ui_state_oracles(text: str) -> list[dict]:
                            "source": match.group(0), "fields": []})
     # 弹框开/关:"弹框仍然显示" / "弹框已关闭"
     if re.search(r"(?:弹框|弹窗|对话框|弹层)", text):
-        if re.search(r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,10}?(?:已关闭|已消失|关闭了|不复存在)", text):
-            output.append({"kind": "dialog_open", "value": "dialog", "expected": False,
-                           "source": "dialog closed", "fields": []})
-        elif re.search(r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,12}?(?:仍然|仍|依然|还)?\s*(?:显示|可见|存在|打开|未关闭|不关闭|没有关闭)", text):
-            output.append({"kind": "dialog_open", "value": "dialog", "expected": True,
-                           "source": "dialog still open", "fields": []})
+        closed = re.search(
+            r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,10}?(?:已关闭|已消失|关闭了|不复存在)", text)
+        opened = None if closed else re.search(
+            r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,12}?(?:仍然|仍|依然|还)?\s*"
+            r"(?:显示|可见|存在|打开|未关闭|不关闭|没有关闭)", text)
+        matched = closed or opened
+        if matched:
+            # source 取原文片段:它要能覆盖产生该断言的预期行,否则 _line_resolved
+            # 会把同一行又列进 unresolved_expectations,把整条用例拖成 INCONCLUSIVE。
+            output.append({"kind": "dialog_open", "value": "dialog",
+                           "expected": closed is None,
+                           "source": matched.group(0), "fields": []})
     return output
 
 
@@ -1026,6 +1033,9 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
                       for item in intent.oracles]
     merged_oracles = _normalize_ui_oracles(merged_oracles)
     merged_oracles.extend(_ui_state_oracles(oracle_text))
+    # 导出类预期:列头/列数/行数在原文写清时编成文件断言,写不清就留给 unresolved。
+    for line in str(oracle_text or "").splitlines():
+        merged_oracles.extend(file_oracles(line))
     intent.oracles = merged_oracles
     requested_layers = _requested_layers(full_text)
     # 编译出了可判的接口/库断言,就必须声明对应层,否则执行端不会评估它们。
@@ -1046,6 +1056,13 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
             resolved_sources.add(str(src).strip())
     unresolved = [line for line in intent.unresolved_expectations
                   if not _line_resolved(str(line), resolved_sources)]
+    # 一行里只有部分文件预期可判定(如"导出18个字段，行数=查询结果数")时,不能
+    # 因为有了一条列数断言就把整行视为已解析:剩余的行数预期必须仍列在未解析里。
+    for line in str(oracle_text or "").splitlines():
+        missing = unparsed_file_expectations(line, file_oracles(line))
+        if missing and not any(_cmp_text(line) and _cmp_text(line) in _cmp_text(item)
+                               for item in unresolved):
+            unresolved.append(str(line).strip())
     clarifications = _clarifications(full_text, oracles=intent.oracles, actions=intent.actions)
     data_strategy = _data_strategy(full_text, request)
     # 只有步骤里真的识别到写动作(write_risk)才需要写授权。预期结果里出现

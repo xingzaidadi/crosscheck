@@ -1,6 +1,6 @@
 # General Tool Acceptance
 
-- Passed: 28/28
+- Passed: 31/31
 
 |ID|Check|Result|Level|Evidence|
 |---|---|---|---|---|
@@ -32,3 +32,6 @@
 |P2-16|Binding lifecycle drift and external adapters|PASS|contract|`tests/test_gap_closures.py`|
 |P2-17|UI-first readiness and file evidence|PASS|contract|`tests/test_ui_first.py`|
 |P2-18|Evidence sufficiency by test objective|PASS|contract|`tests/test_evidence_sufficiency.py`|
+|P2-19|Golden regression sets and trend|PASS|contract|`tests/test_p2_closures.py`|
+|P2-20|One-shot generate-and-run closure|PASS|contract|`tests/test_p2_closures.py`|
+|P2-21|Failure attribution feedback into case issues|PASS|contract|`tests/test_p2_closures.py`|

@@ -26,8 +26,11 @@ crosscheck contract-ingest openapi ./openapi.json --site my-system --workspace .
 ```
 
 > `scorecard` 是机器实测折算的成熟度分(五维加权:可运行性/覆盖率/自动建模/oracle/demo),
-> 确定性可复算,不采信人写的自评;`contract-ingest` 从源码(`java_spring`)或 API 文档
-> (`openapi`)摄取契约,自动产出 ExecSpec 草稿 + 负例草稿(`draft` 态,不经人审不晋级)。
+> 确定性可复算,不采信人写的自评;`contract-ingest` 从源码(`java_spring` / `python_http` /
+> `express`)或 API 文档(`openapi`)摄取契约,自动产出 ExecSpec 草稿 + 负例草稿
+> (`draft` 态,不经人审不晋级)。`python_http` 静态解析 FastAPI / Flask 装饰器路由与
+> Pydantic 模型的必填/长度/上下界规则;`express` 抽取 Express 路由注册与挂载前缀
+> (不推断请求体字段,留给 modeler/人审)。
 
 对外用户只使用 `crosscheck` CLI。根目录 `run_*.py` 是迁移兼容入口，不承载新的产品能力，可能在后续主版本删除。
 
@@ -113,6 +116,11 @@ python run_crosscheck.py --workspace workspace      # ③ 一键跑完:自动建
 - **B `credential`**:声明式 `login.steps` 自动填账密、点登录;只适合简单账密页。
   账号在 `credentials.yaml` 的 `sites.<站点>` 下,profile 只按 `value_from` 引字段名。
 
+账密不想落盘时改用环境变量 `VTA_CRED_<站点>__<字段>=<值>`(站点和字段名大写,非字母数字换
+`_`),它优先于 `credentials.yaml`;也可以给某个字段写 `value_from: env:VAR_NAME`,CI 里按
+secret 注入即可。**不要在聊天、用例或套件文件里粘贴密码**:SSO/MFA/验证码也没法自动过,
+用 A 模式人工完成一次安全挑战即可。
+
 ## 跑
 
 ```bash
@@ -173,6 +181,13 @@ python scripts/acceptance_run.py --cases <v2用例目录> --url <被测页面URL
   `--min-quality`（默认 90）"才判 PASS；不允许手工改判定。
 - 断言门禁以 oracle 的 `operator` 为准：严格算子（`equals`/`not_equals`/`matches`/`gte`/`lte`/`in`）
   参与 PASS/FAIL；`contains`/`exists` 类弱断言只作辅助证据，不会单独把用例判绿。
+- 导出类用例验收的是**下载文件内容**：`download_file` 支持 `columns_equals`（表头逐列相等）、
+  `columns_count_equals`（列数）、`rows_equals`（数据行数或整表）、`rows_equals_page_total`
+  （行数与页面"共 N 条"一致）、`cell_equals`（单元格）；`columns_contains`（表头含指定字段）、
+  `columns_excludes`（敏感字段不得导出）和 `sheet_exists` 与 `exists` 同类，只作辅助证据。
+  预期原文写明了列清单 / 列数 / 行数 / 表头行 / "行数=查询结果数" / "不得包含身份证号"时，
+  会确定性编译成这些断言；写不清的（如"行数=与业务口径一致"）会保留为未解析，不会猜一个
+  数字凑绿。
 - 用例里的期望值是对快照数据的断言（条数、单号、文案）；种子数据变化后必须同步更新，
   否则表现为预期不可判定或 FAIL。
 
@@ -242,6 +257,18 @@ python run_suite.py --suite workspace/suites/my-system-feature-v1 --workspace wo
 目录中的 `suite.yaml` 描述环境和执行策略，`cases/*.yaml` 使用 fixture → action → assertion → cleanup 格式。`case_id` 为套件级全局唯一值，原 Excel 的 `TC01` 只保存在 `source.case_key`，从根源上避免旧套件同编号规格串入。模板见 `templates/suite.example.yaml` 和 `templates/case.example.yaml`。
 
 case-gen YAML 使用 `python scripts/import_casegen.py ...` 导入。正式执行由 `run_suite.py` 从 canonical case 编译执行计划；共享 `workspace/specs_verified` 和 `run_batch.py --excel` 仅保留为迁移兼容路径。
+
+### 预期编译：确定性优先，LLM 可选且默认关闭
+
+`core/case_compile.py` 只用规则把散文预期编成可判定断言；编不出的行留在 `NOT_OBSERVABLE`，
+不会被静默放过。提供前端源码时，`core/source_bindings.py` 从 `data-testid/id/name/aria-label`
+等静态属性抽选择器，注入到编译步骤和自然语言计划的动作（fill/text、click、hover、upload 等），
+页面上按文案找不到控件时退回源码选择器。
+
+需要给 `NOT_OBSERVABLE` 行做受限提案时可加 `--llm`（或 `VTA_LLM_BASE_URL` / `VTA_LLM_MODEL` /
+`VTA_LLM_API_KEY`）：模型只能输出编译器已知 kind 的「行 → kind/value」提案，必须精确命中
+一条未解析原文才会被应用，结果留审计；凭据与前置环境不会进提示词。默认关闭，执行与判定
+从不依赖模型。
 
 完整能力验收标准见 `docs/GENERAL_TOOL_ACCEPTANCE.md`；当前实现状态见 `docs/IMPLEMENTATION_STATUS.md`。历史规划、审计和交接材料统一收在 `docs/archive/`。
 

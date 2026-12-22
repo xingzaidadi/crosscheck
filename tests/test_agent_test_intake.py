@@ -366,3 +366,28 @@ def test_adverbial_prefix_before_status_is_trimmed():
                    and item.get("expected") == "REVOKED"), None)
     assert oracle is not None, plan.oracles
     assert oracle["value"] == "状态", plan.oracles
+
+
+def test_dialog_closed_line_is_resolved_by_its_dialog_oracle():
+    """弹框开合断言的 source 必须覆盖原预期行,否则同一行又被列入 unresolved。"""
+    plan = build_agent_plan(AgentTestRequest(
+        url="https://example.test/systems",
+        instruction="点击「新增系统」；点击「取消」",
+        steps="点击「新增系统」\n点击「取消」",
+        expected="弹窗已关闭",
+    ))
+    dialog = [item for item in plan.oracles if item.get("kind") == "dialog_open"]
+    assert dialog and dialog[0]["expected"] is False, plan.oracles
+    assert plan.unresolved_expectations == [], plan.unresolved_expectations
+
+
+def test_dialog_still_open_line_is_resolved_by_its_dialog_oracle():
+    plan = build_agent_plan(AgentTestRequest(
+        url="https://example.test/systems",
+        instruction="点击「新增系统」",
+        steps="点击「新增系统」",
+        expected="弹窗显示",
+    ))
+    dialog = [item for item in plan.oracles if item.get("kind") == "dialog_open"]
+    assert dialog and dialog[0]["expected"] is True, plan.oracles
+    assert plan.unresolved_expectations == [], plan.unresolved_expectations

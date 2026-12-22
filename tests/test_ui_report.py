@@ -121,3 +121,111 @@ def test_inconclusive_is_not_rendered_as_inconsistent(tmp_path: Path):
     assert "无法判定（证据不完整）" in report
     assert "UI 业务验收" in report
     assert "不一致 ✗" not in report
+
+
+_QUALITY = {
+    "score": 85.5, "grade": "B",
+    "dimensions": [
+        {"name": "execution", "label": "执行完成率", "applicable": True,
+         "weight": 0.2, "ratio": 1.0, "score": 100.0},
+        {"name": "evidence", "label": "证据完整率", "applicable": False,
+         "weight": 0.0, "ratio": 0.0, "score": 0.0},
+    ],
+    "penalties": [{"kind": "blocked", "label": "环境/权限阻断", "count": 1, "points": 3}],
+    "facts": {
+        "coverage": {
+            "pages": {"total": 2, "executed": 2, "rate": 1.0},
+            "api": {"requested": 2, "executed": 1, "passed": 1, "rate": 0.5,
+                    "pass_rate": 0.5},
+            "db": {"requested": 1, "executed": 0, "passed": 0, "rate": 0.0,
+                   "pass_rate": 0.0},
+            "rules": {"total": 2, "covered": 1, "rate": 0.5},
+        },
+        "failure_attribution": {"locator": 1, "assertion": 1, "environment": 1,
+                                "auth": 0, "cleanup": 0, "other": 0},
+        "failure_locatable": {"failed_cases": 3, "locatable": 2, "rate": 0.6667},
+    },
+    "findings": ["TC1: 目标控件定位失效"],
+}
+
+_GAPS = {"kind": "unresolved_labels", "count": 2, "items": [
+    {"selector": "", "kind": "button", "text": "{{ t('order.export') }}",
+     "file": "OrderView.vue"},
+    {"selector": "#submit", "kind": "button", "text": "{{ t('order.submit') }}",
+     "file": "OrderView.vue"},
+]}
+
+
+def test_ui_report_embeds_quality_coverage_attribution_and_i18n_gaps(tmp_path: Path):
+    """P0-3:汇总页必须自带质量分、覆盖率、失败归因和未解析 i18n 文案。"""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "run_id": "quality-test",
+        "cases": [{"case_id": "TC1", "title": "t", "verdict": "PASS",
+                   "execution": {}, "acceptance": {}, "evidence": {}}],
+        "run_quality": _QUALITY,
+        "source_gaps": _GAPS,
+    }, ensure_ascii=False), encoding="utf-8")
+
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+
+    assert "运行质量" in report and "85.5 / 100 · B" in report
+    assert "执行完成率" in report and "证据完整率" in report
+    assert "环境/权限阻断" in report and "TC1: 目标控件定位失效" in report
+    assert "覆盖率" in report
+    for label in ("页面", "接口", "数据库", "规则"):
+        assert label in report
+    assert "失败归因" in report and "定位失效" in report and "断言失败" in report
+    assert "可定位率" in report and "67%" in report
+    assert "未解析前端文案" in report
+    assert "order.export" in report and "OrderView.vue" in report
+
+
+def test_ui_report_coverage_includes_requirement_row_only_when_declared(tmp_path: Path):
+    """P2-3:用例声明了 PRD traceability 时,汇总页覆盖率带 PRD 需求行。"""
+    with_requirements = json.loads(json.dumps(_QUALITY))
+    with_requirements["facts"]["coverage"]["requirements"] = {
+        "total": 4, "covered": 3, "rate": 0.75, "uncovered": ["PRD-9"]}
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "run_id": "req-test",
+        "cases": [{"case_id": "TC1", "title": "t", "verdict": "PASS",
+                   "execution": {}, "acceptance": {}, "evidence": {}}],
+        "run_quality": with_requirements,
+    }, ensure_ascii=False), encoding="utf-8")
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+    assert "PRD 条目 75%" in report
+
+    # 没有声明 traceability 的旧 summary 不出现空行。
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    (legacy_dir / "summary.json").write_text(json.dumps({
+        "run_id": "legacy-test",
+        "cases": [{"case_id": "TC1", "title": "t", "verdict": "PASS",
+                   "execution": {}, "acceptance": {}, "evidence": {}}],
+        "run_quality": _QUALITY,
+    }, ensure_ascii=False), encoding="utf-8")
+    legacy_report = render_summary(legacy_dir).read_text(encoding="utf-8")
+    # badge 里不带条目占比、覆盖率表也不出现"PRD 条目"行。
+    assert "· PRD 条目" not in legacy_report
+    assert "<td>PRD 条目</td>" not in legacy_report
+
+
+def test_ui_report_reads_run_quality_json_when_summary_lacks_it(tmp_path: Path):
+    """旧 summary 没有 run_quality 时,从同目录 run_quality.json 回填。"""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "summary.json").write_text(json.dumps({
+        "run_id": "fallback-test",
+        "cases": [{"case_id": "TC1", "title": "t", "verdict": "PASS",
+                   "execution": {}, "acceptance": {}, "evidence": {}}],
+    }, ensure_ascii=False), encoding="utf-8")
+    (run_dir / "run_quality.json").write_text(
+        json.dumps(_QUALITY, ensure_ascii=False), encoding="utf-8")
+
+    report = render_summary(run_dir).read_text(encoding="utf-8")
+
+    assert "85.5 / 100 · B" in report
+    assert "失败归因" in report

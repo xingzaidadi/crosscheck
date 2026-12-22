@@ -119,6 +119,25 @@ def test_plan_report_row_maps_passed_with_executed_actions():
     assert row["acceptance"]["coverage"] == 1.0
 
 
+def test_plan_report_row_backfills_trace_from_evidence_data():
+    """未显式传 trace_rel 时,必须从 evidence.data 里的 trace.json 回填,
+    否则 run_quality 会把已执行用例算成缺少 trace 证据。"""
+    raw = RawCase(name="TC01 查询", steps_text="查询订单", expected_text="显示“订单列表”")
+    plan = build_case_plans([raw], "https://example.test")[0]
+    row = plan_report_case(plan, raw, {
+        "status": "PASSED",
+        "execution": {"status": "PASSED", "actions": [], "assertions": []},
+    }, evidence={"screenshots": [], "data": ["cases/001-TC01/api-events.json",
+                                              "cases/001-TC01/trace.json"],
+                 "missing": []})
+    assert row["evidence"]["trace"] == "cases/001-TC01/trace.json"
+    plain = plan_report_case(plan, raw, {
+        "status": "PASSED",
+        "execution": {"status": "PASSED", "actions": [], "assertions": []},
+    }, evidence={"data": ["cases/001-TC01/api-events.json"]})
+    assert plain["evidence"]["trace"] == ""
+
+
 def test_expected_lines_are_not_compiled_into_actions():
     raw = RawCase(name="TC01 页签切换", steps_text="1. 进入列表页\n2. 切换到全部页签",
                   expected_text="1. 页签切换成功\n2. 切换页签保留筛选条件\n3. 勾选状态清空")

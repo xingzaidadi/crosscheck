@@ -117,9 +117,12 @@ def test_list_split_oracles_keep_exec_shape():
 
 
 def test_strict_operators_are_the_gate():
-    # 文件内容算子带明确预期值,同样可以单独判绿;sheet_exists 只证明存在,不作门禁。
+    # 文件内容算子带明确预期值,同样可以单独判绿;sheet_exists/columns_contains
+    # 只证明"存在/出现",不作门禁。
     assert STRICT_OPERATORS == {"equals", "not_equals", "matches", "gte", "lte", "in",
-                                "columns_equals", "rows_equals", "cell_equals"}
+                                "columns_equals", "columns_count_equals",
+                                "rows_equals", "rows_equals_page_total",
+                                "cell_equals"}
     case = minimal_case(oracles=[
         {"id": "A-1", "subject": "估算名称", "operator": "equals",
          "expected": "测试", "proof": "ui"},
@@ -187,6 +190,32 @@ def test_validate_v2_rejects_unknown_step_action():
 def test_validate_v2_rejects_fill_without_value():
     case = minimal_case(steps=[{"action": "fill", "target": "估算名称"}])
     assert any("step fill requires" in e for e in validate_v2(case)), validate_v2(case)
+
+
+def _api_field_case(exec_shape):
+    return minimal_case(oracles=[{
+        "id": "api-1", "subject": "订单总数", "operator": "equals",
+        "expected": 3, "proof": "api", "source": "接口返回总数",
+        "exec": exec_shape,
+    }])
+
+
+def test_validate_v2_rejects_api_field_using_path_as_interface_scope():
+    """api_field 的 path 是 JSON 字段路径;接口范围写成 path 会在执行期变成
+    INCONCLUSIVE,必须在校验期就拒绝并指出正确写法。"""
+    case = _api_field_case({"kind": "api_field", "method": "GET",
+                            "path": "/api/orders", "field_path": "total", "value": 3})
+    errors = validate_v2(case)
+    assert errors, "api_field 用 path 声明接口范围必须在校验期拒绝"
+    assert any("api_field" in e and "path_template" in e and "field_path" in e
+               for e in errors), errors
+
+
+def test_validate_v2_accepts_api_field_with_path_template_and_field_path():
+    case = _api_field_case({"kind": "api_field", "method": "GET",
+                            "path_template": "/api/orders", "field_path": "total",
+                            "value": 3})
+    assert validate_v2(case) == []
 
 
 # ── loading compiled cases ──────────────────────────────────────────

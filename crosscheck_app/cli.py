@@ -222,6 +222,10 @@ def build_parser() -> argparse.ArgumentParser:
     case_run.add_argument("--write-scope")
     case_run.add_argument("--no-persist", action="store_true")
     case_run.add_argument("--no-session-refresh", action="store_true")
+    case_run.add_argument("--min-strict-ratio", type=float, default=None,
+                          help="严格断言占比下限 0~1;低于阈值整轮判 FAILED(写 summary.quality_gate)")
+    case_run.add_argument("--repeat", type=int, default=None,
+                          help="同一批用例重复执行轮数 1~20;跨轮 verdict 不一致记为 flaky")
 
     compile_case = sub.add_parser("case-compile", help="把散文用例确定性编译为 v2 steps/oracles")
     compile_case.add_argument("--cases", required=True, help="xlsx/csv/json/yaml 散文用例")
@@ -229,6 +233,80 @@ def build_parser() -> argparse.ArgumentParser:
     compile_case.add_argument("--workspace", default="workspace")
     compile_case.add_argument("--out", help="编译报告目录")
     compile_case.add_argument("--cases-out", dest="cases_out", help="编译后 v2 yaml 输出目录")
+    compile_case.add_argument("--source", action="append", default=[],
+                              help="前端源码路径(可重复):抽出选择器绑定并写进编译步骤")
+    compile_case.add_argument("--llm", action="store_true",
+                              help="启用 LLM 编译 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
+    compile_case.add_argument("--proposals", help="人工复核后的提案文件,离线应用")
+
+    case_gen = sub.add_parser("case-gen", help="散文用例 → 工具可执行的 v2 结构化用例(PageProfile 驱动)")
+    case_gen.add_argument("--cases", required=True, help="xlsx/csv/json 用例文件")
+    case_gen.add_argument("--profile", required=True, help="页面模型 YAML(路由/页签/列名/控件/夹具)")
+    case_gen.add_argument("--out", required=True, help="结构化用例输出目录")
+    case_gen.add_argument("--only", help="只生成指定 case_id,逗号分隔")
+    case_gen.add_argument("--quiet", action="store_true")
+
+    oracle_autogen = sub.add_parser("oracle-autogen", help="用例预期文本 → 结构化 Oracle 候选(候选态,人审晋级)")
+    oracle_autogen.add_argument("--suite", required=True)
+    oracle_autogen.add_argument("--workspace")
+    oracle_autogen.add_argument("--llm", action="store_true",
+                                help="开档位B(需 workspace 注册 oracle_extractor,默认降级A)")
+    oracle_autogen.add_argument("--from-snapshot", dest="from_snapshot",
+                                help="从候选快照报告可复现晋级(只从快照写回,不重调模型)")
+    oracle_autogen.add_argument("--promote", action="append", default=[],
+                                help="人审晋级的 case_key/case_id(可多次)")
+    oracle_autogen.add_argument("--output", default="oracle-autogen.json")
+
+    adversarial_gen = sub.add_parser("adversarial-gen", help="契约/约束 → 负向用例(必填/枚举/类型/状态机)")
+    adversarial_gen.add_argument("--contract", help="contract-ingest 产出的契约 JSON")
+    adversarial_gen.add_argument("--constraints", help="字段约束 JSON(column/required/enum/type)")
+    adversarial_gen.add_argument("--out", help="负向用例 JSON 输出路径")
+    adversarial_gen.add_argument("--cases-out", dest="cases_out", help="负向 v2 用例目录(可选)")
+
+    case_review = sub.add_parser("case-review", help="人工复核用例并写回 human_verified 审批")
+    case_review.add_argument("--cases", required=True, help="用例目录或文件")
+    case_review.add_argument("--accept", action="append", default=[], help="通过并写 human_verified 的 case_id")
+    case_review.add_argument("--reject", action="append", default=[], help="驳回的 case_id")
+    case_review.add_argument("--reviewer", default="", help="复核人")
+    case_review.add_argument("--note", default="")
+    case_review.add_argument("--output", help="复核报告输出路径")
+
+    ai_casegen = sub.add_parser("ai-casegen", help="AI 起草用例(带护栏,只产出待人工确认的草案)")
+    ai_casegen.add_argument("--cases", required=True)
+    ai_casegen.add_argument("--profile", required=True)
+    ai_casegen.add_argument("--out", required=True)
+    ai_casegen.add_argument("--only")
+    ai_casegen.add_argument("--llm", action="store_true",
+                            help="启用 LLM 起草 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
+    ai_casegen.add_argument("--model", default="")
+    ai_casegen.add_argument("--quiet", action="store_true")
+
+    generate_and_run = sub.add_parser("generate-and-run", help="一键闭环:生成 → 审计 → 执行 → 报告")
+    generate_and_run.add_argument("--url", required=True)
+    generate_and_run.add_argument("--cases", required=True)
+    generate_and_run.add_argument("--profile", required=True)
+    generate_and_run.add_argument("--workspace", default="workspace")
+    generate_and_run.add_argument("--source", action="append", default=[], help="前端源码路径(可重复)")
+    generate_and_run.add_argument("--out")
+    generate_and_run.add_argument("--run-id")
+    generate_and_run.add_argument("--only")
+    generate_and_run.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                                  help="写操作默认放开;--no-allow-write 显式关闭")
+    generate_and_run.add_argument("--read-only", action="store_true", help="显式关闭写操作")
+    generate_and_run.add_argument("--min-strict-ratio", type=float, default=None)
+    generate_and_run.add_argument("--repeat", type=int, default=None)
+    generate_and_run.add_argument("--headed", action="store_true")
+
+    golden_regression = sub.add_parser("golden-regression", help="金标回归集:case-audit + casegen + 验收趋势")
+    golden_regression.add_argument("--workspace", default="workspace")
+    golden_regression.add_argument("--out")
+    golden_regression.add_argument("--history")
+    golden_regression.add_argument("--execute", action="store_true")
+
+    case_feedback = sub.add_parser("case-feedback", help="执行失败归因回流到用例 issues")
+    case_feedback.add_argument("--cases", required=True)
+    case_feedback.add_argument("--run", required=True)
+    case_feedback.add_argument("--out")
 
     ui_onboard = sub.add_parser("ui-onboard", help="用系统信息生成 profile、UI 应用模型和接入任务")
     ui_onboard.add_argument("--workspace", default="workspace")
@@ -237,6 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     ui_onboard.add_argument("--cases", required=True)
     ui_onboard.add_argument("--login-mode", choices=["manual", "credential"], default="manual")
     ui_onboard.add_argument("--role", action="append", default=[])
+    ui_onboard.add_argument("--source", action="append", default=[],
+                            help="前端源码路径(可重复):用于生成 PageProfile 草稿")
     ui_onboard.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
                            help="写操作默认放开;--no-allow-write 显式关闭")
     ui_onboard.add_argument("--cleanup")
@@ -593,19 +673,57 @@ def dispatch(args: argparse.Namespace) -> int:
         values = _forward(args, ["cases", "url", "workspace", "only", "role", "session", "site", "run_id",
                                  "max_steps", "workers", "browser", "profiles", "headed",
                                  "plan_only", "compiled", "write_scope",
-                                 "no_persist", "no_session_refresh"])
+                                 "no_persist", "no_session_refresh",
+                                 "min_strict_ratio", "repeat"])
         values.extend(_write_flags(args))
         for source in args.source or []:
             values.extend(["--source", source])
         return _run("scripts/case_run.py", values)
     if args.command == "case-compile":
-        return _run("scripts/case_compile.py", _forward(args, ["cases", "url", "workspace",
-                                                               "out", "cases_out"]))
+        values = _forward(args, ["cases", "url", "workspace", "out", "cases_out",
+                                 "llm", "proposals"])
+        for source in args.source or []:
+            values.extend(["--source", source])
+        return _run("scripts/case_compile.py", values)
+    if args.command == "case-gen":
+        return _run("scripts/casegen.py", _forward(args, ["cases", "profile", "out", "only", "quiet"]))
+    if args.command == "oracle-autogen":
+        values = _forward(args, ["suite", "workspace", "llm", "from_snapshot", "output"])
+        for case_id in args.promote:
+            values.extend(["--promote", str(case_id)])
+        return _run("scripts/oracle_autogen.py", values)
+    if args.command == "adversarial-gen":
+        return _run("scripts/adversarial_gen.py",
+                    _forward(args, ["contract", "constraints", "out", "cases_out"]))
+    if args.command == "case-review":
+        values = _forward(args, ["cases", "reviewer", "note", "output"])
+        for case_id in args.accept:
+            values.extend(["--accept", str(case_id)])
+        for case_id in args.reject:
+            values.extend(["--reject", str(case_id)])
+        return _run("scripts/case_review.py", values)
+    if args.command == "ai-casegen":
+        return _run("scripts/ai_casegen.py",
+                    _forward(args, ["cases", "profile", "out", "only", "llm", "model", "quiet"]))
+    if args.command == "generate-and-run":
+        values = _forward(args, ["url", "cases", "profile", "workspace", "out", "run_id",
+                                 "only", "min_strict_ratio", "repeat", "headed"])
+        values.extend(_write_flags(args))
+        for source in args.source or []:
+            values.extend(["--source", source])
+        return _run("scripts/generate_and_run.py", values)
+    if args.command == "golden-regression":
+        return _run("scripts/golden_regression.py",
+                    _forward(args, ["workspace", "out", "history", "execute"]))
+    if args.command == "case-feedback":
+        return _run("scripts/case_feedback.py", _forward(args, ["cases", "run", "out"]))
     if args.command == "ui-onboard":
         values = _forward(args, ["workspace", "system", "url", "cases", "login_mode", "cleanup"])
         values.extend(_write_flags(args))
         for role in args.role:
             values.extend(["--role", role])
+        for source in args.source or []:
+            values.extend(["--source", source])
         return _run("scripts/ui_onboard.py", values)
     if args.command == "ui-assets":
         return _run("scripts/ui_assets.py", args.arguments)

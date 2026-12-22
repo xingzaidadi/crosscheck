@@ -6,11 +6,45 @@
 - Chromium 缺失：执行 `python -m playwright install chromium`，然后再次运行 `crosscheck doctor`。
 - 先运行 `crosscheck demo --workspace <目录>`；本地演示失败时不要接真实系统。
 
+## Windows 路径过长
+
+- 报 `FileNotFoundError` / `OSError [WinError 206] 文件名或扩展名太长`：工作区或证据目录
+  总长超过 Windows 传统上限 260。`case-run` / `agent-test` 会在开跑前做路径预算检查，
+  越线直接返回 `ENV_ERROR` 并列出最深的那条路径，不会等到写证据时才崩。
+- 处理：把 `--workspace`（或 `VTA_WORKSPACE`）指向更短目录，例如 `C:\vta` 或 `%TEMP%\vta`，
+  不要放在云盘同步目录、任务产物目录等长前缀下。用例号越长，`reports/agent-tests/<run_id>/evidence`
+  下的证据路径也越长。
+- 路径接近上限但未越线时只提示不阻断，`summary.json` 里的 `path_budget` 会记录最深的几条路径。
+
+## 门禁判 FAILED 但用例本身看起来都过了
+
+- 整轮 `status == "FAILED"` 且 `summary.quality_gate.status == "FAILED"`：触发了
+  `--min-strict-ratio`。按 `quality_gate.message` 把弱断言（`contains` / `exists` 等）
+  改成严格算子，或补可判定的验收断言；也可以调低阈值或去掉该参数。
+- 整轮 `status` 看起来正常但 `summary.stability.flaky_count > 0`：`--repeat` 多轮
+  执行时同一用例跨轮结论不一致，`stability.flaky` 里列出了各轮 verdict 和
+  证据子目录 `cases/<case_id>/round-<n>`，按现场判断是偶发还是被测系统不稳定。
+
+## 运行质量分覆盖率里的 "PRD 条目" 行不出现
+
+- 只有 v2 用例声明了 `traceability.requirements` 才会统计并渲染该行；未声明时
+  `requirements.total == 0`，Markdown/HTML 都不显示空行。
+
 ## 登录失效
 
 - 删除对应 workspace 下 `.auth/<site>.json` 后重新执行登录。
 - SSO/MFA/验证码使用 `login.mode: manual`，不得把 Token、密码或 Cookie 粘贴到对话或套件文件。
+- 简单账密页报"缺少凭据"时三选一：在 `credentials.yaml` 配 `sites.<site>`；用
+  `VTA_CRED_<SITE>__<KEY>` 环境变量注入（不落盘，优先级更高）；或改 `login.mode: manual` 人工登一次。
 - 若登录后仍被打回登录页，检查 `liveness_url` 和 `logged_in_selector`。
+
+## 导出文件断言失败
+
+- 报文"下载文件不存在"：确认步骤里有 `download` 动作且真的触发了下载，或给断言显式写 `file`。
+- "表头列数不一致"：工作簿末尾的空格式列会被裁掉，先核对表头实际有内容的列数。
+- "表头缺少字段"：`columns_contains` 是辅助证据，不单独判绿；要当门禁请写 `columns_equals`
+  全列清单或 `columns_count_equals` 列数。
+- "数据行数不一致"：`rows_equals` 不含表头行，`row` 指定表头所在行（默认第 1 行）。
 
 ## UI 找不到元素
 

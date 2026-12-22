@@ -36,10 +36,12 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
     cases_out.mkdir(parents=True, exist_ok=True)
     # 前端源码 → 选择器绑定:编译期直接写进步骤,执行端无需再猜标签。
     bindings: list[dict] = []
+    unresolved_labels: list[dict] = []
     if sources:
         from core.source_bindings import extract_bindings
         extracted = extract_bindings(list(sources))
         bindings = extracted["bindings"]
+        unresolved_labels = list(extracted.get("unresolved_labels") or [])
     issue_counts: collections.Counter = collections.Counter()
     rows = []
     ledgers: list[dict] = []
@@ -109,6 +111,8 @@ def run(cases_file: Path, url: str, out: Path, cases_out: Path,
         "invalid_cases": invalid,
         "ui_bindings": len(bindings),
         "ui_binding_steps": binding_steps,
+        "ui_binding_gaps": {"count": len(unresolved_labels),
+                            "items": unresolved_labels[:20]},
         "issue_counts": dict(issue_counts.most_common()),
         "expectations": aggregate_expectation_ledgers(ledgers),
         "cases": rows,

@@ -77,6 +77,28 @@ crosscheck test --cases .\cases\orders.xlsx `
 结果严格区分：`PASSED`、`FAILED`、`BLOCKED`、`AUTH_REQUIRED`、`ENV_ERROR`、
 `NEEDS_INPUT` 和 `PLANNED`。未执行的用例进入 `not_covered`，不计为通过。
 
+## 执行期门禁与稳定性
+
+两条执行链（散文用例 `case-run` 与编译用例 `case-run --compiled`）共用两个参数：
+
+- `--min-strict-ratio 0~1`：本轮严格断言占比低于阈值时，整轮 `status` 判 `FAILED`，
+  门禁详情写入 `summary.quality_gate`（`threshold` / `ratio` / `strict` / `weak` /
+  `status` / `message`）。用例自身的 `verdict` 不被篡改，仍可看到每条用例的真实结论。
+  严格断言 = `equals` / `not_equals` / `matches` / `gte` / `lte` / `in` /
+  `columns_equals` / `columns_count_equals` / `rows_equals` /
+  `rows_equals_page_total` / `cell_equals`；`contains` / `exists` 等弱断言不计入。
+  没有任何可统计的断言同样不放行。
+- `--repeat N`（1~20，默认 1）：同一批用例重复执行 N 轮，每轮有独立 `run_id`
+  （第 2 轮起带 `-r2` 后缀）和独立证据子目录（`cases/<case_id>/round-2`，
+  散文用例为 `cases/<序号>-<case_id>/round-2`）。跨轮 `verdict` 不一致的用例
+  写入 `summary.stability.flaky`（`case_id` 与各轮 `verdicts`），
+  `flaky_count > 0` 时 `run_quality` 扣分（每条 3 分，封顶 10 分）。
+
+`run_quality` 的覆盖率中新增 `requirements`：v2 用例 `traceability.requirements`
+里的 PRD 条目只有落到"已执行且可判定"的用例才算覆盖，未覆盖条目写入
+`findings`，Markdown/HTML 汇总页的覆盖率表在声明了 traceability 时显示
+"PRD 条目"行。
+
 ## 用例建议
 
 用户可以只提供业务用例，不需要另外解释模块、角色、流程和风险。若用例

@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.case_source import read_cases  # noqa: E402
 from core.casegen import PageProfile, generate_all, report, write_outputs  # noqa: E402
+from core.provenance import git_commit  # noqa: E402
 
 
 def main() -> int:
@@ -39,7 +40,8 @@ def main() -> int:
     if args.only:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         raws = [raw for raw in raws if raw.case_id in wanted]
-    results = generate_all(raws, profile)
+    results = generate_all(raws, profile, source_file=str(Path(args.cases)),
+                           commit=git_commit(ROOT))
     written = write_outputs(results, args.out)
     summary = report(results)
     if not args.quiet:
@@ -48,6 +50,10 @@ def main() -> int:
             "by_status": summary["by_status"],
             "by_issue": summary["by_issue"],
             "data_blocked": {key: len(value) for key, value in summary["data_blocked"].items()},
+            "oracles_total": summary["oracles_total"],
+            "strict_oracles_total": summary["strict_oracles_total"],
+            "strict_ratio": summary["strict_ratio"],
+            "cases_with_strict_oracles": summary["cases_with_strict_oracles"],
             "out": str(Path(args.out).resolve()),
         }, ensure_ascii=False, indent=2))
     return 0

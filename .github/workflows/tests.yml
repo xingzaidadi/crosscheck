@@ -11,6 +11,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     runs-on: ${{ matrix.os }}
+    env:
+      # 打开脚本式用例门禁:113 个 "打印+assert+__main__" 的 test_*.py 由
+      # tests/test_script_gates.py 逐个以子进程执行,避免脚本门禁在 CI 被静默跳过。
+      VTA_RUN_SCRIPT_GATES: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,12 +25,28 @@ jobs:
       - run: python -m pip install -r requirements.lock
       - run: python -m playwright install chromium
       - run: python run_tests.py --coverage
+      # P1~P3 显式回归门禁:源码绑定/缺口落盘、用例模板、评分与失败归因、
+      # 依赖版本一致性,以及本地浏览器+登录+UI/API/SQLite 的端到端链路。
+      # 这些单测虽已被下面的 pytest 全量收集,单独列一步保证"红了立刻定位"。
+      - run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_source_bindings.py
+          tests/test_source_gaps.py
+          tests/test_case_evidence.py
+          tests/test_case_templates.py
+          tests/test_run_quality.py
+          tests/test_path_limits.py
+          tests/test_requirements_consistency.py
+          tests/test_local_execution_e2e.py
+          --junitxml=gate-results.xml
       - run: python -m pytest -q --junitxml=test-results.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: pytest-results-${{ matrix.os }}-${{ matrix.python-version }}
-          path: test-results.xml
+          path: |
+            test-results.xml
+            gate-results.xml
       - run: python -m coverage combine
       # 覆盖率门禁分阶段抬升:55(旧)→65(本阶段)→目标 80。
       # 抬满 80 需先补齐 UI/stage 层测试,避免一次性红构建;见 scorecard autobuild/coverage 维度。
@@ -36,6 +56,14 @@ jobs:
       - run: python -m pip_audit -r requirements.lock --strict
       - run: python -m bandit -r core adapters db scripts -lll
       - run: python scripts/acceptance_matrix.py
+      # P1-8 金标回归:CI 无本机 workspace(被 gitignore),只跑仓库内 compiled 金标集
+      # supplier-risk;pass_rate 无已记录 summary 时保持 null,不臆造。
+      - run: python scripts/golden_regression.py --workspace workspace --out golden-out --set supplier-risk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: golden-regression-${{ matrix.os }}-${{ matrix.python-version }}
+          path: golden-out/golden-regression.json
       - run: python scripts/verify_distribution.py --skip-demo
       - run: python tests/test_local_demo.py
       # 机器实测产出成熟度计分卡(分数不再靠人写文档),作为 CI 工件留存

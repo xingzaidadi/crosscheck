@@ -38,6 +38,9 @@ CHECKS = [
     ("P2-16", "Binding lifecycle drift and external adapters", "tests/test_gap_closures.py"),
     ("P2-17", "UI-first readiness and file evidence", "tests/test_ui_first.py"),
     ("P2-18", "Evidence sufficiency by test objective", "tests/test_evidence_sufficiency.py"),
+    ("P2-19", "Golden regression sets and trend", "tests/test_p2_closures.py"),
+    ("P2-20", "One-shot generate-and-run closure", "tests/test_p2_closures.py"),
+    ("P2-21", "Failure attribution feedback into case issues", "tests/test_p2_closures.py"),
 ]
 
 

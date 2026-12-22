@@ -458,12 +458,14 @@ def login_manually(profile: Profile, session_file: str | None = None,
 
 def ensure_session(profile: Profile, creds: dict | None = None, *,
                    force: bool = False, check: bool = True,
-                   session_file: str | None = None) -> str:
+                   session_file: str | None = None,
+                   headless: bool = False) -> str:
     """
     确保有可用登录态,返回 session 文件路径。
       - 已有且存活 → 直接复用;
       - force 或已失效 → 按 mode 重登(A 人工 / B 声明式);
     session_file 可指定(多角色:每角色一份登录态);默认用 profile.session_file。
+    headless=True 时凭据登录不开可见窗口(自动化跑批不应弹浏览器)。
     """
     session_file = session_file or profile.session_file
     metadata = session_metadata(session_file)
@@ -484,7 +486,10 @@ def ensure_session(profile: Profile, creds: dict | None = None, *,
         missing = missing_credential_keys(profile.login.steps, creds, site=profile.credential_site)
         if missing:
             raise LoginError(_missing_credential_message(missing, profile.credential_site))
-    fn(profile, creds, session_file)
+        # 凭据登录可以无头执行:自动化跑批不让浏览器窗口弹出/抢占焦点。
+        _credential_login(profile, creds, session_file, headless=headless)
+    else:
+        fn(profile, creds, session_file)
 
     if check and not _check_live(profile, session_file):
         raise LoginError("登录后存活性校验未通过:确认 login_url / liveness_url / "

@@ -6,6 +6,9 @@
 本模块吃 ``ui_actions`` 下载产物（xlsx/xlsm/csv），按 oracle 的 ``check`` 判定：
 
 - ``columns_equals``  表头（默认第 1 行）逐列相等；expected 为列表
+- ``columns_count_equals`` 表头列数相等；expected 为整数（列名清单较长的用例可先验数量）
+- ``columns_contains`` 表头包含指定列；expected 为列名/片段列表（子串双向匹配）
+- ``columns_excludes`` 表头不得包含指定列；expected 为列名/片段列表（敏感字段不外泄）
 - ``rows_equals``     数据行数（int，不含表头）或整表数据（列表的列表）
 - ``sheet_exists``    工作表存在；expected 为名称或名称列表
 - ``cell_equals``     单元格相等；oracle 给 ``cell``（如 ``A1``）与 ``sheet``
@@ -21,9 +24,13 @@ from pathlib import Path
 from typing import Any
 
 SUPPORTED_SUFFIXES = {".xlsx", ".xlsm", ".csv"}
-CHECKS = {"columns_equals", "rows_equals", "sheet_exists", "cell_equals"}
-# sheet_exists 只证明"工作表存在"，与 exists 同类，不能单独判绿；其余带明确预期值。
-STRICT_CHECKS = CHECKS - {"sheet_exists"}
+CHECKS = {"columns_equals", "columns_count_equals", "columns_contains",
+          "columns_excludes", "rows_equals", "rows_equals_page_total",
+          "sheet_exists", "cell_equals"}
+# 门禁口径与 case_v2.STRICT_OPERATORS 保持一致:sheet_exists/columns_contains/
+# columns_excludes 只证明"存在/不出现",与 contains、exists 同类,作辅助证据,
+# 不能单独把用例判绿。
+STRICT_CHECKS = CHECKS - {"sheet_exists", "columns_contains", "columns_excludes"}
 
 
 class FileOracleError(ValueError):
@@ -150,16 +157,76 @@ def evaluate_file_oracle(oracle: dict, files: dict[str, str] | None = None) -> d
     else:
         table = next(iter(tables.values()), [])
 
+    if check in {"columns_equals", "columns_count_equals", "columns_contains",
+                 "columns_excludes"}:
+        header_row = int(shape.get("row") or 1)
+        header = [_text(value) for value in (table[header_row - 1] if len(table) >= header_row else [])]
+        # 工作簿常把空列渲染到格式末尾;尾部空单元格不是字段,去掉再判定。
+        while header and not header[-1]:
+            header.pop()
+        # 列数断言回报实际列数;列名断言回报表头本身。
+        row["actual"] = len(header) if check == "columns_count_equals" else header
+
     if check == "columns_equals":
         if not isinstance(expected, list) or not expected:
             return {**row, "message": "columns_equals 需要 expected 列表"}
-        header_row = int(shape.get("row") or 1)
-        header = [_text(value) for value in (table[header_row - 1] if len(table) >= header_row else [])]
-        row["actual"] = header
         wanted = [_text(value) for value in expected]
         if header == wanted:
             return {**row, "passed": True, "message": f"{len(wanted)} 列表头匹配"}
         return {**row, "message": f"表头不一致: 预期 {wanted} 实际 {header}"}
+
+    if check == "columns_count_equals":
+        if isinstance(expected, bool) or expected in (None, ""):
+            return {**row, "message": "columns_count_equals 需要 expected（列数）"}
+        try:
+            wanted_count = int(expected)
+        except (TypeError, ValueError):
+            return {**row, "message": f"columns_count_equals 的 expected 不是列数: {expected!r}"}
+        if len(header) == wanted_count:
+            return {**row, "passed": True, "message": f"表头列数 {wanted_count} 匹配"}
+        return {**row, "message": f"表头列数不一致: 预期 {wanted_count}, 实际 {len(header)}"}
+
+    if check == "columns_contains":
+        wanted = expected if isinstance(expected, list) else [expected]
+        wanted = [_text(value) for value in wanted if _text(value)]
+        if not wanted:
+            return {**row, "message": "columns_contains 需要 expected（列名或片段）"}
+        missing = [term for term in wanted
+                   if not any(term in cell or (len(cell) >= 2 and cell in term) for cell in header)]
+        if not missing:
+            return {**row, "passed": True, "message": f"{len(wanted)} 个表头字段均存在"}
+        return {**row, "message": f"表头缺少字段: {missing}; 实际 {header}"}
+
+    if check == "columns_excludes":
+        wanted = expected if isinstance(expected, list) else [expected]
+        wanted = [_text(value) for value in wanted if _text(value)]
+        if not wanted:
+            return {**row, "message": "columns_excludes 需要 expected（不得出现的列名）"}
+        present = [term for term in wanted
+                   if any(term in cell or (len(cell) >= 2 and cell in term) for cell in header)]
+        if not present:
+            return {**row, "passed": True, "message": f"{len(wanted)} 个禁止字段均未导出"}
+        return {**row, "message": f"表头不应包含字段: {present}; 实际 {header}"}
+
+    if check == "rows_equals_page_total":
+        # "导出条数=查询结果数":文件是证据,期望值来自页面"共 N 条"。
+        # 页面没量测到总数属于无法判定,不能冒充 PASS 也不能冒充 FAIL。
+        header_row = int(shape.get("row") or 1)
+        data = table[header_row:]
+        data = [line for line in data if any(_text(value) for value in line)]
+        page_total = (files or {}).get("page_total")
+        try:
+            total = int(page_total) if page_total not in (None, "") else None
+        except (TypeError, ValueError):
+            total = None
+        row["actual"] = {"rows": len(data), "page_total": total}
+        if total is None:
+            return {**row, "passed": None,
+                    "message": "页面未能量测『共 N 条』,无法核对导出行数"}
+        if len(data) == total:
+            return {**row, "passed": True,
+                    "message": f"导出行数 {total} 与查询结果数一致"}
+        return {**row, "message": f"导出行数不一致: 查询结果共 {total} 条, 导出 {len(data)} 行"}
 
     if check == "rows_equals":
         if isinstance(expected, bool) or expected in (None, ""):

@@ -10,13 +10,16 @@ from typing import Any
 V2_REQUIRED = {"schema_version", "case_id", "title", "traceability", "intent", "preconditions", "action", "oracles"}
 ORACLE_PROOFS = {"ui", "api", "db", "event", "manual"}
 # 文件内容算子(download_file):导出类用例对下载产物的列头/行数/工作表/单元格做断言。
-FILE_OPERATORS = {"columns_equals", "rows_equals", "sheet_exists", "cell_equals"}
+FILE_OPERATORS = {"columns_equals", "columns_count_equals", "columns_contains",
+                  "columns_excludes", "rows_equals", "rows_equals_page_total",
+                  "sheet_exists", "cell_equals"}
 ORACLE_OPERATORS = {"equals", "not_equals", "contains", "exists", "matches", "gte", "lte", "in"} | FILE_OPERATORS
 # Only these operators may turn a run green. Weak checks (contains/exists) stay
 # as auxiliary evidence; a case with none of these is INCONCLUSIVE, not PASS.
 # sheet_exists 与 exists 同类(只证明"存在"),不作门禁;其余文件算子带明确预期值。
 STRICT_OPERATORS = {"equals", "not_equals", "matches", "gte", "lte", "in",
-                    "columns_equals", "rows_equals", "cell_equals"}
+                    "columns_equals", "columns_count_equals",
+                    "rows_equals", "rows_equals_page_total", "cell_equals"}
 STEP_ACTIONS = {"page", "click", "fill", "select", "search_select", "date", "press",
                 "switch_tabs", "go_to_page", "select_first_row", "open_first_record",
                 "expand_row", "prepare_filter", "filter", "check", "uncheck", "hover",
@@ -129,6 +132,16 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
             errors.append(f"unsupported oracle operator: {oracle.get('operator')}")
         if not oracle.get("subject"):
             errors.append(f"oracle subject is required: {oid}")
+        # api_field 的 path 是 JSON 字段路径;接口范围也写 path 会让执行期把它当
+        # 字段路径去取值,必然 INCONCLUSIVE。这里把歧义挡在校验期,并给出正确写法。
+        exec_shape = oracle.get("exec")
+        if (isinstance(exec_shape, dict)
+                and str(exec_shape.get("kind") or "") == "api_field"
+                and "path" in exec_shape):
+            errors.append(
+                f"oracle {oid}: api_field 的 path 是 JSON 字段路径,接口范围请用 "
+                f"path_template,字段路径请用 field_path"
+                f"(如 path_template: /api/orders, field_path: data.total)")
     wait = case.get("wait") or {}
     if wait and (float(wait.get("timeout_s", 1)) <= 0 or float(wait.get("interval_s", 1)) <= 0):
         errors.append("wait timeout_s and interval_s must be positive")

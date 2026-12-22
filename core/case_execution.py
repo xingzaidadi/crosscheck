@@ -33,11 +33,15 @@ STEP_ACTION_MAP = {
     "page": lambda s: {"action": "goto",
                        "url": str(s.get("target") or s.get("value") or "")},
     # 行内按钮常与表头同名(如「状态履历」):v2 步骤可带 role,优先按角色+名称定位。
+    # row_scope:绑定阶段发现行内控件但步骤缺 row_text 的标记,带到计划里提示补行文本。
     "click": lambda s: {"action": "click", "text": str(s.get("target") or ""),
                         **({"role": str(s["role"])} if s.get("role") else {}),
                         **({"name": str(s["name"])} if s.get("name") else {}),
                         **({"selector": str(s["selector"])} if s.get("selector") else {}),
-                        **({"row_text": str(s["row_text"])} if s.get("row_text") else {})},
+                        **({"row_text": str(s["row_text"])} if s.get("row_text") else {}),
+                        **({"row_index": int(s["row_index"])}
+                           if s.get("row_index") is not None else {}),
+                        **({"row_scope": True} if s.get("row_scope") else {})},
     # 行展开(表格行 switcher 内嵌子表):target 可选,指定要展开的记录行。
     "expand_row": lambda s: {"action": "expand_row", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
@@ -305,6 +309,18 @@ def _declared_layers(oracles: list[dict] | None) -> list[str]:
     return layers
 
 
+def traceability_ids(case: dict) -> dict[str, list[str]]:
+    """v2 用例的 traceability(需求/规则/风险 ID),容忍缺省与字符串写法。"""
+    trace = case.get("traceability") if isinstance(case.get("traceability"), dict) else {}
+    ids: dict[str, list[str]] = {}
+    for key in ("requirements", "rules", "risks"):
+        values = trace.get(key) or []
+        if isinstance(values, str):
+            values = [values]
+        ids[key] = [str(item) for item in values if str(item).strip()]
+    return ids
+
+
 def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
                    confirmations: dict | None = None,
                    evidence: dict | None = None) -> dict:
@@ -388,6 +404,8 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "manual_confirmations": manual,
         "evidence": run_evidence,
         "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
+        # PRD 条目追溯:需求/规则/风险 ID 随报告走,run_quality 据此统计条目覆盖。
+        "requirements": traceability_ids(case)["requirements"],
         # 用例声明的执行层(oracle.proof 推导):与 layers 实际执行对账。
         "required_layers": _declared_layers(case.get("oracles")),
         "layers": dict(result.get("layers") or {}),

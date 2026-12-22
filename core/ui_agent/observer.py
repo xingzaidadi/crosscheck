@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.observability import observe_swallowed
+
 
 OBSERVE_JS = r"""
 () => {
@@ -139,6 +141,88 @@ def wait_for_settle(page, *, timeout_ms: int = 12000, stable_ms: int = 600,
         last_len = cur_len
         page.wait_for_timeout(poll_ms)
     return False
+
+
+class NetworkActivity:
+    """跟踪浏览器上下文里在途的 XHR/fetch 请求数。
+
+    wait_for_settle 只看可见文本是否稳定;但保存/删除类动作触发的异步接口
+    未返回前,按钮 loading 通常不改变页面文本 → 文本"稳定"过早成立 → 下一步
+    在数据回来前就执行(实测:保存接口耗时 ~1.5s,运行在响应到达前已判定失败)。
+    本类在 context 级监听 request/requestfinished/requestfailed,只统计
+    XHR/fetch,配合 wait_for_network_quiet 等请求归零并保持静默。
+    """
+
+    _TRACKED_TYPES = {"xhr", "fetch"}
+
+    def __init__(self) -> None:
+        self._inflight: dict[int, Any] = {}
+        self._attached = False
+
+    def attach(self, context) -> "NetworkActivity":
+        """挂到 Playwright BrowserContext 上;重复调用不会重复注册监听。"""
+        if self._attached or context is None:
+            return self
+        try:
+            context.on("request", self._on_request)
+            context.on("requestfinished", self._on_done)
+            context.on("requestfailed", self._on_done)
+            self._attached = True
+        except Exception as exc:
+            observe_swallowed("ui_agent.observer.NetworkActivity.attach", exc)
+        return self
+
+    @staticmethod
+    def _kind(request) -> str:
+        try:
+            return str(getattr(request, "resource_type", "") or "").lower()
+        except Exception:
+            return ""
+
+    def _on_request(self, request) -> None:
+        try:
+            if self._kind(request) in self._TRACKED_TYPES:
+                # 持有引用直到请求结束:防止对象被回收后 id 复用导致计数错乱。
+                self._inflight[id(request)] = request
+        except Exception as exc:
+            observe_swallowed("ui_agent.observer.NetworkActivity._on_request", exc)
+
+    def _on_done(self, request) -> None:
+        try:
+            self._inflight.pop(id(request), None)
+        except Exception as exc:
+            observe_swallowed("ui_agent.observer.NetworkActivity._on_done", exc)
+
+    def pending(self) -> int:
+        return len(self._inflight)
+
+    def reset(self) -> None:
+        self._inflight.clear()
+
+
+def wait_for_network_quiet(page, activity: NetworkActivity | None, *, timeout_ms: int = 8000,
+                           quiet_ms: int = 400, poll_ms: int = 100) -> bool:
+    """等 XHR/fetch 在途请求归零并持续静默 quiet_ms。
+
+    超时返回 False(调用方照常继续,不阻断),静默达成返回 True。
+    activity 为 None(未能挂上监听)时直接返回 True,保持与原行为兼容。
+    等待用参数化 poll_ms,遵守 tests/test_wait_discipline.py 的等待纪律护栏。
+    """
+    if activity is None:
+        return True
+    import time as _time
+    deadline = _time.monotonic() + timeout_ms / 1000.0
+    quiet_since = None
+    while _time.monotonic() < deadline:
+        if activity.pending() == 0:
+            if quiet_since is None:
+                quiet_since = _time.monotonic()
+            elif (_time.monotonic() - quiet_since) * 1000 >= quiet_ms:
+                return True
+        else:
+            quiet_since = None
+        page.wait_for_timeout(poll_ms)
+    return activity.pending() == 0 and quiet_since is not None
 
 
 def observe(page) -> dict[str, Any]:

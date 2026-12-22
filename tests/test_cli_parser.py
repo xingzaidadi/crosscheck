@@ -48,3 +48,28 @@ def test_main_accepts_argv_override(monkeypatch):
     monkeypatch.setattr(cli, "_run", fake_run)
     assert cli.main(["doctor"]) == 0
     assert captured["script"] == "scripts/preflight_install.py"
+
+
+def test_case_run_forwards_min_strict_ratio_and_repeat(monkeypatch):
+    """case-run 新加的 --min-strict-ratio/--repeat 必须原样转发给 scripts/case_run.py。"""
+    captured = {}
+
+    def fake_run(name, arguments):
+        captured["script"] = name
+        captured["arguments"] = arguments
+        return 0
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    argv = ["case-run", "--cases", "c.yaml", "--url", "https://x.test",
+            "--min-strict-ratio", "0.85", "--repeat", "3"]
+    assert cli.dispatch(cli.build_parser().parse_args(argv)) == 0
+    assert captured["script"] == "scripts/case_run.py"
+    args = captured["arguments"]
+    assert args[args.index("--min-strict-ratio") + 1] == "0.85"
+    assert args[args.index("--repeat") + 1] == "3"
+
+    captured.clear()
+    argv = ["case-run", "--cases", "c.yaml", "--url", "https://x.test"]
+    assert cli.dispatch(cli.build_parser().parse_args(argv)) == 0
+    assert "--min-strict-ratio" not in captured["arguments"]
+    assert "--repeat" not in captured["arguments"]

@@ -1,0 +1,50 @@
+# 幂等类模板:同一提交动作重复执行,页面条数与库内条数都不得增加。
+schema_version: 2
+case_id: TPL-IDEMPOTENT-01
+title: 重复提交同一创建请求只生成一条订单
+traceability:
+  requirements: [ORDER-CREATE-API]
+  rules: [RULE-CREATE-IDEMPOTENT]
+  risks: [RISK-DUPLICATE-ORDER]
+intent:
+  under_test: 相同幂等键的重复提交不产生重复订单
+preconditions:
+  - 订单创建使用固定幂等键 IDEM-0001
+action:
+  capability: order.create
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders
+  - action: click
+    target: 提交
+  - action: click
+    target: 提交
+oracles:
+  - id: I-001
+    subject: 列表订单行数
+    operator: equals
+    expected: 1
+    proof: ui
+    strength: strict
+    source: 重复提交后列表只出现一条
+    exec: {kind: count, selector: "#orderTable tbody tr", value: 1}
+  - id: I-002
+    subject: 数据库幂等键唯一
+    operator: equals
+    expected: 1
+    proof: db
+    strength: strict
+    source: 幂等键 IDEM-0001 只落一条
+    exec: {kind: db_scalar, db: app_test, table: orders, column: idem_key, where: "idem_key = 'IDEM-0001'", value: IDEM-0001}
+  - id: I-003
+    subject: 创建接口返回 200
+    operator: equals
+    expected: 200
+    proof: api
+    strength: strict
+    source: 重复提交返回既有记录而非 500
+    exec: {kind: api_status, method: POST, path: /api/orders, value: 200}
+risk: read_only
+wait: {}
+open_questions: []

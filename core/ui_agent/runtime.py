@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from core.observability import observe_swallowed
-from core.ui_agent.observer import observe, wait_for_settle
+from core.ui_agent.observer import (NetworkActivity, observe, wait_for_network_quiet,
+                                    wait_for_settle)
 from core.ui_agent.planner import ObservationPlanner, PlannerDecision
 from core.ui_agent.planner_facade import PlannerFacade
 from core.ui_agent.recovery import recover_and_click
@@ -74,8 +75,8 @@ def action_route(action: dict[str, Any]) -> str:
     """决定一步动作走哪条执行通道。
 
     - ``observe``:只记录页面状态;
-    - ``click``:普通文案点击走恢复式点击;带 row_text/selector 的行内点击必须
-      走 ui_actions(它支持限定到具体记录行,避免同名按钮点错行);
+    - ``click``:普通文案点击走恢复式点击;带 row_text/row_index/selector 的行内
+      点击必须走 ui_actions(它支持限定到具体记录行,避免同名按钮点错行);
     - ``replay``:ui_actions 直接回放(select/fill/expand_row 等);
     - ``structured``:ui_exec 的结构化动作(翻页/切页签等)。
     """
@@ -83,7 +84,8 @@ def action_route(action: dict[str, Any]) -> str:
     if kind == "observe":
         return "observe"
     if kind == "click":
-        if action.get("row_text") or action.get("selector"):
+        if action.get("row_text") or action.get("row_index") is not None \
+                or action.get("selector"):
             return "replay"
         return "click"
     if kind in _REPLAY_ACTIONS:
@@ -209,7 +211,7 @@ def _page_signature(page) -> dict:
     return sig
 
 
-def _settle_and_reacquire(page):
+def _settle_and_reacquire(page, activity=None):
     """点击后等待稳定,并在开新标签页时切到最新页。"""
     try:
         pause(page, WAIT.tick)
@@ -217,6 +219,7 @@ def _settle_and_reacquire(page):
         if pages and pages[-1] != page:
             page = pages[-1]
             page.wait_for_load_state("domcontentloaded", timeout=10000)
+        wait_for_network_quiet(page, activity)
         wait_for_settle(page)
     except Exception as exc:
         observe_swallowed("runtime._settle_and_reacquire", exc)
@@ -320,6 +323,9 @@ class AgentRuntime:
             page.on("requestfailed", lambda request: failed_requests.append({
                 "method": request.method, "url": request.url, "failure": str(request.failure)
             }))
+            # 跟踪在途 XHR/fetch:文本稳定不代表接口已返回(保存/删除类动作常见),
+            # 每次 settle 前先等网络静默,避免下一步在响应到达前执行。
+            activity = NetworkActivity().attach(getattr(page, "context", None))
             if page.url != plan.url:
                 if self.collector is not None:
                     self.collector.begin_step("page-load", {"action": "page", "target": plan.url})
@@ -327,6 +333,7 @@ class AgentRuntime:
             pause(page, WAIT.settle)
             # 等微前端/SPA 子应用挂载稳定后再观察,否则只能快照到"加载中"外壳(确定性、
             # 零业务;超时不阻断,照常观察)。
+            wait_for_network_quiet(page, activity)
             wait_for_settle(page)
             current_observation = observe(page)
             current_observation["screenshot"] = str(output / "before.png")
@@ -426,7 +433,7 @@ class AgentRuntime:
                 # 死胡同(如面板已打开、再点无变化)不是"假通过",只记录证据不连累整体,
                 # 与下方 line『explore 失败→BLOCKED 不 FAILED』的既有尺度一致。
                 if nav_intent:
-                    page = _settle_and_reacquire(page)
+                    page = _settle_and_reacquire(page, activity)
                     already_reached = bool(nav_key) and nav_key in reached_nav_keys
                     verdict = _verify_navigation(page, nav_before, nav_target, already_reached)
                     row["navigation_check"] = verdict
@@ -461,6 +468,7 @@ class AgentRuntime:
                 if pages and pages[-1] != page:
                     page = pages[-1]
                     page.wait_for_load_state("domcontentloaded", timeout=10000)
+                wait_for_network_quiet(page, activity)
                 wait_for_settle(page)
                 current_observation = observe(page)
                 result.page_maps.append(semantic_map(current_observation))
@@ -474,6 +482,7 @@ class AgentRuntime:
             # the failure or diagnose the application itself.
             try:
                 pause(page, WAIT.micro)
+                wait_for_network_quiet(page, activity)
                 current_observation = observe(page)
                 result.observations.append(current_observation)
                 result.page_maps.append(semantic_map(current_observation))

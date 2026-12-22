@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import re
 
+from core.file_expectations import file_oracles, unparsed_file_expectations
+from core.oracle_kinds import HTTP_RE as HTTP, KIND_MAP as _KIND_MAP
 from core.ui_test_intake import _normalize_quotes, build_ui_intent
 
-HTTP = re.compile(r"\b(GET|POST|PUT|DELETE|PATCH)\s+(/[^\s，。；]+)", re.I)
 API_HINT = re.compile(
     r"接口(?:调用|请求|返回)|请求参数|返回数据|响应(?:结构|数据)|状态变为|状态更新为|status\s*="
     r"|返回\s*(?:true|false|\{|[A-Za-z][A-Za-z0-9_]*\s*结构|字段)|必含字段", re.I)
@@ -47,26 +48,8 @@ FIELD_LIST = re.compile(r"(?:必含字段|返回字段|响应字段)\s*[：:]\s*
 BRACE_FIELDS = re.compile(r"返回\s*[（(]?\s*\{([^{}]+)\}")
 FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
-_KIND_MAP = {
-    "visibility": ("exists", "ui", "L1"),
-    "field_value_equals": ("equals", "ui", "L2"),
-    "formula_equals": ("equals", "ui", "L2"),
-    "count": ("equals", "ui", "L1"),
-    "list_total": ("equals", "ui", "L1"),
-    "page_size": ("equals", "ui", "L1"),
-    "pagination_page": ("equals", "ui", "L1"),
-    "selected_row_count": ("equals", "ui", "L1"),
-    "text_contains": ("contains", "ui", "L2"),
-    "text_matches": ("matches", "ui", "L2"),
-    "url_contains": ("contains", "ui", "L2"),
-    "readonly": ("equals", "ui", "L2"),
-    "enabled": ("equals", "ui", "L2"),
-    "status_groups": ("exists", "ui", "L1"),
-    "filter_controls": ("exists", "ui", "L1"),
-    "validation_message": ("contains", "ui", "L1"),
-}
-
-
+# kind→(operator, proof, strength) 表统一放在 core.oracle_kinds;这里保留 _KIND_MAP
+# 别名兼容旧调用方(llm_compile / oracle_drafting 等)。
 def normalize_quotes(text: str) -> str:
     return _normalize_quotes(text)
 
@@ -265,7 +248,11 @@ def _api_oracles_for_line(line: str, http_match) -> list[dict]:
                                          source=line, subject="接口响应", expected=True))
     for oracle in oracles:
         oracle["exec"].setdefault("method", method)
-        oracle["exec"].setdefault("path", path)
+        if str(oracle["exec"].get("kind") or "") == "api_field":
+            # api_field 的 path 是 JSON 字段路径,接口范围只能声明为 path_template。
+            oracle["exec"].setdefault("path_template", path)
+        else:
+            oracle["exec"].setdefault("path", path)
     return oracles
 
 
@@ -335,6 +322,18 @@ def typed_layer_oracles(source: str, proof: str) -> list[dict]:
     return []
 
 
+def _v2_file_oracle(row: dict, source: str) -> dict:
+    """文件断言(plan 形状)→ v2 oracle;``exec`` 是执行侧唯一事实来源。"""
+    exec_shape = {"kind": "download_file", "check": str(row.get("check") or ""),
+                  "expected": row.get("expected")}
+    if row.get("row"):
+        exec_shape["row"] = row["row"]
+    return {"subject": str(row.get("value") or "导出文件"),
+            "operator": str(row.get("check") or ""), "expected": row.get("expected"),
+            "proof": "ui", "strength": "L1", "kind": "download_file",
+            "exec": exec_shape, "source": source}
+
+
 def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
     steps_text = normalize_quotes(getattr(raw, "steps_text", "") or "")
     expected_text = normalize_quotes(getattr(raw, "expected_text", "") or "")
@@ -384,6 +383,14 @@ def compile_case(raw, base_url: str) -> tuple[dict, list[dict]]:
             oracles.extend(typed)
             issues.append(_issue("ROUTED_API", "该预期属于接口/状态层，已路由到 API", line))
             issues.extend(_needs_config_issues(typed))
+            continue
+        file_rows = file_oracles(line)
+        if file_rows:
+            routed.add(line)
+            oracles.extend(_v2_file_oracle(row, line) for row in file_rows)
+            for missing in unparsed_file_expectations(line, file_rows):
+                issues.append(_issue(
+                    "NEEDS_CONFIG", f"导出文件{missing}缺少具体预期值，暂不作门禁", line))
             continue
         if MANUAL_HINT.search(line):
             routed.add(line)

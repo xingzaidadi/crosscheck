@@ -47,7 +47,10 @@ def _detail_table(cols, rows) -> str:
 def _layer_html(ly: dict) -> str:
     ok = ly.get("ok")
     status = str(ly.get("status") or "")
-    if status == "INCONCLUSIVE":
+    if ly.get("badge"):
+        badge = (f"<span class='{_esc(ly.get('badge_class') or 'note')}'>"
+                 f"{_esc(ly['badge'])}</span>")
+    elif status == "INCONCLUSIVE":
         badge = "<span class='note'>无法判定（证据不完整）</span>"
     elif ok is None:
         badge = "<span class='note'>未执行</span>"
@@ -205,7 +208,7 @@ def _missing_evidence(report: dict, run_dir: Path) -> list[str]:
 
 
 def render(run_id: str, results: list[CaseResult], run_dir: Path, *,
-           write_summary: bool = True) -> Path:
+           write_summary: bool = True, overview: dict | None = None) -> Path:
     # 必备证据未到位:PASS 自动降级 PARTIAL(证据不足不得算通过)。
     evidence_errors: dict[str, list[str]] = {}
     for r in results:
@@ -260,6 +263,21 @@ def render(run_id: str, results: list[CaseResult], run_dir: Path, *,
   {diagnostics_html}
 </section>""")
 
+    overview_html = ""
+    if overview:
+        score = overview.get("score")
+        grade = str(overview.get("grade") or "")
+        chip = ""
+        if score is not None:
+            gcolor = {"A": "#1a7f37", "B": "#2da44e", "C": "#bf8700",
+                      "D": "#cf222e"}.get(grade, "#57606a")
+            chip = (f"<span class=badge style='background:{gcolor}'>"
+                    f"{_esc(score)} / 100 · {_esc(grade)}</span>")
+        body = "".join(_layer_html(ly) for ly in overview.get("layers") or [])
+        if chip or body:
+            overview_html = (f"<section class=case id=overview><h2>{chip} "
+                             f"运行质量与覆盖</h2>{body}</section>")
+
     n = len(results)
     npass = sum(1 for r in results if r.verdict is Verdict.PASS)
     nfail = sum(1 for r in results if r.verdict is Verdict.FAIL)
@@ -299,7 +317,7 @@ table.dt th{{background:#f0f3f6}}
  · <b style='color:#ff7b72'>失败 {nfail}</b> · 部分 {npartial} · 阻塞 {nblocked}
  · 规格错 {ninvalid} · 环境错 {nenv} · 未运行 {nskip} · 清理失败 {ncleanup}
  · 生成 {time.strftime('%Y-%m-%d %H:%M:%S')}</div></header>
-<main>{''.join(cards)}</main></body></html>"""
+<main>{overview_html}{''.join(cards)}</main></body></html>"""
     out = run_dir / "report.html"
     out.write_text(doc, encoding="utf-8")
     # 机器可读小结:供跨运行总览(render_index)聚合

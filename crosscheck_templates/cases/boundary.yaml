@@ -1,0 +1,48 @@
+# 边界类模板:空结果、末页、超范围页码。全部使用严格算子,不写"页面出现某字"的弱断言。
+schema_version: 2
+case_id: TPL-BOUNDARY-01
+title: 订单列表分页边界(末页/超范围)
+traceability:
+  requirements: [ORDER-LIST-PAGING]
+  rules: [RULE-PAGING-BOUNDARY]
+  risks: [RISK-EMPTY-PAGE]
+intent:
+  under_test: 分页在末页与超范围页码下的行数与当前页
+preconditions:
+  - 测试库存在 11 条订单,每页 10 条
+action:
+  capability: order.list
+write_risk: read
+steps:
+  - action: page
+    target: https://example.invalid/orders
+  - action: go_to_page
+    value: 2
+oracles:
+  - id: B-001
+    subject: 第二页行数
+    operator: equals
+    expected: 1
+    proof: ui
+    strength: strict
+    source: 每页 10 条,共 11 条,第二页仅 1 行
+    exec: {kind: count, selector: "#orderTable tbody tr", value: 1}
+  - id: B-002
+    subject: 当前页码
+    operator: equals
+    expected: 2
+    proof: ui
+    strength: strict
+    source: 分页控件切到第 2 页
+    exec: {kind: pagination_page, value: 2}
+  - id: B-003
+    subject: 末页订单号
+    operator: equals
+    expected: ORD-0011
+    proof: db
+    strength: strict
+    source: 数据库末条订单可被列表展示
+    exec: {kind: db_row_exists, db: app_test, table: orders, where: {order_no: ORD-0011}}
+risk: read_only
+wait: {}
+open_questions: []

@@ -43,6 +43,32 @@ def test_columns_equals_pass_and_fail(tmp_path):
     assert "表头不一致" in missing_column["message"]
 
 
+def test_columns_count_and_contains(tmp_path):
+    book = tmp_path / "b.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    # 末尾空列是格式残留,不是字段:列数断言应先裁掉。
+    sheet.append(["供应商名称", "初筛意见", "状态履历", ""])
+    workbook.save(book)
+    count = evaluate_file_oracle(
+        oracle({"check": "columns_count_equals", "expected": 3}),
+        {"last_download": str(book)})
+    assert count["passed"] is True, count
+    wrong = evaluate_file_oracle(
+        oracle({"check": "columns_count_equals", "expected": 4}),
+        {"last_download": str(book)})
+    assert wrong["passed"] is False and wrong["actual"] == 3
+    contains = evaluate_file_oracle(
+        oracle({"check": "columns_contains",
+                "expected": ["初筛意见", "状态履历链接"]}),
+        {"last_download": str(book)})
+    assert contains["passed"] is True, contains
+    missing = evaluate_file_oracle(
+        oracle({"check": "columns_contains", "expected": ["变动状态"]}),
+        {"last_download": str(book)})
+    assert missing["passed"] is False and "变动状态" in missing["message"]
+
+
 def test_rows_equals_count_and_full_table(tmp_path):
     book = make_book(tmp_path / "a.xlsx")
     count = evaluate_file_oracle(oracle({"check": "rows_equals", "expected": 2}),
@@ -85,6 +111,61 @@ def test_cell_equals_numeric_and_text(tmp_path):
     assert wrong["passed"] is False and "不一致" in wrong["message"]
 
 
+def test_rows_equals_page_total(tmp_path):
+    book = make_book(tmp_path / "a.xlsx")  # 2 行数据
+    ok = evaluate_file_oracle(
+        oracle({"check": "rows_equals_page_total"}),
+        {"last_download": str(book), "page_total": 2})
+    assert ok["passed"] is True, ok
+    bad = evaluate_file_oracle(
+        oracle({"check": "rows_equals_page_total"}),
+        {"last_download": str(book), "page_total": 240})
+    assert bad["passed"] is False
+    assert bad["actual"] == {"rows": 2, "page_total": 240}
+    # 页面没量测到"共 N 条"时无法判定,不能冒充 PASS,也不能冒充 FAIL。
+    unknown = evaluate_file_oracle(
+        oracle({"check": "rows_equals_page_total"}),
+        {"last_download": str(book)})
+    assert unknown["passed"] is None and unknown["gating"] is True
+
+
+class _FakeLocator:
+    def __init__(self, text: str):
+        self._text = text
+
+    def count(self) -> int:
+        return 0
+
+    def inner_text(self) -> str:
+        return self._text
+
+
+class _FakeBodyPage:
+    """只给 _paged_scope_texts 用的最小页面:分页容器不存在,body 里有总数。"""
+
+    def __init__(self, body_text: str):
+        self.body_text = body_text
+
+    def locator(self, selector: str):
+        return _FakeLocator(self.body_text if selector == "body" else "")
+
+
+def test_verifier_measures_page_total_for_row_check(tmp_path):
+    from core.ui_agent.verifier import verify
+
+    book = make_book(tmp_path / "a.xlsx")
+    rows = verify(_FakeBodyPage("共 2 条 每页 10 条"), [
+        oracle({"check": "rows_equals_page_total"})],
+        "", files={"last_download": str(book)})
+    assert rows[0]["passed"] is True, rows
+    assert rows[0]["gating"] is True
+
+    ambiguous = verify(_FakeBodyPage("共 2 条 共 5 条"), [
+        oracle({"check": "rows_equals_page_total"})],
+        "", files={"last_download": str(book)})
+    assert ambiguous[0]["passed"] is None, ambiguous
+
+
 def test_missing_file_and_unsupported_suffix_fail(tmp_path):
     missing = evaluate_file_oracle(oracle({"check": "rows_equals", "expected": 1}), {})
     assert missing["passed"] is False and "不存在" in missing["message"]
@@ -93,6 +174,31 @@ def test_missing_file_and_unsupported_suffix_fail(tmp_path):
     bad = evaluate_file_oracle(oracle({"check": "rows_equals", "expected": 1}),
                                {"last_download": str(pdf)})
     assert bad["passed"] is False and "不支持的文件类型" in bad["message"]
+
+
+def test_columns_excludes(tmp_path):
+    book = make_book(tmp_path / "a.xlsx")  # 表头: 序号/名称/金额
+    ok = evaluate_file_oracle(
+        oracle({"check": "columns_excludes", "expected": ["身份证号", "手机号"]}),
+        {"last_download": str(book)})
+    assert ok["passed"] is True and ok["gating"] is False, ok
+    bad = evaluate_file_oracle(
+        oracle({"check": "columns_excludes", "expected": ["名称"]}),
+        {"last_download": str(book)})
+    assert bad["passed"] is False and "不应包含" in bad["message"]
+
+
+def test_gating_matches_case_v2_strict_operators(tmp_path):
+    from core.case_v2 import STRICT_OPERATORS
+    from core.file_oracles import CHECKS, STRICT_CHECKS
+
+    # 两套门禁表曾各自漂移;文件算子必须有同一口径。
+    assert STRICT_CHECKS == CHECKS & STRICT_OPERATORS
+    book = make_book(tmp_path / "a.xlsx")
+    weak = evaluate_file_oracle(oracle({"check": "columns_contains",
+                                        "expected": ["名称"]}),
+                                {"last_download": str(book)})
+    assert weak["passed"] is True and weak["gating"] is False
 
 
 def test_csv_columns_and_template_file(tmp_path):
