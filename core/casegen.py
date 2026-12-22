@@ -189,6 +189,29 @@ class PageProfile:
                 return str(real) + url[len(str(alias)):]
         return url
 
+    def cleanup_contracts(self) -> list[dict[str, Any]]:
+        """写用例清理契约:profile 引用 workspace 配置文件(相对 profile 目录解析)。
+
+        真实表名/列名只存在于 workspace 配置,core 不内置任何业务表名。引用文件
+        缺失或格式不符时返回空列表——没有契约就不生成 cleanup,由 validate_v2
+        报 CONTRACT_INVALID,绝不猜表名。
+        """
+        ref = self.data.get("cleanup_contracts")
+        rows: Any = []
+        if isinstance(ref, str) and ref.strip():
+            path = Path(ref)
+            if not path.is_absolute() and self.base_dir is not None:
+                path = self.base_dir / path
+            if path.is_file():
+                try:
+                    loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                except (OSError, yaml.YAMLError):
+                    loaded = {}
+                rows = loaded.get("contracts") if isinstance(loaded, dict) else loaded
+        elif isinstance(ref, list):
+            rows = ref
+        return [dict(item) for item in (rows or []) if isinstance(item, dict)]
+
 
 def _resolve_url(profile: PageProfile, route: dict[str, Any]) -> tuple[str, list[DataRequirement], list[Issue]]:
     """按路由模板和夹具生成 URL;夹具缺失 → 数据需求缺失,不编造 id。"""
@@ -712,6 +735,37 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
     return oracles, issues, unmapped, conditional_oracles
 
 
+def _cleanup_for(profile: PageProfile, module: str, steps_text: str) -> dict[str, Any] | None:
+    """按 profile 的 cleanup 契约生成写用例清理声明;无匹配返回 None(不猜表名)。
+
+    契约先按 module_regex 匹配模块,再按可选 steps_regex 收窄动作(如破坏性操作);
+    取第一条命中的契约。声明形状即 core.write_cleanup 的校验契约。
+    """
+    for contract in profile.cleanup_contracts():
+        module_regex = str(contract.get("module_regex") or "")
+        if module_regex and not re.search(module_regex, module or ""):
+            continue
+        steps_regex = str(contract.get("steps_regex") or "")
+        if steps_regex and not re.search(steps_regex, steps_text or ""):
+            continue
+        targets = [
+            {"table": str(item.get("table") or ""), "column": str(item.get("column") or "")}
+            for item in contract.get("targets") or []
+            if isinstance(item, dict)
+        ]
+        cleanup: dict[str, Any] = {
+            "allowed_tables": [str(table) for table in contract.get("allowed_tables") or []],
+            "targets": targets,
+            "marker": str(contract.get("marker") or ""),
+        }
+        if contract.get("db"):
+            cleanup["db"] = str(contract["db"])
+        if contract.get("id"):
+            cleanup["contract"] = str(contract["id"])
+        return cleanup
+    return None
+
+
 def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -> list[DataRequirement]:
     # 数据需求只从"前置条件/步骤"读:预期结果里出现"已完成/需求触发"等词是在描述
     # 断言对象,不代表执行前需要那类数据;混进来会误报 DATA_MISSING。
@@ -821,6 +875,7 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
     steps_text = str(getattr(raw, "steps_text", "") or "")
     write = bool(WRITE_TEXT.search(steps_text))
     destructive = bool(DESTRUCTIVE_TEXT.search(steps_text))
+    cleanup = _cleanup_for(profile, module, steps_text) if write else None
     has_api = any(str(o.get("proof")) == "api" for o in oracles)
     has_ui = any(str(o.get("proof")) == "ui" for o in oracles)
     judgeable = [o for o in oracles if str(o.get("proof")) == "ui"
@@ -886,6 +941,8 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         },
     }
     # 结构化格式本身必须过合同校验;不过就在 issues 里写明,不允许带病执行。
+    if cleanup:
+        case["cleanup"] = cleanup
     if conditional_oracles:
         case["conditional_oracles"] = conditional_oracles
     errors = validate_v2(case)

@@ -1,0 +1,332 @@
+"""R1.1: 写用例 cleanup 契约 —— profile 引用 workspace 契约,casegen 生成合法 cleanup 声明。
+
+覆盖:
+1. PageProfile 按 base_dir 解析 ``cleanup_contracts`` 引用;文件缺失/无匹配时 fail closed;
+2. 命中契约的写用例生成 cleanup(allowed_tables/targets/marker) 并通过 validate_v2,
+   不再报 CONTRACT_INVALID;marker 必须含 ${run}/${case_id},可被 marker_for 替换;
+3. 契约缺占位符 / target 表不在 allowed_tables 内 → 仍然 CONTRACT_INVALID(不静默放行);
+4. 只读用例永远不产出 cleanup;
+5. 按动作(steps_regex)匹配更具体的破坏性契约;
+6. 写权限默认 authorized_write + AUTOTEST marker,``--read-only`` 可关闭,生产环境被拒绝;
+7. workspace 集成:cost-baseline(68 条)与 cost-baseline-ui(10 条)的 CONTRACT_INVALID 归零,
+   契约表名只出现在 workspace 配置,不出现在 core/casegen.py。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from core import golden_regression
+from core.case_source import RawCase
+from core.case_v2 import validate_v2
+from core.casegen import PageProfile, generate_case
+from core.write_cleanup import cleanup_contract_errors, marker_for
+from core.write_policy import (effective_write_policy, validate_write_policy)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+PROFILE_DATA = {
+    "site": "unit-r1-1",
+    "base_url": "https://x.test",
+    "routes": [{"module_regex": "列表页", "page": "list", "url": "/orders"}],
+    "known_texts": ["保存", "提交", "查询", "确定", "取消", "删除"],
+    "controls": {
+        "common": ["确定", "取消", "查询"],
+        "list": ["新建", "保存", "提交", "查询", "删除"],
+    },
+    "cleanup_contracts": "../config/cleanup_contracts.yaml",
+    "fixtures": {},
+}
+
+CONTRACT_DATA = {
+    "version": 1,
+    "contracts": [
+        {
+            "id": "unit-destructive",
+            "module_regex": "列表页",
+            "steps_regex": "删除|废弃|作废|无需测算",
+            "db": "p2p",
+            "allowed_tables": ["shop.orders", "shop.order_lines"],
+            "targets": [{"table": "shop.orders", "column": "remark"}],
+            "marker": "AUTOTEST-${run}-${case_id}",
+        },
+        {
+            "id": "unit-write",
+            "module_regex": "列表页",
+            "db": "p2p",
+            "allowed_tables": ["shop.orders", "shop.order_lines", "shop.templates"],
+            "targets": [
+                {"table": "shop.orders", "column": "remark"},
+                {"table": "shop.templates", "column": "name"},
+            ],
+            "marker": "AUTOTEST-${run}-${case_id}",
+        },
+    ],
+}
+
+
+def _workspace(tmp_path: Path, *, contracts: dict | None = CONTRACT_DATA,
+               profile_data: dict | None = None) -> PageProfile:
+    (tmp_path / "profiles").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "profiles" / "page.yaml"
+    path.write_text(yaml.safe_dump(profile_data or PROFILE_DATA, allow_unicode=True),
+                    encoding="utf-8")
+    if contracts is not None:
+        (tmp_path / "config" / "cleanup_contracts.yaml").write_text(
+            yaml.safe_dump(contracts, allow_unicode=True), encoding="utf-8")
+    return PageProfile.load(path)
+
+
+def _gen(profile: PageProfile, *, steps: str, expected: str = "表格至少 1 行",
+         name: str = "TC-R11") -> object:
+    return generate_case(RawCase(name=name, module="列表页", steps_text=steps,
+                                 expected_text=expected), profile)
+
+
+def _codes(gen) -> set[str]:
+    return {issue.code for issue in gen.issues}
+
+
+# ── profile 契约加载 ────────────────────────────────────────────────
+
+
+def test_profile_loads_cleanup_contracts_relative_to_profile_dir(tmp_path):
+    profile = _workspace(tmp_path)
+    contracts = profile.cleanup_contracts()
+    assert [item["id"] for item in contracts] == ["unit-destructive", "unit-write"]
+    assert contracts[1]["allowed_tables"] == ["shop.orders", "shop.order_lines", "shop.templates"]
+
+
+def test_profile_missing_contract_file_fails_closed(tmp_path):
+    profile = _workspace(tmp_path, contracts=None)
+    assert profile.cleanup_contracts() == []
+
+
+def test_profile_without_contract_ref_returns_empty(tmp_path):
+    data = dict(PROFILE_DATA)
+    data.pop("cleanup_contracts")
+    profile = _workspace(tmp_path, profile_data=data)
+    assert profile.cleanup_contracts() == []
+
+
+# ── 写用例 cleanup 生成 ─────────────────────────────────────────────
+
+
+def test_write_case_with_matching_contract_gets_valid_cleanup(tmp_path):
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    cleanup = gen.case.get("cleanup")
+    assert isinstance(cleanup, dict)
+    assert cleanup["allowed_tables"] == ["shop.orders", "shop.order_lines", "shop.templates"]
+    assert cleanup["targets"] == [
+        {"table": "shop.orders", "column": "remark"},
+        {"table": "shop.templates", "column": "name"},
+    ]
+    assert cleanup["db"] == "p2p"
+    assert "${run}" in cleanup["marker"]
+    assert cleanup_contract_errors(gen.case) == []
+    assert validate_v2(gen.case) == []
+    assert "CONTRACT_INVALID" not in _codes(gen)
+    assert gen.case["risk"] == "write"
+    # marker 可替换成具体 run 的归因串
+    assert marker_for(gen.case, "20261222-001") == "AUTOTEST-20261222-001-TC-R11"
+
+
+def test_destructive_steps_pick_action_specific_contract(tmp_path):
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「删除」\n2. 点击「确定」")
+    cleanup = gen.case.get("cleanup")
+    assert cleanup["allowed_tables"] == ["shop.orders", "shop.order_lines"]
+    assert cleanup["targets"] == [{"table": "shop.orders", "column": "remark"}]
+    assert gen.case.get("destructive_risk") is True
+    assert "CONTRACT_INVALID" not in _codes(gen)
+
+
+def test_write_case_without_matching_contract_stays_contract_invalid(tmp_path):
+    contracts = {"version": 1, "contracts": [
+        {"id": "other", "module_regex": "不匹配的模块", "db": "p2p",
+         "allowed_tables": ["shop.orders"],
+         "targets": [{"table": "shop.orders", "column": "remark"}],
+         "marker": "AUTOTEST-${run}"},
+    ]}
+    profile = _workspace(tmp_path, contracts=contracts)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    assert gen.case.get("cleanup") is None
+    assert "CONTRACT_INVALID" in _codes(gen)
+    assert gen.status == "needs_review"
+
+
+def test_read_only_case_never_gets_cleanup(tmp_path):
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「查询」")
+    assert gen.case.get("cleanup") is None
+    assert gen.case["risk"] == "read_only"
+    assert "CONTRACT_INVALID" not in _codes(gen)
+    assert validate_v2(gen.case) == []
+
+
+def test_contract_marker_without_placeholder_is_rejected(tmp_path):
+    contracts = {"version": 1, "contracts": [
+        {"id": "bad-marker", "module_regex": "列表页", "db": "p2p",
+         "allowed_tables": ["shop.orders"],
+         "targets": [{"table": "shop.orders", "column": "remark"}],
+         "marker": "AUTOTEST-FIXED"},
+    ]}
+    profile = _workspace(tmp_path, contracts=contracts)
+    gen = _gen(profile, steps="1. 点击「新建」")
+    assert "CONTRACT_INVALID" in _codes(gen)
+    assert any("${run}" in issue.message or "${case_id}" in issue.message
+               for issue in gen.issues if issue.code == "CONTRACT_INVALID")
+
+
+def test_contract_target_table_outside_allowed_tables_is_rejected(tmp_path):
+    contracts = {"version": 1, "contracts": [
+        {"id": "bad-target", "module_regex": "列表页", "db": "p2p",
+         "allowed_tables": ["shop.orders"],
+         "targets": [{"table": "shop.other", "column": "remark"}],
+         "marker": "AUTOTEST-${run}"},
+    ]}
+    profile = _workspace(tmp_path, contracts=contracts)
+    gen = _gen(profile, steps="1. 点击「新建」")
+    assert "CONTRACT_INVALID" in _codes(gen)
+
+
+# ── cleanup 声明 → 执行期残留核对 ────────────────────────────────────
+
+
+def test_generated_cleanup_flows_into_check_residue(tmp_path, monkeypatch):
+    from core import write_cleanup
+
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    seen: list[tuple[str, dict]] = []
+    db_names: list[str] = []
+
+    class FakeClient:
+        def query(self, sql, params=None):
+            seen.append((sql, dict(params or {})))
+            return [{"value": 0}]
+
+        def close(self):
+            pass
+
+    def fake_connector(workspace, db_name=""):
+        db_names.append(str(db_name))
+        return FakeClient()
+
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector", fake_connector)
+    verdict = write_cleanup.check_residue(tmp_path, gen.case, "RUN-42")
+    assert verdict["status"] == "PASSED"
+    assert verdict["marker"] == "AUTOTEST-RUN-42-TC-R11"
+    assert db_names == ["p2p"]
+    assert any("shop.orders" in sql and "remark" in sql for sql, _ in seen)
+    assert any("shop.templates" in sql and "name" in sql for sql, _ in seen)
+    assert all(params["marker"] == "%AUTOTEST-RUN-42-TC-R11%" for _, params in seen)
+
+
+def test_residue_on_target_table_marks_failed(tmp_path, monkeypatch):
+    from core import write_cleanup
+
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「删除」\n2. 点击「确定」")
+
+    class FakeClient:
+        def query(self, sql, params=None):
+            return [{"value": 2 if "shop.orders" in sql else 0}]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": FakeClient())
+    verdict = write_cleanup.check_residue(tmp_path, gen.case, "RUN-43")
+    assert verdict["status"] == "FAILED"
+    assert verdict["residue"] == 2
+
+
+# ── 写权限默认值与只读开关 ───────────────────────────────────────────
+
+
+def test_write_policy_defaults_keep_marker_and_read_only_switch():
+    policy, allowed, scope = effective_write_policy()
+    assert policy == "authorized_write" and allowed is True
+    assert "marker=AUTOTEST" in scope and "environment=test" in scope
+    assert validate_write_policy(scope) == []
+
+    policy, allowed, _ = effective_write_policy(risk_policy="read_only")
+    assert policy == "read_only" and allowed is False
+    assert effective_write_policy(allow_write=False)[1] is False
+
+    errors = validate_write_policy(
+        "environment=prod; marker=AUTOTEST; actions=create; cleanup=按标记清理")
+    assert errors and any("生产" in item["message"] for item in errors)
+
+
+# ── workspace 集成:两份金标集的 CONTRACT_INVALID 归零 ─────────────────
+
+
+def test_workspace_cleanup_contracts_config_shape():
+    contracts_path = ROOT / "workspace" / "config" / "cleanup_contracts.yaml"
+    profile_path = ROOT / "workspace" / "profiles" / "migou-cost-baseline.page.yaml"
+    if not contracts_path.is_file() or not profile_path.is_file():
+        pytest.skip("本机 workspace 缺少 cleanup 契约或成本测算 profile")
+    data = yaml.safe_load(contracts_path.read_text(encoding="utf-8")) or {}
+    contracts = data.get("contracts") or []
+    assert contracts, "cleanup_contracts.yaml 至少要有 1 条契约"
+    for contract in contracts:
+        assert contract.get("allowed_tables"), contract
+        assert contract.get("targets"), contract
+        assert any(token in str(contract.get("marker") or "")
+                   for token in ("${run}", "${case_id}")), contract
+        # 真实表名必须是 schema.table 形式(只读探测 project_test.* 后落盘)
+        assert all("." in str(table) for table in contract["allowed_tables"]), contract
+
+    profile = PageProfile.load(profile_path)
+    assert profile.cleanup_contracts(), "profile 必须引用 cleanup 契约"
+    # 表名只在 workspace 配置,不进 core
+    core_text = (ROOT / "core" / "casegen.py").read_text(encoding="utf-8")
+    for contract in contracts:
+        for table in contract["allowed_tables"]:
+            assert table not in core_text
+            assert table.split(".")[-1] not in core_text
+
+
+def test_workspace_golden_sets_have_zero_contract_invalid(tmp_path):
+    xlsx = ROOT / "workspace" / "cases" / "成本测算·基线测算_测试用例.xlsx"
+    ui_xlsx = ROOT / "workspace" / "cases" / "成本测算·基线测算_纯UI自动化用例.xlsx"
+    contracts_path = ROOT / "workspace" / "config" / "cleanup_contracts.yaml"
+    if not (xlsx.is_file() and ui_xlsx.is_file() and contracts_path.is_file()):
+        pytest.skip("本机 workspace 缺少金标源文件或 cleanup 契约")
+    specs = {spec["id"]: spec for spec in golden_regression.load_specs(ROOT / "workspace", root=ROOT)}
+    cost = golden_regression.evaluate_set(specs["cost-baseline"], root=ROOT,
+                                          out_dir=tmp_path / "golden-out")
+    ui = golden_regression.evaluate_set(specs["cost-baseline-ui"], root=ROOT,
+                                        out_dir=tmp_path / "golden-out")
+    assert cost["casegen"]["by_issue"].get("CONTRACT_INVALID", 0) == 0
+    assert ui["casegen"]["by_issue"].get("CONTRACT_INVALID", 0) == 0
+    # 既有验收基线不回退
+    assert cost["casegen"]["by_status"].get("executable", 0) >= 6
+    assert cost["casegen"]["strict_ratio"] >= 0.5915
+    assert ui["casegen"]["by_status"].get("executable", 0) >= 6
+    assert ui["casegen"]["strict_ratio"] >= 0.9
+
+    # 每条写用例都带合法 cleanup,且 target 表都在 allowed_tables 内
+    from core.case_source import read_cases
+
+    profile = PageProfile.load(ROOT / "workspace" / "profiles" / "migou-cost-baseline.page.yaml")
+    for path in (xlsx, ui_xlsx):
+        write_total = 0
+        for raw in read_cases(path):
+            gen = generate_case(raw, profile)
+            if gen.case.get("risk") != "write":
+                assert gen.case.get("cleanup") is None
+                continue
+            write_total += 1
+            cleanup = gen.case.get("cleanup")
+            assert isinstance(cleanup, dict), gen.case["case_id"]
+            assert cleanup_contract_errors(gen.case) == [], gen.case["case_id"]
+            assert "${run}" in cleanup["marker"] or "${case_id}" in cleanup["marker"]
+        assert write_total > 0
