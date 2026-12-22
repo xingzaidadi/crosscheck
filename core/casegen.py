@@ -27,6 +27,7 @@ from typing import Any, Iterable
 import yaml
 
 from core.case_v2 import STRICT_OPERATORS, validate_v2
+from core.fixture_registry import load_ledger, merge_fixture
 from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, quotes
 from core.provenance import build_provenance
 from core.ui_state_patterns import ui_state_oracles
@@ -79,6 +80,7 @@ class DataRequirement:
     description: str
     status: str = "missing"      # available | missing
     refs: list[str] = field(default_factory=list)
+    reason: str = ""             # missing 时的原因(fixture ledger 的 blocked 原因)
 
 
 @dataclass
@@ -110,6 +112,7 @@ class PageProfile:
     def __init__(self, data: dict[str, Any], base_dir: Path | None = None):
         self.data = data or {}
         self.base_dir = base_dir
+        self._ledger: dict[str, Any] | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> "PageProfile":
@@ -131,7 +134,29 @@ class PageProfile:
         return best[1]
 
     def fixture(self, key: str) -> dict[str, Any]:
-        return dict((self.data.get("fixtures") or {}).get(key) or {})
+        base = dict((self.data.get("fixtures") or {}).get(key) or {})
+        if base.get("present") is True:
+            return base
+        entry = (self.fixture_ledger().get("fixtures") or {}).get(key)
+        if isinstance(entry, dict):
+            base = merge_fixture(base, entry)
+        return base
+
+    def fixture_ledger(self) -> dict[str, Any]:
+        """数据准备 ledger:profile 引用 workspace 生成的文件(相对 profile 目录解析)。
+
+        引用缺失/格式不符时返回空 ledger——只认显式声明的证据,不猜数据可用。
+        """
+        if self._ledger is None:
+            ref = self.data.get("fixture_ledger")
+            ledger: dict[str, Any] = {}
+            if isinstance(ref, str) and ref.strip():
+                path = Path(ref)
+                if not path.is_absolute() and self.base_dir is not None:
+                    path = self.base_dir / path
+                ledger = load_ledger(path)
+            self._ledger = ledger if isinstance(ledger, dict) else {}
+        return self._ledger
 
     def controls(self, page_kind: str = "") -> set[str]:
         controls = self.data.get("controls") or {}
@@ -223,10 +248,14 @@ def _resolve_url(profile: PageProfile, route: dict[str, Any]) -> tuple[str, list
         refs = [str(item) for item in fixture.get("refs") or [] if item]
         requirement = DataRequirement(
             key=str(key), description=str(fixture.get("description") or key),
-            status="available" if fixture.get("present") and refs else "missing", refs=refs)
+            status="available" if fixture.get("present") and refs else "missing", refs=refs,
+            reason=str(fixture.get("blocked_reason") or ""))
         needs.append(requirement)
         if requirement.status == "missing":
-            issues.append(Issue("DATA_MISSING", f"缺少测试数据:{requirement.description}", route.get("module_regex", "")))
+            message = f"缺少测试数据:{requirement.description}"
+            if requirement.reason:
+                message += f"（原因:{requirement.reason}）"
+            issues.append(Issue("DATA_MISSING", message, route.get("module_regex", "")))
     if not url:
         issues.append(Issue("NAVIGATION_UNRESOLVED", "该模块没有配置页面路由", route.get("module_regex", "")))
         return "", needs, issues
@@ -241,7 +270,11 @@ def _resolve_url(profile: PageProfile, route: dict[str, Any]) -> tuple[str, list
         try:
             url = url.format(**values)
         except KeyError as exc:
-            issues.append(Issue("DATA_MISSING", f"路由占位符无夹具取值:{exc}", url))
+            message = f"路由占位符无夹具取值:{exc}"
+            reason = str(profile.fixture(exc.args[0]).get("blocked_reason") or "") if exc.args else ""
+            if reason:
+                message += f"（原因:{reason}）"
+            issues.append(Issue("DATA_MISSING", message, url))
             return "", needs, issues
     if url.startswith("/"):
         url = profile.base_url + url
@@ -782,6 +815,7 @@ def _data_requirements(profile: PageProfile, raw, steps: list[dict[str, Any]]) -
             description=str(fixture.get("description") or description),
             status="available" if fixture.get("present") and refs else "missing",
             refs=refs,
+            reason=str(fixture.get("blocked_reason") or ""),
         )
     return list(found.values())
 
@@ -833,6 +867,7 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
                 description=str(fixture.get("description") or key),
                 status="available" if fixture.get("present") and refs else "missing",
                 refs=refs,
+                reason=str(fixture.get("blocked_reason") or ""),
             ))
     # 步骤里显式点名的状态码(REJECTED/REVOKED/...)同样需要对应记录:
     # "分别进入 7 种状态"这类用例只在步骤里列状态码,不扫就会误判为可执行。
@@ -852,6 +887,7 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
                 description=str(fixture.get("description") or f"状态为 {code} 的测试记录"),
                 status="available" if fixture.get("present") and refs else "missing",
                 refs=refs,
+                reason=str(fixture.get("blocked_reason") or ""),
             ))
     merged: list[DataRequirement] = []
     for item in [*requirements, *data]:
@@ -859,7 +895,10 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
             merged.append(item)
     missing_data = [item for item in merged if item.status == "missing"]
     for item in missing_data:
-        issues.append(Issue("DATA_MISSING", f"缺少测试数据:{item.description}", item.key))
+        message = f"缺少测试数据:{item.description}"
+        if item.reason:
+            message += f"（原因:{item.reason}）"
+        issues.append(Issue("DATA_MISSING", message, item.key))
 
     # 同一问题可能从 URL 解析和关键词扫描各报一次,去重后再进报告。
     deduped_issues: list[Issue] = []

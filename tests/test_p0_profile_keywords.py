@@ -34,8 +34,14 @@ def test_workspace_profile_owns_data_keywords_and_status_fixtures():
     assert status["SYNC_FAILED"] == "sync_failed_manual"
 
 
-def test_profile_data_keywords_drive_data_requirements():
-    profile = PageProfile.load(PROFILE)
+def test_profile_data_keywords_drive_data_requirements(tmp_path):
+    # R1.2 起真实 profile 引用 fixture_ledger(demand_editable 可能被标为 available);
+    # 本测试验证"夹具缺失→DATA_MISSING"的原始路径,用去掉 ledger 引用的副本保持口径。
+    data = yaml.safe_load(PROFILE.read_text(encoding="utf-8")) or {}
+    data.pop("fixture_ledger", None)
+    path = tmp_path / "page.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    profile = PageProfile.load(path)
     raw = RawCase(name="TC-X", module="列表页",
                   preconditions="estimationType=DEMAND 且可编辑（WAITING_ESTIMATION）的测算单",
                   steps_text="查看列表", expected_text="展示「测算名称」")

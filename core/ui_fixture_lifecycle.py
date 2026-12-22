@@ -23,7 +23,8 @@ def provision_fixture(spec: dict[str, Any], run_dir: str | Path) -> dict[str, An
         raise ValueError("fixture marker must contain at least 3 characters")
     path = make_fixture(kind, size_bytes=spec.get("size_bytes"), rows=int(spec.get("rows") or 0),
                         cols=int(spec.get("cols") or 3), dir=str(root),
-                        name=str(spec.get("name") or f"{marker}.{kind}"))
+                        name=str(spec.get("name") or f"{marker}.{kind}"),
+                        content=spec.get("content"))
     record = {"fixture_id": spec.get("fixture_id") or marker, "marker": marker,
               "path": str(path), "cleanup": "delete_file", "status": "PROVISIONED"}
     ledger = Path(run_dir) / "fixture_ledger.json"
