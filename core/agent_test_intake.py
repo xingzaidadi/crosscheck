@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 from core.case_source import RawCase
 from core.file_expectations import file_oracles, unparsed_file_expectations
 from core.ui_test_intake import build_ui_intent
+from core.ui_state_patterns import OPAQUE_VALUES as _OPAQUE_VALUES
+from core.ui_state_patterns import ui_state_oracles as _ui_state_oracles
 from core.write_policy import DEFAULT_RISK_POLICY, DEFAULT_WRITE_SCOPE
 
 
@@ -17,12 +19,6 @@ ASSERTION_MARKERS = ("确认", "验证", "检查", "断言", "应当", "应该",
 # 「页面显示 A001」里真正要观察的是动词**后面**的 A001,不是前面的「页面」。
 # 统一改写成「“A001”显示」,下游 build_ui_intent 的引号标签解析才能生成 visibility 断言。
 _VISIBILITY = re.compile(r"(?:应当|应该|成功|正确)?(?:显示|展示|可见|出现|存在)")
-# 动词后跟这些词是状态描述(交给 page_health/readonly 等专门断言),不是具体值。
-_OPAQUE_VALUES = {
-    "正常", "正确", "成功", "可用", "健康", "无误", "一致", "符合", "通过",
-    "只读", "可编辑", "禁用", "不可用", "异常", "错误", "报错", "失败",
-    "提示", "警告", "结果", "数据", "信息", "内容", "界面", "页面", "列表", "状态",
-}
 _OPAQUE_SUFFIXES = ("页面", "页", "数据", "信息", "结果", "内容", "界面",
                     "提示", "警告", "按钮", "字段")
 
@@ -628,85 +624,6 @@ def _natural_language_oracles(instruction: str) -> list[dict]:
         oracles.append({"kind": "field_text_equals", "value": field,
                         "expected": value, "source": span, "fields": []})
     return oracles
-
-
-def _ui_state_oracles(text: str) -> list[dict]:
-    """Compile UI state expectations that the legacy prose parser cannot bind.
-
-    The legacy parser treats "保存、提交" as one visibility target and keeps the
-    "输入框" token from "「X」输入框为空".  These four intents need dedicated
-    oracle kinds so the assertion is bound to the right control instead of
-    matching unrelated page text.
-    """
-    output: list[dict] = []
-    # 空态文案:"页面显示 暂无数据" 的值以"数据"结尾,会被可见性改写器当成
-    # 不透明词丢弃;空态是明确可观察的表格状态,单独编译成可见性断言。
-    for match in re.finditer(
-            r"(?:页面|列表|表格|结果|区域)?\s*(?:显示|展示|出现)?\s*"
-            r"(暂无数据|无数据|没有数据|无匹配结果|暂无内容|暂无记录|暂无结果)", text):
-        value = match.group(1)
-        if not any(item.get("kind") == "visibility" and item.get("value") == value
-                   for item in output):
-            output.append({"kind": "visibility", "value": value, "expected": True,
-                           "source": match.group(0).strip(), "fields": []})
-    # 「“保存、提交”显示」:旧解析器遇同一行还有"地址/URL"时会整行 continue,
-    # 可见性断言被吞。这里统一把引号内可见目标拆成逐项 visibility。
-    for match in re.finditer(r"[“\"]([^”\"\n]{1,40})[”\"]\s*显示", text):
-        raw = match.group(1).strip()
-        for label in [part.strip() for part in re.split(r"[、，,]", raw) if part.strip()]:
-            if label in _OPAQUE_VALUES or len(label) > 24:
-                continue
-            # "弹框仍然"显示" 是弹框状态(由 dialog_open 承接),不是页面可见文案。
-            if re.search(r"弹框|弹窗|对话框|弹层|仍然|依然|已关闭|已打开", label):
-                continue
-            if not any(item.get("kind") == "visibility" and item.get("value") == label
-                       for item in output):
-                output.append({"kind": "visibility", "value": label, "expected": True,
-                               "source": match.group(0), "fields": []})
-    # 页签选中态:"页签「X」为选中态" / "「X」页签默认选中" / "默认展示「X」页签"
-    for pattern in (
-        r"(?:页签|标签页|选项卡)\s*[「『“\"]([^」』”\"\n]{1,20})[」』”\"]\s*(?:为|是|处于)?\s*(?:默认)?(?:选中|激活|高亮)",
-        r"[「『“\"]([^」』”\"\n]{1,20})[」』”\"]\s*(?:页签|标签页|选项卡)\s*(?:为|是|处于)?\s*(?:默认)?(?:选中|激活|高亮)",
-        r"默认\s*(?:展示|显示|停留|进入)\s*[「『“\"]([^」』”\"\n]{1,20})[」』”\"]\s*(?:页签|标签页|选项卡)",
-    ):
-        for match in re.finditer(pattern, text):
-            label = match.group(1).strip()
-            if label and not any(item.get("value") == label for item in output):
-                output.append({"kind": "tab_selected", "value": label, "expected": True,
-                               "source": match.group(0), "fields": []})
-    # 列表/表格行数下限:"表格至少 1 行" / "列表至少 10 条"
-    for match in re.finditer(r"(?:表格|列表|结果|数据)\s*(?:中|里|页)?\s*(?:至少|不少于|>=|≥)\s*(\d+)\s*(?:行|条)", text):
-        output.append({"kind": "grid_row_count", "value": int(match.group(1)), "expected": True,
-                       "source": match.group(0), "fields": []})
-    # 输入框已被清空:"「X」输入框为空"
-    for match in re.finditer(
-            r"[「『“\"]([^」』”\"\n]{1,24})[」』”\"]\s*(?:输入框|字段|条件)?\s*(?:中|里)?\s*"
-            r"(?:内容|值)?\s*(?:为|是|应)?\s*(?:空|为空|空值|已清空|被清空)", text):
-        label = match.group(1).strip()
-        if label:
-            output.append({"kind": "field_value_equals", "value": label, "expected": "",
-                           "source": match.group(0), "fields": []})
-    # 地址断言:"地址包含 cost/baseline/create?id="
-    for match in re.finditer(r"(?:地址|URL|url|链接)\s*(?:包含|含有|中带|中包括|为)\s*([^\s，。；;,]+)", text):
-        value = match.group(1).strip("。；;，,）)")
-        if value:
-            output.append({"kind": "url_contains", "value": value, "expected": True,
-                           "source": match.group(0), "fields": []})
-    # 弹框开/关:"弹框仍然显示" / "弹框已关闭"
-    if re.search(r"(?:弹框|弹窗|对话框|弹层)", text):
-        closed = re.search(
-            r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,10}?(?:已关闭|已消失|关闭了|不复存在)", text)
-        opened = None if closed else re.search(
-            r"(?:弹框|弹窗|对话框|弹层)[^。；;\n]{0,12}?(?:仍然|仍|依然|还)?\s*"
-            r"(?:显示|可见|存在|打开|未关闭|不关闭|没有关闭)", text)
-        matched = closed or opened
-        if matched:
-            # source 取原文片段:它要能覆盖产生该断言的预期行,否则 _line_resolved
-            # 会把同一行又列进 unresolved_expectations,把整条用例拖成 INCONCLUSIVE。
-            output.append({"kind": "dialog_open", "value": "dialog",
-                           "expected": closed is None,
-                           "source": matched.group(0), "fields": []})
-    return output
 
 
 def _normalize_ui_oracles(oracles: list[dict]) -> list[dict]:

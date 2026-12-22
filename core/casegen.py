@@ -29,6 +29,7 @@ import yaml
 from core.case_v2 import STRICT_OPERATORS, validate_v2
 from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, quotes
 from core.provenance import build_provenance
+from core.ui_state_patterns import ui_state_oracles
 
 # ── 动作词表(与 core.case_execution.STEP_ACTION_MAP 对齐)────────────────
 STEP_VERBS = {
@@ -271,7 +272,8 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
         click_match = re.search(
             r"(点击|单击|点一下)[^。；;]{0,24}?"
             r"[「“\"']?(批量删除|无需测算|新建|复制|查看|编辑|转办|删除|提交|保存|返回|"
-            r"确定|取消|添加行|暂存|数据导出|模板导入|锁定|已锁定|完成|重试|查询|搜索|收起)"
+            r"确定|取消|添加行|暂存|数据导出|模板导入|锁定|已锁定|完成|重试|查询|搜索|重置|"
+            r"收起|下一页)"
             r"[」”\"']?", line)
         if click_match:
             label = click_match.group(2)
@@ -279,6 +281,20 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
                 steps.append({"action": "click", "target": label})
             else:
                 issues.append(Issue("AMBIGUOUS_STEP", f"控件『{label}』不在页模型白名单", line))
+            continue
+        # 带控件词的口语步骤:「在“X”输入框输入 Y」「在“X”下拉框中选择 Y」。
+        # 不加引号的旧 inline 规则会把"输入框"的"输入"吃成动词,值落到 NEEDS_VALUE。
+        control_input = re.search(
+            r"(?:在|向)\s*[「“‘\"']([^「」“”‘’\"'\s，,。；]{1,20})[」”’\"']\s*"
+            r"(?:输入框|搜索框|文本框|下拉框|选择框|选择器|筛选框|条件框)\s*(?:中|里|内)?\s*"
+            r"(输入|填写|填入|选择)\s*[:：]?\s*"
+            r"[「“‘\"']?([^「」“”‘’\"'\s，,。；]{1,80})[」”’\"']?", line)
+        if control_input:
+            label = control_input.group(1).strip()
+            verb = control_input.group(2)
+            value = control_input.group(3).strip()
+            steps.append({"action": "select" if verb == "选择" else "fill",
+                          "target": label, "value": value})
             continue
         # 口语步骤「在“X”输入“Y”」「在X选择Y」:没有"为/："连接词,也常不加引号。
         # 旧词表只认"输入…为…",这类真实用例步骤会落成 UNMAPPED_STEP。
@@ -305,6 +321,11 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
                 issues.append(Issue("NEEDS_VALUE", "输入动作没有给出具体值", line))
                 continue
             steps.append({"action": "fill", "target": label, "value": value})
+            continue
+        # 「勾选第一条记录」是受控动作 select_first_row(执行器在弹框/表格里取首个可见
+        # checkbox),目标不是具名控件;其余勾选必须落在控件白名单上。
+        if re.search(r"^(?:勾选|选中|选择)\s*(?:第\s*[一1]\s*[条行]|首[条个行]|第一个)", line):
+            steps.append({"action": "select_first_row"})
             continue
         if re.search(r"(勾选|取消勾选)", line):
             label = _step_target(line)
@@ -364,6 +385,65 @@ def _api_oracle(method: str, path: str, source: str) -> dict[str, Any]:
         "exec": {"kind": "api_status", "value": path, "expected": 200,
                  "method": method.upper(), "path": path, "source": source, "fields": []},
     }
+
+
+_REMAINDER_PUNCT = re.compile(r"[\s，,。；;：:、]+")
+
+
+def _pattern_oracles(profile: PageProfile, line: str) -> tuple[list[dict[str, Any]], list[Issue], bool]:
+    """把通用 UI 状态句式(页签选中/行数下限/输入框为空/地址包含/空态/弹框开合)
+    编译成可判 oracle;返回 (oracles, issues, partial)。
+
+    页签选中态只认页模型登记过的页签,否则不猜;行内除匹配片段外还挂着别的内容
+    (如"弹框已打开并显示 选择数据")时记部分覆盖交人工,不静默吞掉。
+    """
+    drafts = ui_state_oracles(line)
+    if not drafts:
+        return [], [], False
+    oracles: list[dict[str, Any]] = []
+    sources: list[str] = []
+    for draft in drafts:
+        kind = str(draft.get("kind") or "")
+        value = draft.get("value")
+        source = str(draft.get("source") or "")
+        if kind == "tab_selected":
+            if str(value) not in profile.tab_labels():
+                continue
+            oracle = _oracle("tab_selected", value=str(value), expected=True,
+                             operator="equals", source=line, subject=f"页签 {value}")
+        elif kind == "grid_row_count":
+            oracle = _oracle("grid_row_count", value=int(value), expected=True,
+                             operator="gte", source=line, subject=f"表格行数≥{value}")
+        elif kind == "field_value_equals":
+            oracle = _oracle("field_value_equals", value=str(value), expected="",
+                             operator="equals", source=line, subject=str(value), strength="L2")
+        elif kind == "url_contains":
+            oracle = _oracle("url_contains", value=profile.normalize_path(str(value)),
+                             expected=True, operator="contains", source=line,
+                             subject="当前 URL", strength="L2")
+        elif kind == "dialog_open":
+            oracle = _oracle("dialog_open", value="dialog",
+                             expected=bool(draft.get("expected", True)),
+                             operator="equals", source=line, subject="弹框")
+        elif kind == "visibility":
+            oracle = _oracle("visibility", value=str(value),
+                             expected=bool(draft.get("expected", True)),
+                             operator="equals", source=line, subject=str(value))
+        else:
+            continue
+        oracles.append(oracle)
+        if source:
+            sources.append(source)
+    if not oracles:
+        return [], [], False
+    remainder = line
+    for source in sources:
+        remainder = remainder.replace(source, "", 1)
+    partial = bool(_REMAINDER_PUNCT.sub("", remainder))
+    issues: list[Issue] = []
+    if partial:
+        issues.append(Issue("PARTIAL_LINE_COVERAGE", "该行仅部分可判读,剩余语义未覆盖", line))
+    return oracles, issues, partial
 
 
 def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tuple[list[dict[str, Any]], list[Issue], list[str], list[dict[str, Any]]]:
@@ -508,6 +588,48 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
             line_oracles.append(_oracle("validation_message", value=prompt.group(1), expected=True,
                                         operator="contains", source=line,
                                         subject=prompt.group(1), strength="L1"))
+        # 通用 UI 状态句式(共享 ui_state_patterns;与自然语言入参解析器同一套规则):
+        # 页签选中态 / 表格行数下限 / 输入框为空 / 地址包含 / 空态文案 / 弹框开合。
+        pattern_covered = False
+        if not line_oracles:
+            pattern_oracles, pattern_issues, pattern_partial = _pattern_oracles(profile, line)
+            if pattern_oracles:
+                line_oracles.extend(pattern_oracles)
+                issues.extend(pattern_issues)
+                pattern_covered = True
+                if pattern_partial:
+                    unmapped.append(line)
+        # 无引号的"页面显示 A、B"存在性列表:token 命中页模型登记(列名/控件/文案)才做
+        # equals 可见性断言;混入未登记 token 时只对已知部分做受限断言,整行仍进 open_questions。
+        if not line_oracles:
+            presence = re.search(
+                r"(?:页面|弹框|弹窗|对话框|表头|表格|列表|区域|编辑页|详情页)\s*(?:中|里|页)?\s*"
+                r"(?:显示|展示|出现|包含)\s*[:：]?\s*"
+                r"([^\s，。；:：「」“”\"'（）()]+(?:\s*[、,，]\s*[^\s，。；:：「」“”\"'（）()]+)+)\s*$",
+                line)
+            if presence:
+                tokens = [t.strip() for t in re.split(r"\s*[、,，]\s*", presence.group(1))
+                          if t.strip()]
+                known = (profile.controls("") | profile.row_actions()
+                         | profile.known_texts() | set(columns))
+                unknown = [t for t in tokens if t not in known]
+                emitted = 0
+                for token in dict.fromkeys(tokens):
+                    if token not in known:
+                        continue
+                    if any(o.get("kind") == "visibility" and o.get("expected") is True
+                           and (o.get("exec") or {}).get("value") == token
+                           for o in [*oracles, *line_oracles]):
+                        continue
+                    line_oracles.append(_oracle("visibility", value=token, expected=True,
+                                                operator="equals", source=line, subject=token,
+                                                restricted=bool(unknown)))
+                    emitted += 1
+                if unknown and emitted:
+                    issues.append(Issue("RESTRICTED_ORACLE",
+                                        "存在性列表仅对已登记 token 做受限断言,未登记:"
+                                        + "、".join(unknown), line))
+                    unmapped.append(line)
         # 引号文本的"存在性"断言仅用于"展示/提供/出现"这类存在语义;
         # "恢复为/变为/激活"等状态语义没有对应 oracle,记为未覆盖而不是假绿。
         quote = _q(line)
@@ -540,7 +662,8 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
                 if re.fullmatch(r"[A-Z]{2,}\d{6,}", text) or len(text) >= 2:
                     line_oracles.append(_oracle("visibility", value=text, expected=True,
                                                 operator="equals", source=line, subject=text))
-        elif quote and state_words.search(line) and not presence_words.search(line):
+        elif (quote and state_words.search(line) and not presence_words.search(line)
+              and not pattern_covered):
             issues.append(Issue("NEEDS_ACTIVE_STATE_ORACLE",
                                 "状态/激活态断言缺少可量测信号(oracle 词表无 active_tab 等)", line))
             issues.append(Issue("UNMAPPED_EXPECTATION", "预期无法转成可机判断言", line))
@@ -552,7 +675,8 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str) -> tupl
             issues.append(Issue("ROUTED_API", "已路由到接口测试(需要接口层执行器)", line))
         if line_oracles:
             oracles.extend(line_oracles)
-            if state_words.search(line) and not presence_words.search(line):
+            if (state_words.search(line) and not presence_words.search(line)
+                    and not pattern_covered):
                 issues.append(Issue("PARTIAL_LINE_COVERAGE", "该行仅部分可判读,剩余语义未覆盖", line))
         else:
             unmapped.append(line)

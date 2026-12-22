@@ -83,6 +83,8 @@ This status is the implementation-side companion to the design plans. A passing 
 | P2-9 One-shot generate-and-run closure | Implemented | contract | `scripts/generate_and_run.py` + `crosscheck generate-and-run` chains generate → audit → execute (executable only, write flags normalized to read-only unless explicitly allowed) → failure feedback → `report.json`; skips execution when no executable case exists. Regression: `tests/test_p2_closures.py`. |
 | P2-10 Failure attribution feedback | Implemented | contract | `core/case_feedback.py` + `crosscheck case-feedback` maps failed summary rows to `RUNTIME_ASSERTION_FAILED`/`RUNTIME_SELECTOR_FAILED`/`RUNTIME_STEP_FAILED` issues appended to case YAML (idempotent, deduplicated, never touches PASS rows; unmatched rows listed). Regression: `tests/test_p2_closures.py`. |
 
+| R1.4 UI state oracle patterns + second validation set | Implemented | contract/workspace | `core/ui_state_patterns.py` is the single shared rule set for generic UI state prose (tab selected / row-count minimum / empty field / URL contains / empty-state text / dialog open-close), reused by both `agent_test_intake` and `casegen`; `casegen` also binds unquoted `页面显示 A、B` presence lists against page-profile-known tokens only (unknown tokens stay in `open_questions` with `RESTRICTED_ORACLE`), and `_compile_steps` now handles quoted `「X」输入框输入 Y`, `点击「重置」/「下一页」` and `勾选第一条记录`→`select_first_row`. `cost-baseline-ui` (10 pure-UI prose cases) joins `golden_sets.yaml` as the second validation set: executable 1→6, strict_ratio 0.6667→0.9; cost-baseline strict_ratio 0.5735→0.5915. Regression: `tests/test_r1_4_oracle_patterns.py`. |
+
 ## Verification levels
 
 - `contract`: deterministic offline code/schema behavior.
