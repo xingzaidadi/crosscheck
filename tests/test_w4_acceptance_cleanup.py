@@ -148,3 +148,33 @@ def test_cleanup_failed_detects_passed_status_with_residue():
     assert _cleanup_failed({"cleanup": {"status": "PASSED", "residue": 3}}) is True
     assert _cleanup_failed({"cleanup": {"status": "PASSED", "residue": 0}}) is False
     assert _cleanup_failed({"cleanup": {"status": "NEEDS_CONFIG"}}) is False
+
+
+# ── 契约可选清理方式(db_delete / api / max_rows)必须透传到编译产物 ──────
+
+
+class _ProfileStub:
+    def __init__(self, contracts):
+        self._contracts = contracts
+
+    def cleanup_contracts(self):
+        return self._contracts
+
+
+def test_cleanup_for_passes_through_optional_cleanup_methods():
+    from core.casegen import _cleanup_for
+
+    contract = {
+        "id": "c1", "module_regex": ".", "db": "p2p",
+        "allowed_tables": ["t1"], "targets": [{"table": "t1", "column": "name"}],
+        "marker": "AUTOTEST-${run}-${case_id}",
+        "db_delete": True, "max_rows": 10,
+        "api": {"query": {"method": "POST", "path": "/q"},
+                "delete": {"method": "DELETE", "path": "/d/{id}"}},
+    }
+    cleanup = _cleanup_for(_ProfileStub([contract]), "m", "s")
+    assert cleanup["db_delete"] is True
+    assert cleanup["max_rows"] == 10
+    assert cleanup["api"]["delete"]["path"] == "/d/{id}"
+    assert "db_delete" not in _cleanup_for(
+        _ProfileStub([{**contract, "db_delete": False, "api": {}}]), "m", "s")

@@ -1277,6 +1277,14 @@ def _cleanup_for(profile: PageProfile, module: str, steps_text: str) -> dict[str
         # 契约可选声明:作用于已有夹具记录的写用例如何还原(W3 执行器用)。
         if isinstance(contract.get("restore"), dict) and contract["restore"]:
             cleanup["restore"] = dict(contract["restore"])
+        # 契约可选声明:可执行的清理方式(API 清理优先 / DB 直删显式开启)与行数上限。
+        if isinstance(contract.get("api"), dict) and contract["api"]:
+            cleanup["api"] = dict(contract["api"])
+        if contract.get("db_delete") is True:
+            cleanup["db_delete"] = True
+        if isinstance(contract.get("max_rows"), int) and not isinstance(contract.get("max_rows"), bool) \
+                and contract["max_rows"] > 0:
+            cleanup["max_rows"] = int(contract["max_rows"])
         return cleanup
     return None
 
