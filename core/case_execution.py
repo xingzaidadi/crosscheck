@@ -209,8 +209,14 @@ def weak_oracles(case: dict) -> list[dict]:
 
 
 def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
-                         risk_policy: str = "read_only", allow_write: bool = False,
-                         write_scope: str = "", persist_regression: bool = False) -> AgentTestPlan:
+                         risk_policy: str | None = None, allow_write: bool | None = None,
+                         write_scope: str | None = None,
+                         persist_regression: bool = False) -> AgentTestPlan:
+    from core.write_policy import effective_write_policy
+
+    # 默认与各入口一致:authorized_write + 默认 scope;显式 read_only/allow_write=False 才关闭。
+    risk_policy, allow_write, write_scope = effective_write_policy(
+        risk_policy, allow_write, write_scope)
     base_url = url
     page_step = next((step for step in case.get("steps") or []
                       if isinstance(step, dict) and step.get("action") == "page"), None)

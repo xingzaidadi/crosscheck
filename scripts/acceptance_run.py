@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.suite_acceptance import evaluate_suite_acceptance  # noqa: E402
+from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
 from scripts.case_run import execute  # noqa: E402
 
 _EXIT = {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 4}
@@ -30,6 +31,8 @@ def exit_code(verdict: str) -> int:
 
 
 def run_acceptance(args: Namespace) -> dict:
+    # 与 ui_run/case_run 共用一套写默认值:默认放开写,--read-only/--no-allow-write 关闭。
+    normalize_write_args(args)
     result = execute(args)
     report_dir = Path(str(result.get("report_dir") or ""))
     summary_path = report_dir / "summary.json"
@@ -72,8 +75,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", help="只跑指定 case_id,逗号分隔")
     parser.add_argument("--role", default="default")
     parser.add_argument("--risk-policy", choices=("read_only", "authorized_write"),
-                        default="read_only")
-    parser.add_argument("--allow-write", action="store_true")
+                        default=DEFAULT_RISK_POLICY)
+    parser.add_argument("--allow-write", action=argparse.BooleanOptionalAction, default=True,
+                        help="写操作默认放开;--no-allow-write 显式关闭")
+    parser.add_argument("--read-only", action="store_true",
+                        help="显式关闭写操作(等价 --no-allow-write)")
     parser.add_argument("--write-scope")
     parser.add_argument("--allow-destructive", action="store_true")
     parser.add_argument("--max-steps", type=int, default=30)

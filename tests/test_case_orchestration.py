@@ -164,8 +164,17 @@ def test_authorized_write_case_has_no_write_scope_clarification():
 def test_unathorized_write_case_keeps_write_scope_clarification():
     cases = [RawCase(name="TC-W 新建", steps_text="点击「新建」按钮",
                      expected_text="弹出新建弹框")]
-    plan = build_case_plans(cases, "https://example.test")[0]
+    plan = build_case_plans(cases, "https://example.test",
+                            risk_policy="read_only", allow_write=False)[0]
     assert "write_scope" in [item.get("id") for item in plan.plan["clarifications"]]
+
+
+def test_default_case_plans_allow_writes_without_clarification():
+    cases = [RawCase(name="TC-W 新建", steps_text="点击「新建」按钮",
+                     expected_text="弹出新建弹框")]
+    plan = build_case_plans(cases, "https://example.test")[0]
+    assert plan.plan["clarifications"] == [], plan.plan["clarifications"]
+    assert plan.plan["risk_policy"] == "authorized_write"
 
 
 def test_write_word_only_in_expected_does_not_block_read_only_case():

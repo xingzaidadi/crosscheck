@@ -30,11 +30,16 @@ def execute_manifest(manifest: str | Path, output: str | Path, *, workspace: str
         args = SimpleNamespace(
             url=str(scenario["url"]), instruction=str(scenario["instruction"]),
             workspace=workspace, role=str(scenario.get("role") or "default"), session=scenario.get("session"),
-            risk_policy="read_only", allow_write=False, write_scope=None,
+            # 默认放开写;scenario 可用 risk_policy/allow_write/read_only/write_scope 覆盖。
+            risk_policy=scenario.get("risk_policy"), allow_write=scenario.get("allow_write"),
+            read_only=bool(scenario.get("read_only")), write_scope=scenario.get("write_scope") or "",
+            allow_destructive=bool(scenario.get("allow_destructive")),
             run_id=f"acceptance-{index:03d}", max_steps=int(scenario.get("max_steps") or 30),
             headed=bool(scenario.get("headed")), no_persist=False, no_session_refresh=False,
             interactive_login=bool(scenario.get("interactive_login", True)),
         )
+        from core.write_policy import normalize_write_args
+        normalize_write_args(args)
         result = run(args)
         result["scenario_id"] = str(scenario.get("id") or index)
         result["human_intervention"] = result.get("status") == "AUTH_REQUIRED"

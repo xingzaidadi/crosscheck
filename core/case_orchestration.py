@@ -65,8 +65,13 @@ def _precondition_steps(case: RawCase) -> str:
 
 
 def build_case_plans(cases: list[RawCase], url: str, source_manifest: dict[str, Any] | None = None,
-                     *, risk_policy: str = "read_only", allow_write: bool = False,
-                     write_scope: str = "") -> list[CasePlan]:
+                     *, risk_policy: str | None = None, allow_write: bool | None = None,
+                     write_scope: str | None = None) -> list[CasePlan]:
+    from core.write_policy import effective_write_policy
+
+    # 默认放开写(与 CLI 入口同一套语义);显式 read_only/allow_write=False 才关闭。
+    risk_policy, allow_write, write_scope = effective_write_policy(
+        risk_policy, allow_write, write_scope)
     refs = [str(item.get("path")) for item in (source_manifest or {}).get("sources", [])
             if item.get("status") == "INDEXED"]
     plans: list[CasePlan] = []

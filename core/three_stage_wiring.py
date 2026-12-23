@@ -50,8 +50,8 @@ def make_ui_runner(
     evidence_root: Path,
     session: str | None = None,
     headed: bool = False,
-    risk_policy: str = "read_only",
-    allow_write: bool = False,
+    risk_policy: str | None = None,
+    allow_write: bool | None = None,
     max_steps: int = 20,
 ) -> Callable[[dict[str, Any], StageContext], Any]:
     """
@@ -63,17 +63,20 @@ def make_ui_runner(
         from core.agent_test_intake import AgentTestRequest, build_agent_plan
         from core.browser_session import SessionOptions, open_session
         from core.ui_agent.runtime import AgentRuntime
+        from core.write_policy import effective_write_policy
 
         ui = exec_spec.get("ui") or {}
         url = ui.get("page_url") or exec_spec.get("base_url") or ""
         if not url:
             raise ValueError(f"exec_spec.ui 无 page_url,无法执行 UI: {context.case_id}")
         instruction = ui.get("instruction") or exec_spec.get("title") or context.case_id
+        policy, allowed, scope = effective_write_policy(
+            risk_policy, allow_write, exec_spec.get("write_scope") or "")
 
         request = AgentTestRequest(url=url, instruction=instruction,
                                    role=exec_spec.get("role", "default"),
-                                   risk_policy=risk_policy, allow_write=allow_write,
-                                   write_scope=exec_spec.get("write_scope", ""))
+                                   risk_policy=policy, allow_write=allowed,
+                                   write_scope=scope)
         plan = build_agent_plan(request)
 
         evidence_dir = Path(evidence_root) / context.case_id / "evidence"
@@ -82,11 +85,14 @@ def make_ui_runner(
         options = SessionOptions(headless=not headed, storage_state=session if session else None)
         with open_session(options) as browser_session:
             page = browser_session.page
-            runtime = AgentRuntime(policy=risk_policy, allow_write=allow_write,
-                                   write_scope=exec_spec.get("write_scope", ""),
-                                   max_steps=max_steps)
+            runtime = AgentRuntime(policy=policy, allow_write=allowed,
+                                   write_scope=scope, max_steps=max_steps)
             return runtime.run(page, plan, evidence_dir)
 
+    from core.write_policy import effective_write_policy
+
+    # 供调用方/测试核对的归一化结果(默认放开写;显式 read_only 才关闭)。
+    runner.write_policy = effective_write_policy(risk_policy, allow_write, "")
     return runner
 
 
@@ -194,7 +200,7 @@ def build_agents(
     auto_verify: bool = False,
     session: str | None = None,
     headed: bool = False,
-    allow_write: bool = False,
+    allow_write: bool | None = None,
     db_factory: Callable[[], Any] | None = None,
     db_name: str = "",
     with_checker: bool = False,

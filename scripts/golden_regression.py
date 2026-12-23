@@ -26,17 +26,23 @@ def _acceptance_execute(cases_path: Path, spec: dict, *, workspace: Path,
     """真实执行验收(--execute):编排在 scripts 层,core 通过 execute_runner 注入调用。"""
     from scripts.acceptance_run import run_acceptance
 
+    from core.write_policy import normalize_write_args
+
     args = Namespace(
         cases=str(cases_path), url=str(spec.get("url") or ""),
         source=list(spec.get("source") or []), workspace=str(workspace),
         session=str(spec.get("session") or ""), run_id=run_id, only="", role="default",
-        risk_policy="read_only", allow_write=False, read_only=False, write_scope="",
-        allow_destructive=False, max_steps=30, headed=False, no_persist=False,
-        no_session_refresh=False, interactive_login=False, plan_only=False,
+        # 与 acceptance_run 共用写默认值:默认放开写;spec 可用
+        # risk_policy/allow_write/read_only/write_scope/allow_destructive 覆盖。
+        risk_policy=spec.get("risk_policy"), allow_write=spec.get("allow_write"),
+        read_only=bool(spec.get("read_only")), write_scope=spec.get("write_scope") or "",
+        allow_destructive=bool(spec.get("allow_destructive")), max_steps=30, headed=False,
+        no_persist=False, no_session_refresh=False, interactive_login=False, plan_only=False,
         confirmations=None, allow_unresolved=False, min_quality=90.0,
         compiled=True, ui_only=False, include_non_ui=False, workers=1, browser="chromium",
         min_strict_ratio=None, repeat=None,
     )
+    normalize_write_args(args)
     payload = run_acceptance(args)
     report_dir = Path(str(payload.get("report_dir") or ""))
     summary_path = report_dir / "summary.json"
