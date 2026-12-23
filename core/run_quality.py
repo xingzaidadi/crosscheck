@@ -116,8 +116,17 @@ def _failed_assertions(case: dict) -> list[dict]:
 
 def _cleanup_failed(case: dict) -> bool:
     cleanup = case.get("cleanup")
-    return (isinstance(cleanup, dict)
-            and str(cleanup.get("status") or "").upper() == "FAILED")
+    if not isinstance(cleanup, dict):
+        return False
+    if str(cleanup.get("status") or "").strip().upper() == "FAILED":
+        return True
+    residue = cleanup.get("residue")
+    if residue is None or isinstance(residue, bool):
+        return False
+    try:
+        return float(residue) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _is_failed_case(case: dict) -> bool:

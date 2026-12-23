@@ -93,9 +93,20 @@ def _cleanup_layer(item: dict) -> list[dict]:
     cleanup = item.get("cleanup")
     if not isinstance(cleanup, dict) or not cleanup:
         return []
-    status = str(cleanup.get("status") or "")
+    status = str(cleanup.get("status") or "").strip().upper()
     residue = cleanup.get("residue")
-    ok = True if status == "PASSED" else False if status == "FAILED" else None
+    residue_num = None
+    if residue is not None and not isinstance(residue, bool):
+        try:
+            residue_num = float(residue)
+        except (TypeError, ValueError):
+            residue_num = None
+    if status == "FAILED" or (residue_num is not None and residue_num > 0):
+        ok = False
+    elif status == "PASSED" and residue_num == 0.0:
+        ok = True
+    else:
+        ok = None
     before = {str(row.get("table") or "") + "." + str(row.get("column") or ""): row.get("count")
               for row in cleanup.get("before_targets") or [] if isinstance(row, dict)}
     rows = []

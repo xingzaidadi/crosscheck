@@ -30,6 +30,16 @@ def _float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _residue_number(value: Any) -> float | None:
+    """残留数只认数值(或可解析的数字字符串);缺失/布尔/无法解析 → None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _expected_ids(results: list[dict], statuses: set[str], limit: int = 5) -> str:
     ids = [str(row.get("case_id") or row.get("title") or "")
            for row in results
@@ -183,26 +193,33 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
     if needs_input:
         inconclusive_reasons.append(f"{needs_input} 条用例缺少执行所需输入（NEEDS_INPUT）")
 
-    # 写用例清理门禁:残留 > 0 → FAIL;没有可核实证据 → INCONCLUSIVE。
+    # 写用例清理门禁:残留 > 0 或清理 FAILED → FAIL;只有"清理 PASSED 且残留
+    # 明确为 0"才算可核实,其余(缺证据/状态非 PASSED/缺残留数字)→ INCONCLUSIVE。
     write_rows = [row for row in (summary.get("cases") or [])
                   if isinstance(row, dict) and str(row.get("risk") or "") == "write"]
     dirty: list[str] = []
     unverified: list[str] = []
+    verified = 0
     for row in write_rows:
         case_id = str(row.get("case_id") or "")
         cleanup = row.get("cleanup") if isinstance(row.get("cleanup"), dict) else {}
-        status = str(cleanup.get("status") or "")
+        status = str(cleanup.get("status") or "").strip().upper()
         residue = cleanup.get("residue")
-        if status == "FAILED" or (_float(residue) if residue is not None else 0) > 0:
+        residue_num = _residue_number(residue)
+        if status == "FAILED" or (residue_num is not None and residue_num > 0):
             dirty.append(f"{case_id}(残留 {residue})")
-        elif status != "PASSED":
+        elif status == "PASSED" and residue_num == 0.0:
+            verified += 1
+        else:
             unverified.append(case_id)
     if dirty:
         fail_reasons.append(f"{len(dirty)} 条写用例清理后仍有残留: {'、'.join(dirty[:5])}")
     if unverified:
         inconclusive_reasons.append(
-            f"{len(unverified)} 条写用例缺少可核实的清理证据: {'、'.join(unverified[:5])}")
+            f"{len(unverified)} 条写用例缺少可核实的清理证据(需清理 PASSED 且残留=0): "
+            f"{'、'.join(unverified[:5])}")
     metrics["write_cases"] = len(write_rows)
+    metrics["cleanup_passed"] = verified
     metrics["cleanup_unverified"] = len(unverified)
     metrics["cleanup_residue"] = len(dirty)
 
