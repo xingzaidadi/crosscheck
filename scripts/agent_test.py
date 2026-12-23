@@ -229,8 +229,9 @@ def _api_only_plan(plan) -> bool:
 def _run_api_only(args, request, plan, workspace: Path, run_dir: Path, run_id: str, *,
                   session: str, session_source: str, login_warning: str,
                   reusable_asset: dict | None) -> dict:
-    """纯接口计划执行:不开浏览器,用登录态 cookie 发只读请求并原生评估 api 层。"""
-    from core.api_execution import ApiTransportError, execute_api_calls
+    """纯接口计划执行:不开浏览器,用登录态 cookie 发请求(受写策略约束)并原生评估 api 层。"""
+    from core.api_execution import ApiTransportError, WriteBlockedError, execute_api_calls
+    from core.write_cleanup import marker_for
 
     api_kinds = {"api_request", "api_status", "api_field", "api_state", "api_value",
                  "api_params", "api_absent", "api_observed"}
@@ -240,16 +241,38 @@ def _run_api_only(args, request, plan, workspace: Path, run_dir: Path, run_id: s
                   "url": "", "title": "", "warning": ""}
     collector = ApiEventCollector()
     outcome: dict = {"events": [], "calls": [], "duration_s": 0}
+    cleanup = getattr(plan, "cleanup", None) or {}
+    cleanup = cleanup if isinstance(cleanup, dict) else {}
+    marker = marker_for({"case_id": str(getattr(plan, "case_id", "") or ""),
+                         "cleanup": cleanup}, run_id)
+    marker_field = str(cleanup.get("marker_field") or "")
+    blocked = ""
     error = ""
     try:
-        outcome = execute_api_calls(plan.api_calls, base_url=plan.url or args.url,
-                                    session_file=session or None)
+        outcome = execute_api_calls(
+            plan.api_calls, base_url=plan.url or args.url, session_file=session or None,
+            policy=request.risk_policy, allow_write=bool(request.allow_write),
+            write_scope=str(request.write_scope or ""),
+            allow_destructive=bool(getattr(request, "allow_destructive", False)),
+            marker=marker, marker_field=marker_field)
+    except WriteBlockedError as exc:
+        # 写闸门拦截:一个请求都没发,按 BLOCKED 呈现(不冒充业务 FAILED/环境错误)。
+        blocked = str(exc)[:500]
     except (ApiTransportError, ValueError) as exc:
         error = str(exc)[:500]
     collector.events.extend(outcome["events"])
     flushed = collector.flush(run_dir / "evidence")
     evidence_paths = [str(flushed["path"])]
-    if error:
+    if blocked:
+        api_layer = {"layer": "api", "status": "NEEDS_CONFIG",
+                     "counts": {"passed": 0, "failed": 0, "needs_config": 1,
+                                "inconclusive": 0, "blocking": False},
+                     "blocks": False, "results": [], "message": blocked,
+                     "evidence": evidence_paths, "events": 0}
+        execution = {"status": "BLOCKED", "actions": [], "assertions": [],
+                     "evidence": evidence_paths, "duration_s": 0, "error": blocked,
+                     "api_calls": []}
+    elif error:
         api_layer = {"layer": "api", "status": "NEEDS_CONFIG",
                      "counts": {"passed": 0, "failed": 0, "needs_config": 1,
                                 "inconclusive": 0, "blocking": False},

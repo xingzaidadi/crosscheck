@@ -71,3 +71,19 @@ def is_readonly_api(method: str, path: str) -> bool:
     if verb in READ_ONLY_API_METHODS:
         return True
     return verb == "POST" and api_path_segment(path) in READ_ONLY_POST_SEGMENTS
+
+
+# ── 破坏性 API 判定(W2) ──────────────────────────────────────────────
+# DELETE,或尾段是删除/作废/撤销类动作的写接口 → 需要额外的 --allow-destructive。
+# 只读方法永不判为破坏性(即使路径里带 delete 字样)。
+DESTRUCTIVE_API_SEGMENTS = {"delete", "remove", "destroy", "revoke", "cancel",
+                            "invalidate", "disable", "deprecate", "discard"}
+
+
+def is_destructive_api(method: str, path: str) -> bool:
+    verb = str(method or "").upper()
+    if not verb or verb in READ_ONLY_API_METHODS:
+        return False
+    if verb == "DELETE":
+        return True
+    return api_path_segment(path) in DESTRUCTIVE_API_SEGMENTS

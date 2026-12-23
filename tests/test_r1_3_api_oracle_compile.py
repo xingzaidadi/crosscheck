@@ -6,19 +6,20 @@
    路径占位符用 profile 夹具解析,过 validate_v2;
 3. POST 查询接口的参数变体/边界值 → 多条 api_calls;被预期显式"拦截"的边界值
    不发请求、不生成断言;
-4. 写接口(POST submit / PUT / DELETE / 无路径)→ 保持 needs_api + API_WRITE_UNSUPPORTED,
-   不产出 api_calls;
-5. 无 HTTP 端点的接口层用例 → needs_api + API_ENDPOINT_UNRESOLVED;
+4. 写接口(W2 起):缺清理契约 → needs_review + CONTRACT_INVALID;作用于已有夹具且
+   契约未声明 restore → needs_review + WRITE_RESTORE_REQUIRED;都不产出 api_calls;
+5. 无 HTTP 端点的接口层用例(含只有写动词无路径)→ needs_api + API_ENDPOINT_UNRESOLVED;
 6. 占位符夹具缺失 → blocked_by_data + DATA_MISSING(带原因),不编造 id;
 7. build_plan_from_case 透传 api_calls,API-only 用例 requested_layers=["api"]、
    actions=[];evaluate_api_layer 按请求体/状态码/字段判 PASSED/FAILED/INCONCLUSIVE;
 8. layer_assertions:request_match 按请求体/query 过滤,match=all 要求全部匹配请求满足;
 9. execute_api_calls 对本地真实 HTTP stub 发请求:带 storageState cookie、
-   非 2xx 判 FAILED、写方法拒绝且不触达服务器、传输异常包成 ApiTransportError;
+   非 2xx 判 FAILED、写方法在未授权下拒绝且不触达服务器、传输异常包成 ApiTransportError;
 10. scripts.agent_test.run 的 API-only 端到端(无浏览器):报告 api 层证据真实落盘,
     缺登录态 → 401 → FAILED;
-11. workspace 集成:只读接口用例(TC56/57/60)转 executable,写/无端点用例保持
-    needs_api;strict 口径包含 api 断言,ui 口径单独保留;core 仍无业务词/表名。
+11. workspace 集成:只读接口用例(TC56/57/60)转 executable;写接口用例按 W2 语义
+    分流(缺 restore → needs_review、缺请求体夹具 → blocked_by_data、无端点 → needs_api);
+    strict 口径包含 api 断言,ui 口径单独保留;core 仍无业务词/表名。
 """
 from __future__ import annotations
 
@@ -259,7 +260,7 @@ def test_boundary_values_with_blocked_case_compile_to_status_oracles(tmp_path):
 # ── 4. 写接口 / 5. 无端点 / 6. 占位符缺失 ────────────────────────────
 
 
-def test_write_api_cases_stay_needs_api_without_api_calls(tmp_path):
+def test_write_api_case_without_cleanup_contract_needs_review(tmp_path):
     profile = _api_profile(tmp_path, placeholders={"id": "item_id"})
     gen = _api_case(
         profile,
@@ -267,14 +268,17 @@ def test_write_api_cases_stay_needs_api_without_api_calls(tmp_path):
         steps="1. POST /api/items/{id}/submit（无请求体）\n2. 校验返回结果",
         expected="1. 成功返回 true\n2. 状态更新为 PENDING_APPROVAL",
     )
-    assert gen.status == "needs_api"
+    assert gen.status == "needs_review"
     assert "api_calls" not in gen.case
-    assert "API_WRITE_UNSUPPORTED" in {i.code for i in gen.issues}
-    assert all(o["proof"] != "api" for o in gen.case["oracles"])
-    assert validate_v2(gen.case) == []
+    codes = {i.code for i in gen.issues}
+    assert "CONTRACT_INVALID" in codes
+    assert "API_WRITE_UNSUPPORTED" not in codes
+    assert gen.case["risk"] == "write" and gen.case["write_risk"] is True
+    # 契约不过 validate_v2 必须报错(缺 cleanup),不会带病执行。
+    assert any("cleanup" in error for error in validate_v2(gen.case))
 
 
-def test_write_api_without_http_path_reports_write_unsupported(tmp_path):
+def test_write_api_without_http_path_reports_endpoint_unresolved(tmp_path):
     profile = _api_profile(tmp_path)
     gen = _api_case(
         profile,
@@ -282,7 +286,7 @@ def test_write_api_without_http_path_reports_write_unsupported(tmp_path):
         expected="1. 返回 true",
     )
     assert gen.status == "needs_api"
-    assert "API_WRITE_UNSUPPORTED" in {i.code for i in gen.issues}
+    assert "API_ENDPOINT_UNRESOLVED" in {i.code for i in gen.issues}
     assert "api_calls" not in gen.case
 
 
@@ -600,30 +604,41 @@ def test_workspace_api_cases_become_executable_and_core_stays_business_free(tmp_
     assert {o["exec"]["field_path"] for o in by_id["TC56-API"].case["oracles"]
             if o["kind"] == "api_field"} == {
         "id", "estimationCode", "estimationType", "status", "templates"}
-    for case_id in ("TC58-API", "TC59-API", "TC61-API", "TC62-API-ID", "TC63", "TC64", "TC65"):
+    # W2 写接口语义:TC58 打在已有夹具记录上且契约未声明 restore → needs_review;
+    # TC59 请求体占位符缺夹具 → blocked_by_data;TC61-65 无端点 → needs_api。
+    assert by_id["TC58-API"].status == "needs_review"
+    assert "WRITE_RESTORE_REQUIRED" in {i.code for i in by_id["TC58-API"].issues}
+    assert "CONTRACT_INVALID" not in {i.code for i in by_id["TC58-API"].issues}
+    assert by_id["TC59-API"].status == "blocked_by_data"
+    assert "DATA_MISSING" in {i.code for i in by_id["TC59-API"].issues}
+    for case_id in ("TC61-API", "TC62-API-ID", "TC63", "TC64", "TC65"):
         item = by_id[case_id]
         assert item.status == "needs_api", (case_id, item.status)
-        assert "api_calls" not in item.case
+    for case_id in ("TC58-API", "TC59-API", "TC61-API", "TC62-API-ID",
+                    "TC63", "TC64", "TC65"):
+        assert "api_calls" not in by_id[case_id].case
+    assert by_id["TC58-API"].case["write_risk"] is True
+    assert by_id["TC59-API"].case["write_risk"] is True
 
     rep = casegen_report(results)
     assert rep["by_status"].get("executable") == 15
-    assert rep["by_status"].get("needs_api") == 11
+    assert rep["by_status"].get("needs_api") == 9
     assert rep["by_issue"].get("CONTRACT_INVALID", 0) == 0
     assert rep["by_status"].get("blocked_by_data", 0) < 19
     assert rep["oracles_total"] == 86
     assert rep["strict_oracles_total"] == 56
     assert rep["strict_ratio"] == round(56 / 86, 4)
-    assert rep["ui_oracles_total"] == 62
-    assert rep["ui_strict_oracles_total"] == 42
-    assert rep["ui_strict_ratio"] == round(42 / 62, 4)
+    assert rep["ui_oracles_total"] == 60
+    assert rep["ui_strict_oracles_total"] == 40
+    assert rep["ui_strict_ratio"] == round(40 / 60, 4)
 
     specs = {spec["id"]: spec for spec in golden_regression.load_specs(ROOT / "workspace", root=ROOT)}
     cost = golden_regression.evaluate_set(specs["cost-baseline"], root=ROOT,
                                           out_dir=tmp_path / "golden-out")
     gen = cost["casegen"]
-    assert gen["ui_strict_oracles_total"] == 42
-    assert gen["ui_oracles_total"] == 62
-    assert gen["ui_strict_ratio"] == round(42 / 62, 4)
+    assert gen["ui_strict_oracles_total"] == 40
+    assert gen["ui_oracles_total"] == 60
+    assert gen["ui_strict_ratio"] == round(40 / 60, 4)
     assert gen["strict_oracles_total"] == 56
 
     core_text = "\n".join((ROOT / "core" / name).read_text(encoding="utf-8")

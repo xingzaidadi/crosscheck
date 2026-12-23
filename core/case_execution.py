@@ -233,6 +233,8 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     )
     plan.api_calls = [dict(item) for item in (case.get("api_calls") or [])
                       if isinstance(item, dict)]
+    plan.cleanup = dict(case.get("cleanup") or {}) if isinstance(case.get("cleanup"), dict) else {}
+    plan.case_id = str(case.get("case_id") or "")
     has_ui_oracle = any(str((oracle or {}).get("proof") or "") == "ui"
                         for oracle in case.get("oracles") or [])
     # 纯接口用例(只声明 api 断言 + 有 api_calls):不需要浏览器动作与 ui 层。

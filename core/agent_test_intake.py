@@ -127,8 +127,11 @@ class AgentTestPlan:
     risk_policy: str
     actions: list[dict] = field(default_factory=list)
     oracles: list[dict] = field(default_factory=list)
-    # 只读接口调用序列(R1.3):API-only 用例由执行器直接发请求,不开浏览器。
+    # 只读/受控写接口调用序列(R1.3/W2):API-only 用例由执行器直接发请求,不开浏览器。
     api_calls: list[dict] = field(default_factory=list)
+    # 写用例的清理声明(编译期 cleanup 契约)与 case_id(执行期 ${case_id} 占位用)。
+    cleanup: dict = field(default_factory=dict)
+    case_id: str = ""
     unresolved_expectations: list[str] = field(default_factory=list)
     write_risk: bool = False
     source_instruction: str = ""

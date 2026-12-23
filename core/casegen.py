@@ -28,7 +28,8 @@ import yaml
 
 from core.case_v2 import STRICT_OPERATORS, validate_v2
 from core.fixture_registry import load_ledger, merge_fixture
-from core.oracle_kinds import HTTP_RE, JUDGEABLE_OPERATORS, clean_api_path, is_readonly_api, quotes
+from core.oracle_kinds import (HTTP_RE, JUDGEABLE_OPERATORS, clean_api_path,
+                               is_destructive_api, is_readonly_api, quotes)
 from core.provenance import build_provenance
 from core.ui_state_patterns import ui_state_oracles
 
@@ -462,6 +463,8 @@ _API_SLASH_FIELDS = re.compile(
     r"^([A-Za-z_]\w*(?:\s*/\s*[A-Za-z_]\w*)+)\s*(?:字段)?\s*(?:一致|正确|存在|完整|相同|匹配)\s*$")
 _API_PARAM_RESULT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+)\s*(?:→|->|=>)\s*(.+)$")
 _API_RETURN_STRUCT = re.compile(r"返回\s*(?:\{[^}]*\}|[A-Z][A-Za-z0-9_]*\s*(?:结构|响应|对象|列表))")
+# "成功返回 true/false"、"转办：返回true" → api_value 断言(响应 JSON 里能查到该布尔值)。
+_API_RETURN_BOOL = re.compile(r"(?:^|[，,：:])\s*(?:成功)?返回\s*(true|false)\b", re.I)
 _API_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -525,6 +528,153 @@ def _parse_params(text: str) -> dict[str, Any]:
     return params
 
 
+# ── 请求体(body: 行)解析(W2):未加引号的标识符是 ${占位符},加引号才是字面量 ──
+_API_BODY_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# 执行期注入的运行时占位符:编译期原样保留,不当作夹具去查(否则误报数据缺失)。
+_API_RUNTIME_PLACEHOLDERS = {"marker"}
+_BARE_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _split_key_value(text: str) -> tuple[str, str] | None:
+    """在顶层第一个冒号处切 ``key: value``(尊重引号与 []{}() 嵌套)。"""
+    depth = 0
+    quote = ""
+    for index, char in enumerate(text):
+        if quote:
+            if char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char in "[{(":
+            depth += 1
+        elif char in "]})":
+            depth = max(0, depth - 1)
+        elif char in ":：" and depth == 0:
+            return text[:index], text[index + 1:]
+    return None
+
+
+def _parse_body_object(inner: str) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for token in _split_top_level(inner):
+        pair = _split_key_value(token)
+        if pair is None:
+            key = token.strip().strip("'\"")
+            if key:
+                result[key] = _parse_body_value(key)
+            continue
+        raw_key, raw_value = pair
+        key = raw_key.strip().strip("'\"")
+        if key:
+            result[key] = _parse_body_value(raw_value)
+    return result
+
+
+def _parse_body_value(token: str) -> Any:
+    """宽松字面量:引号内是字面量(保留 ${marker}),裸标识符是 ${占位符}。"""
+    text = str(token or "").strip()
+    if not text:
+        return None
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [_parse_body_value(item) for item in _split_top_level(inner)] if inner else []
+    if text.startswith("{") and text.endswith("}"):
+        return _parse_body_object(text[1:-1])
+    lowered = text.lower()
+    if lowered in {"true", "false"}:
+        return lowered == "true"
+    if lowered == "null":
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    if _BARE_IDENT.fullmatch(text):
+        return "${" + text + "}"
+    return text
+
+
+def _parse_body_text(text: str) -> Any:
+    """解析 ``body:`` 行内容(标准 JSON 或宽松对象文本);空 → None。"""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return None
+    parsed: Any = None
+    try:
+        parsed = json.loads(stripped)
+    except (TypeError, ValueError):
+        parsed = None  # 不是严格 JSON → 走下面的宽松解析
+    if parsed is not None:
+        return parsed
+    if stripped.startswith("{") and stripped.endswith("}"):
+        return _parse_body_object(stripped[1:-1])
+    return _parse_body_value(stripped)
+
+
+def _body_placeholders(node: Any) -> list[str]:
+    """收集请求体里出现的 ``${占位符}`` 名字(保序去重)。"""
+    found: list[str] = []
+    if isinstance(node, dict):
+        values: list[Any] = list(node.values())
+    elif isinstance(node, list):
+        values = list(node)
+    elif isinstance(node, str):
+        values = []
+        for name in _API_BODY_PLACEHOLDER.findall(node):
+            if name not in found:
+                found.append(name)
+        return found
+    else:
+        return found
+    for value in values:
+        for name in _body_placeholders(value):
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def _resolve_api_body(profile: PageProfile, body: Any, source: str,
+                      requirements: list[DataRequirement]) -> Any:
+    """把请求体里的 ${占位符} 换成 profile 夹具值;缺夹具 → 记数据需求缺失,不编造。"""
+    names = [name for name in _body_placeholders(body)
+             if name not in _API_RUNTIME_PLACEHOLDERS]
+    if not names:
+        return body
+    placeholders = profile.api_placeholders()
+    values: dict[str, str] = {}
+    for name in names:
+        fixture_key = placeholders.get(name, name)
+        fixture = profile.fixture(fixture_key)
+        refs = [str(item) for item in fixture.get("refs") or [] if item]
+        value = str(fixture.get("value") or "") or (refs[0] if refs else "")
+        available = fixture.get("present") is True and bool(value)
+        reason = str(fixture.get("blocked_reason") or "")
+        if not available and not reason:
+            reason = f"profile 夹具 {fixture_key} 未提供可用取值"
+        requirements.append(DataRequirement(
+            key=fixture_key,
+            description=str(fixture.get("description") or f"接口请求体占位符 {name} 的取值数据"),
+            status="available" if available else "missing", refs=refs,
+            reason="" if available else reason))
+        if available:
+            values[name] = value
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {key: walk(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if isinstance(node, str):
+            return _API_BODY_PLACEHOLDER.sub(
+                lambda match: values.get(match.group(1), match.group(0)), node)
+        return node
+
+    return walk(body)
+
+
 def _expected_blocks(expected_lines: list[str], key: str, literal: Any) -> bool:
     """该参数值在预期里被显式描述为被拦截/报错 → 属于负向边界,不发请求。"""
     pattern = re.compile(r"^" + re.escape(str(key)) + r"\s*=\s*"
@@ -538,8 +688,13 @@ def _expected_blocks(expected_lines: list[str], key: str, literal: Any) -> bool:
 
 def _resolve_api_path(profile: PageProfile, path: str, source: str,
                       requirements: list[DataRequirement],
-                      issues: list[Issue]) -> str:
-    """把 {placeholder} 换成 profile 夹具值;夹具缺失 → 记数据需求缺失,不编造 id。"""
+                      issues: list[Issue],
+                      fixture_refs: list[str] | None = None) -> str:
+    """把 {placeholder} 换成 profile 夹具值;夹具缺失 → 记数据需求缺失,不编造 id。
+
+    用到夹具的路径占位符记入 ``fixture_refs``:写调用打在这些记录上时,契约必须
+    声明还原方式(restore),否则编译期拒绝执行。
+    """
     keys = _API_PLACEHOLDER.findall(path or "")
     if not keys:
         return path
@@ -551,14 +706,19 @@ def _resolve_api_path(profile: PageProfile, path: str, source: str,
         refs = [str(item) for item in fixture.get("refs") or [] if item]
         value = str(fixture.get("value") or "") or (refs[0] if refs else "")
         available = fixture.get("present") is True and bool(value)
+        reason = str(fixture.get("blocked_reason") or "")
+        if not available and not reason:
+            reason = f"profile 夹具 {fixture_key} 未提供可用取值"
         requirements.append(DataRequirement(
             key=fixture_key,
             description=str(fixture.get("description") or f"接口路径占位符 {key} 的取值数据"),
             status="available" if available else "missing", refs=refs,
-            reason="" if available else str(fixture.get("blocked_reason") or "")))
+            reason="" if available else reason))
         if not available:
             return ""
         values[key] = value
+        if fixture_refs is not None and fixture_key not in fixture_refs:
+            fixture_refs.append(fixture_key)
     try:
         return path.format(**values)
     except (KeyError, IndexError, ValueError):
@@ -568,7 +728,7 @@ def _resolve_api_path(profile: PageProfile, path: str, source: str,
 
 def _api_calls_from_steps(profile: PageProfile, steps_text: str,
                           expected_text: str) -> tuple[list[dict[str, Any]], list[DataRequirement], list[Issue]]:
-    """把接口层步骤编译成只读可执行的 api_calls:方法+路径(+参数变体/边界值)。"""
+    """把接口层步骤编译成 api_calls:方法+路径(+参数变体/边界值/请求体)。"""
     calls: list[dict[str, Any]] = []
     requirements: list[DataRequirement] = []
     issues: list[Issue] = []
@@ -583,7 +743,13 @@ def _api_calls_from_steps(profile: PageProfile, steps_text: str,
             base_index = len(calls) - 1
             base_extended = False
             continue
-        if base_index < 0 or _API_BODY_LINE.match(line):
+        if base_index < 0:
+            continue
+        body_line = _API_BODY_LINE.match(line)
+        if body_line:
+            body = _parse_body_text(line[body_line.end():])
+            if body is not None:
+                calls[base_index]["body"] = body
             continue
         base = calls[base_index]
         variants: list[tuple[dict[str, Any], str]] | None = None
@@ -615,13 +781,21 @@ def _api_calls_from_steps(profile: PageProfile, steps_text: str,
     resolved: list[dict[str, Any]] = []
     seen: set[str] = set()
     for call in calls:
-        path = _resolve_api_path(profile, str(call.get("path") or ""),
-                                 str(call.get("source") or ""), requirements, issues)
+        source = str(call.get("source") or "")
+        refs: list[str] = []
+        path = _resolve_api_path(profile, str(call.get("path") or ""), source,
+                                 requirements, issues, fixture_refs=refs)
         if not path:
             continue
         item = {"method": call["method"], "path": path,
-                "params": dict(call.get("params") or {}), "source": str(call.get("source") or "")}
-        key = json.dumps([item["method"], item["path"], item["params"]], sort_keys=True, default=str)
+                "params": dict(call.get("params") or {}), "source": source}
+        if call.get("body") is not None:
+            item["body"] = _resolve_api_body(profile, call.get("body"), source, requirements)
+        if refs and not is_readonly_api(call["method"], path):
+            # 只读调用的形状保持 R1.3 原样;写调用记下打到了哪些夹具记录。
+            item["fixture_refs"] = refs
+        key = json.dumps([item["method"], item["path"], item["params"], item.get("body")],
+                         sort_keys=True, default=str)
         if key in seen:
             continue
         seen.add(key)
@@ -666,6 +840,17 @@ def _api_request_oracle(method: str, path: str, source: str, *, match_all: bool 
             "source": source, "exec": exec_shape}
 
 
+def _api_value_oracle(method: str, path: str, *, value: Any, source: str) -> dict[str, Any]:
+    # api_value 的 exec 不能放 "path" 键(会与字段路径校验冲突);用 path_template。
+    return {
+        "id": "", "subject": f"{method.upper()} {path} 返回 {value}", "operator": "equals",
+        "expected": value, "proof": "api", "strength": "L1", "kind": "api_value",
+        "source": source,
+        "exec": {"kind": "api_value", "method": method.upper(), "path_template": path,
+                 "value": value, "expected": value, "source": source, "fields": []},
+    }
+
+
 def _api_line_oracles(line: str, calls: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[Issue], bool]:
     """接口层预期行 → api 断言(api_request/api_status/api_field);返回 (oracles, issues, partial)。"""
     if not calls:
@@ -707,6 +892,12 @@ def _api_line_oracles(line: str, calls: list[dict[str, Any]]) -> tuple[list[dict
     if not found:
         if _API_RETURN_STRUCT.search(line):
             found.append(_api_request_oracle(method, path, line))
+    if not found:
+        returned = _API_RETURN_BOOL.search(line)
+        if returned:
+            found.append(_api_value_oracle(method, path,
+                                           value=returned.group(1).lower() == "true",
+                                           source=line))
     if not found:
         return [], [], False
     issues = [Issue("INTERFACE_LEVEL", "该预期属于接口层,已路由到 API 断言", line)]
@@ -1080,6 +1271,12 @@ def _cleanup_for(profile: PageProfile, module: str, steps_text: str) -> dict[str
             cleanup["db"] = str(contract["db"])
         if contract.get("id"):
             cleanup["contract"] = str(contract["id"])
+        # 契约可选声明:写请求里注入 marker 的顶层字段名(W2 执行器用)。
+        if isinstance(contract.get("marker_field"), str) and contract["marker_field"].strip():
+            cleanup["marker_field"] = contract["marker_field"].strip()
+        # 契约可选声明:作用于已有夹具记录的写用例如何还原(W3 执行器用)。
+        if isinstance(contract.get("restore"), dict) and contract["restore"]:
+            cleanup["restore"] = dict(contract["restore"])
         return cleanup
     return None
 
@@ -1127,9 +1324,9 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         issues.extend(url_issues)
         steps, step_issues = _compile_steps(profile, route, steps_text, url)
         issues.extend(step_issues)
-    readonly_calls = bool(api_calls) and all(
-        is_readonly_api(call["method"], call["path"]) for call in api_calls)
-    api_ctx = {"calls": api_calls} if readonly_calls else None
+    # 有 api_calls 就按接口层编译预期(读/写同一套):写用例的 api_calls 只在
+    # 通过清理契约/还原守卫后才会进 case,执行器再按写策略决定是否真发。
+    api_ctx = {"calls": api_calls} if api_calls else None
     oracles, oracle_issues, unmapped, conditional_oracles = _compile_oracles(
         profile, expected_text, url, api_ctx=api_ctx)
     issues.extend(oracle_issues)
@@ -1210,8 +1407,12 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         deduped_issues.append(issue)
     issues = deduped_issues
 
-    write = bool(WRITE_TEXT.search(steps_text))
-    destructive = bool(DESTRUCTIVE_TEXT.search(steps_text))
+    # 写判定:步骤文字命中写动词,或接口调用里出现非只读方法(以方法为准最可靠)。
+    # 破坏性:步骤文字命中删除/废弃类词,或接口调用是 DELETE/删除类路径。
+    write = bool(WRITE_TEXT.search(steps_text)) or any(
+        not is_readonly_api(call["method"], call["path"]) for call in api_calls)
+    destructive = bool(DESTRUCTIVE_TEXT.search(steps_text)) or any(
+        is_destructive_api(call["method"], call["path"]) for call in api_calls)
     cleanup = _cleanup_for(profile, module, steps_text) if write else None
     has_api = any(str(o.get("proof")) == "api" for o in oracles)
     has_ui = any(str(o.get("proof")) == "ui" for o in oracles)
@@ -1224,24 +1425,30 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
     strict_api = [o for o in oracles if str(o.get("proof")) == "api"
                   and str(o.get("operator")) in STRICT_OPERATORS]
     if api_layer:
-        # 接口层:只有"全部调用只读 + 有严格 API 断言 + 数据齐"才可交给只读 API 执行器。
+        # 接口层:方法/路径可解析 + 数据齐 + 有严格 API 断言才可交给执行器。
+        # 写调用额外要求:清理契约齐(缺则由 validate_v2 补 CONTRACT_INVALID),
+        # 且作用于已有夹具记录时契约必须声明 restore(否则不执行,不污染共享夹具)。
         if step_bad:
             status = "needs_review"
-        elif write_calls:
-            verbs = ", ".join(sorted({f"{call['method']} {call['path']}" for call in write_calls}))
-            issues.append(Issue("API_WRITE_UNSUPPORTED",
-                                f"接口调用含写操作({verbs}),只读 API 执行器不执行写请求", module))
-            status = "needs_api"
         elif missing_data:
             status = "blocked_by_data"
         elif not api_calls:
             if _API_WRITE_WORD.search(steps_text):
-                issues.append(Issue("API_WRITE_UNSUPPORTED",
-                                    "步骤含写接口方法(PUT/POST/DELETE/PATCH),只读 API 执行器不执行写请求",
+                issues.append(Issue("API_ENDPOINT_UNRESOLVED",
+                                    "步骤含写接口方法(PUT/POST/DELETE/PATCH)但未给出可调用路径",
                                     module))
             else:
                 issues.append(Issue("API_ENDPOINT_UNRESOLVED", "接口层用例未给出可调用的 HTTP 方法与路径", module))
             status = "needs_api"
+        elif write_calls and not cleanup:
+            status = "needs_review"  # 契约缺失由 validate_v2 报 CONTRACT_INVALID
+        elif (write_calls and any(call.get("fixture_refs") for call in write_calls)
+              and not (cleanup or {}).get("restore")):
+            issues.append(Issue(
+                "WRITE_RESTORE_REQUIRED",
+                "写接口作用于已有夹具记录,清理契约未声明 restore,拒绝执行以免污染共享夹具",
+                module))
+            status = "needs_review"
         elif not strict_api:
             issues.append(Issue("NO_JUDGEABLE_ORACLE",
                                 "没有严格算子断言(equals/not_equals/matches),执行也无法判绿"))
@@ -1313,9 +1520,9 @@ def generate_case(raw, profile: PageProfile, *, source_file: str = "",
         case["cleanup"] = cleanup
     if conditional_oracles:
         case["conditional_oracles"] = conditional_oracles
-    if status == "executable" and api_calls and all(
-            is_readonly_api(call["method"], call["path"]) for call in api_calls):
-        # 只读 API 执行清单:仅 executable 的接口层用例携带,执行器按它真实发请求。
+    if status == "executable" and api_calls:
+        # API 执行清单:仅 executable 的接口层用例携带,执行器按它真实发请求。
+        # 写调用能否真发由执行期写策略(allow_write/write_scope/allow_destructive)决定。
         case["api_calls"] = api_calls
     errors = validate_v2(case)
     if errors:
