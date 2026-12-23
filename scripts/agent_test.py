@@ -29,6 +29,11 @@ from core.ui_agent.connectors import cross_layer_plan, event_readiness  # noqa: 
 from core.workspace import set_workspace  # noqa: E402
 from core.path_limits import check_path_budget  # noqa: E402
 from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
+from core.write_cleanup import (  # noqa: E402
+    marker_for,
+    run_with_snapshot_restore,
+    substitute_marker_in_actions,
+)
 from scripts.ui_run import _profile_for_url, _profile_for  # noqa: E402
 
 
@@ -224,6 +229,24 @@ def _api_only_plan(plan) -> bool:
         return False
     return not any(str(action.get("action") or "") not in {"", "page", "goto", "observe"}
                    for action in plan.actions or [])
+
+
+def _run_ui_plan(page, plan, runtime, run_dir: Path, run_id: str) -> dict:
+    """UI 路径执行:写用例把动作里的 ``${marker}`` 换成运行时 marker;
+    契约声明 restore=strategy snapshot 时先快照原值(可逆守卫)→执行→回填原值并保存。"""
+    from core.ui_actions import replay
+    from core.ui_exec import read_field_text
+
+    cleanup = plan.cleanup if isinstance(getattr(plan, "cleanup", None), dict) else {}
+    marker = marker_for({"case_id": str(getattr(plan, "case_id", "") or ""),
+                         "cleanup": cleanup}, run_id) if cleanup else ""
+    if marker:
+        plan.actions = substitute_marker_in_actions(plan.actions, marker)
+    return run_with_snapshot_restore(
+        plan.actions, cleanup,
+        run=lambda: runtime.run(page, plan, run_dir / "evidence").to_dict(),
+        read_field=lambda label: read_field_text(page, label),
+        apply_restore=lambda actions: replay(page, actions))
 
 
 def _run_api_only(args, request, plan, workspace: Path, run_dir: Path, run_id: str, *,
@@ -484,7 +507,7 @@ def run(args) -> dict:
                              "assertions": [], "evidence": [], "error": (happy or {}).get("error", "")}
         else:
             runtime = _make_runtime()
-            execution = runtime.run(page, plan, run_dir / "evidence").to_dict()
+            execution = _run_ui_plan(page, plan, runtime, run_dir, run_id)
         # 统一证据落盘:原始 body 在 api-bodies/,列表只带摘要与 body_path。
         flushed = collector.flush(run_dir / "evidence")
         if "api" in plan.requested_layers or collector.events:

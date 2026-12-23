@@ -30,6 +30,10 @@ def _engine_from_params(p: dict) -> Engine:
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800)
 
 
+class WriteBudgetExceeded(RuntimeError):
+    """写事务累计影响行数超过上限:整批回滚,不提交任何删除。"""
+
+
 class DbClient:
     def __init__(
         self,
@@ -79,6 +83,25 @@ class DbClient:
         with self._rw.begin() as conn:
             result = conn.execute(text(sql), params or {})
             return result.rowcount
+
+    def execute_write_batch(
+        self,
+        statements: list[tuple[str, dict | None]],
+        *,
+        max_total_rows: int | None = None,
+    ) -> list[int]:
+        """单事务执行多条写语句(清理用);累计影响行数超预算 → 抛异常整批回滚。"""
+        if self._rw is None:
+            raise RuntimeError("未配置写连接,拒绝写操作(只读优先)")
+        counts: list[int] = []
+        with self._rw.begin() as conn:
+            for sql, params in statements:
+                count = int(conn.execute(text(sql), params or {}).rowcount)
+                counts.append(count)
+                if max_total_rows is not None and sum(counts) > int(max_total_rows):
+                    raise WriteBudgetExceeded(
+                        f"累计影响 {sum(counts)} 行超过上限 {max_total_rows},已回滚")
+        return counts
 
     @property
     def dialect(self) -> str:

@@ -42,7 +42,12 @@ from core.session_keepalive import (  # noqa: E402
     should_retry_auth,
 )
 from core.suite_plan import classify_case  # noqa: E402
-from core.write_cleanup import append_registry, check_residue  # noqa: E402
+from core.write_cleanup import (  # noqa: E402
+    append_registry,
+    apply_cleanup_verdict,
+    check_residue,
+    execute_cleanup,
+)
 from core.write_policy import DEFAULT_RISK_POLICY, normalize_write_args  # noqa: E402
 from scripts.agent_test import run as run_agent_test  # noqa: E402
 
@@ -442,6 +447,18 @@ def _needs_input_result(case_id: str, title: str, run_id: str,
     }
 
 
+def _run_case_cleanup(workspace: Path, case: dict, run_id: str, args,
+                      *, session_override: str = "") -> dict:
+    """写用例执行后的清理 + 残留复核;写授权从本轮 args 透传(未授权 → NEEDS_CONFIG)。"""
+    return execute_cleanup(
+        workspace, case, run_id,
+        base_url=str(getattr(args, "url", "") or ""),
+        session_file=str(getattr(args, "session", "") or session_override or ""),
+        policy=str(getattr(args, "risk_policy", "read_only") or "read_only"),
+        allow_write=bool(getattr(args, "allow_write", False)),
+        write_scope=str(getattr(args, "write_scope", "") or ""))
+
+
 def _execute_compiled(args, workspace: Path, report_dir: Path, *,
                       startup_budget: dict | None = None) -> dict:
     """Run compiled v2 cases straight from their steps/oracles (no prose pass)."""
@@ -560,7 +577,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
         result["title"] = plan.title
         evidence = _stash_evidence(result, report_dir, evidence_dir)
         if writing:
-            cleanup = check_residue(workspace, case, run_id)
+            cleanup = _run_case_cleanup(workspace, case, run_id, args,
+                                        session_override=session_override or "")
             cleanup["before_targets"] = (before or {}).get("targets") or []
             result["cleanup"] = cleanup
             cleanup_path = report_dir / "cases" / evidence_dir / "cleanup.json"
@@ -569,10 +587,8 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
                 json.dumps(cleanup, ensure_ascii=False, indent=2), encoding="utf-8")
             evidence["data"].append(f"cases/{evidence_dir}/cleanup.json")
             append_registry(report_dir, cleanup)
-            if cleanup["status"] == "FAILED":
-                # 残留 > 0:写用例的结果不可交付,技术状态直接改 FAIL。
-                result["status"] = "FAILED"
-                result["error"] = cleanup["message"]
+            # 清理残留 → FAILED;清理没执行/没核实 → PASSED 降为 INCONCLUSIVE。
+            apply_cleanup_verdict(result, cleanup)
         result["trace"] = _trace_rel(evidence)
         return result, to_report_case(case, result, evidence=evidence,
                                       confirmations=confirmations), 0

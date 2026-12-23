@@ -211,6 +211,11 @@ def _read_field_text(page, label: str) -> str | None:
     return None
 
 
+def read_field_text(page, label: str) -> str | None:
+    """公开入口:读取字段当前展示值(写用例原值快照用);定位不到返回 None。"""
+    return _read_field_text(page, label)
+
+
 # 用例措辞与站点实际按钮常不一致(用例写"搜索",按钮叫"查询")。
 # 只放只读、无副作用的同义词;写操作类(提交/保存)不做同义猜测。
 CLICK_SYNONYMS: dict[str, tuple[str, ...]] = {
