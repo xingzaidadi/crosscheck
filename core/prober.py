@@ -66,12 +66,36 @@ class Prober:
         self.visibility_check: tuple | None = None  # (ok, 报告层):元素可见性校验结果
         self.value_reads: dict[str, str] = {}  # {选择器: 页面文本}:页签/按钮计算值校验用
         self.validation_errors: list[str] = []  # 回放后页面的前端校验报错文本(前端校验类用例用)
+        self.page_health: dict | None = None  # 动作后页面状态证据(url/title/body_length/has_error)
+        self.dialog_state: dict | None = None  # 动作后可见 dialog/modal/drawer 开合证据
 
     # ───────────────────────── 抓取 ─────────────────────────
 
     # 安全录制(capture_only)默认放行的只读路径子串:命中则不拦(只拦真正的写/动作调用)
     _READ_OK_DEFAULT = ("/page", "/detail", "/list", "/query", "/tree", "/options",
                          "/enum", "/count", "/export", "/get", "/search")
+
+    def _capture_page_state(self, page) -> tuple[dict | None, dict | None]:
+        """Capture post-action page health and visible dialog state (never raises)."""
+        health = None
+        dialog = None
+        try:
+            from core.ui_exec import _PAGE_ERROR_RE
+            body = page.locator("body")
+            body_text = body.inner_text(timeout=3000) if body.count() else ""
+            health = {"url": page.url, "title": page.title(),
+                      "body_length": len(body_text.strip()),
+                      "has_error": bool(_PAGE_ERROR_RE.search(body_text))}
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("prober.page_health", exc)
+        try:
+            count = page.locator(
+                "[role=dialog]:visible, dialog:visible, .modal:visible, .drawer:visible, "
+                ".hi-v5-modal:visible, .hi-v5-drawer:visible, .hi-v5-drawer-content:visible").count()
+            dialog = {"open": count > 0, "count": int(count)}
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("prober.dialog_state", exc)
+        return health, dialog
 
     def probe(
         self,
@@ -244,6 +268,9 @@ class Prober:
                     self.value_reads[sel] = (loc.inner_text() or "").strip() if loc.count() else ""
                 except Exception:  # noqa: BLE001
                     self.value_reads[sel] = ""
+
+            # 动作后的轻量页面状态证据(step checkpoint 的 page_health / url / dialog 用)
+            self.page_health, self.dialog_state = self._capture_page_state(page)
 
             # 保存/更新 Session 供回放复用(只在自己拥有的 context 上存;existing 模式是用户的真浏览器,不碰)
             if self.session_file and owns_context:

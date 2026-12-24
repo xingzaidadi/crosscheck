@@ -384,22 +384,46 @@ def finalize_result(spec: ExecSpec, result: CaseResult, *, phase: str = "all") -
 
 
 def _attach_v2_oracles(spec: ExecSpec, result: CaseResult) -> None:
+    from core.step_checkpoint import evaluate_checkpoints, has_checkpoints
+
     raw_v2 = (spec.raw or {}).get("raw_v2")
-    if not isinstance(raw_v2, dict) or not raw_v2.get("oracles"):
+    if not isinstance(raw_v2, dict):
+        return
+    case_oracles = list(raw_v2.get("oracles") or [])
+    steps_checked = has_checkpoints(raw_v2)
+    if not case_oracles and not steps_checked:
         return
     from core.oracle import poll
     from core.case_v2 import wait_config
     report = result.report or {}
     evidence = report.get("oracle_evidence") or _oracle_evidence_from_report(report)
     report["oracle_evidence"] = evidence
-    wait = wait_config(raw_v2)
-    outcome = poll(list(raw_v2.get("oracles") or []), lambda: report.get("oracle_evidence") or {},
-                   until=wait["until"], timeout_s=wait["timeout_s"], interval_s=wait["interval_s"])
-    report["oracle_results"] = outcome
-    result.report = report
-    if not outcome["passed"] and result.verdict is Verdict.PASS:
-        result.verdict = Verdict.FAIL
-        result.details.append("Case v2 oracle 未通过: " + ", ".join(outcome["failed"]))
+    if case_oracles:
+        wait = wait_config(raw_v2)
+        outcome = poll(case_oracles, lambda: report.get("oracle_evidence") or {},
+                       until=wait["until"], timeout_s=wait["timeout_s"], interval_s=wait["interval_s"])
+        report["oracle_results"] = outcome
+        result.report = report
+        if not outcome["passed"] and result.verdict is Verdict.PASS:
+            result.verdict = Verdict.FAIL
+            result.details.append("Case v2 oracle 未通过: " + ", ".join(outcome["failed"]))
+    if steps_checked:
+        step_evidence = dict(report.get("oracle_evidence") or {})
+        if isinstance(report.get("step_evidence"), dict):
+            step_evidence.update(report["step_evidence"])
+        summary = evaluate_checkpoints(raw_v2, evidence_supplier=step_evidence)
+        report["step_checkpoints"] = summary
+        result.report = report
+        if summary["status"] == "FAILED" and result.verdict is Verdict.PASS:
+            result.verdict = Verdict.FAIL
+            result.details.append(
+                "Case v2 step checkpoint 未通过: step " + ", ".join(
+                    str(index) for index in summary["failed"]))
+        elif summary["status"] == "INCONCLUSIVE" and result.verdict is Verdict.PASS:
+            result.verdict = Verdict.PARTIAL
+            result.details.append(
+                "Case v2 step checkpoint 证据不足: step " + ", ".join(
+                    str(index) for index in summary["inconclusive"]))
 
 
 def _oracle_evidence_from_report(report: dict) -> dict:

@@ -25,6 +25,11 @@ def dig(value: Any, path: str) -> Any:
     return current
 
 
+def has_path(value: Any, path: str) -> bool:
+    """Whether ``path`` resolves in ``value`` (distinguishes missing from None)."""
+    return dig(value, path) is not _MISSING
+
+
 def evaluate_one(oracle: dict[str, Any], evidence: dict[str, Any]) -> dict[str, Any]:
     subject = str(oracle.get("subject") or "")
     actual = dig(evidence, subject)

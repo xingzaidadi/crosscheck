@@ -202,7 +202,9 @@ def run_ui_spec(spec, db: DbClient | None = None, run_dir: Path | None = None,
                               # v2 oracle 直接对这份证据取值(subject 以 api./ui. 开头)
                               "api_response": api_resp,
                               "ui_evidence": {"rendered_rows": getattr(prober, "rendered_rows", {}) or {},
-                                              "value_reads": getattr(prober, "value_reads", {}) or {}}},
+                                              "value_reads": getattr(prober, "value_reads", {}) or {},
+                                              "page_health": getattr(prober, "page_health", None),
+                                              "dialog": getattr(prober, "dialog_state", None)}},
                       required_assertions=required_ids, executed_assertions=executed_ids)
 
 

@@ -151,7 +151,7 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
 
         errors.extend(cleanup_contract_errors(case))
     if "steps" in case:
-        errors.extend(_validate_steps(case.get("steps")))
+        errors.extend(_validate_steps(case.get("steps"), oracle_ids=seen))
     errors.extend(_validate_pass_policy(case))
     return errors
 
@@ -192,7 +192,7 @@ def _validate_pass_policy(case: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _validate_steps(steps: Any) -> list[str]:
+def _validate_steps(steps: Any, *, oracle_ids: Any = None) -> list[str]:
     errors: list[str] = []
     if not isinstance(steps, list):
         return ["steps must be a list"]
@@ -226,6 +226,11 @@ def _validate_steps(steps: Any) -> list[str]:
             errors.append("step switch_tabs requires targets list")
         if action == "go_to_page" and step.get("value") in (None, ""):
             errors.append("step go_to_page requires value")
+        if "checkpoint" in step:
+            from core.step_checkpoint import checkpoint_errors
+
+            errors.extend(f"step {index} {message}"
+                          for message in checkpoint_errors(step, oracle_ids=oracle_ids))
     return errors
 
 
