@@ -27,7 +27,9 @@ from typing import Any
 
 import yaml
 
+from core.external_acceptance import assess as assess_external
 from core.manifest import canonical_hash, freeze_manifest, verify_manifest
+from core.observability import observe_swallowed
 from core.quality_gate import _verification_stamp, build_quality_gate
 from core.release_policy import (
     MATURITY_LEVELS,
@@ -42,7 +44,6 @@ from core.release_policy import (
 )
 from core.review_gate import build_review_gate
 from core.review_rules import read_base_review
-from scripts.external_acceptance import assess as assess_external
 
 MANIFEST_FILENAME = "release-evidence.yaml"
 EXTERNAL_FILENAME = "external-acceptance.yaml"
@@ -242,7 +243,8 @@ def _partial_pass_count(suite_path: Path, run_report: str | Path | None) -> int:
     for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            observe_swallowed("release_gate.partial_pass_count", exc, detail=str(path))
             continue
         if not isinstance(data, dict):
             continue

@@ -86,6 +86,7 @@
 | `core/exploration_actions.py` | Pure helpers for deriving safe, read-only UI action candidates. | 函数 2 |
 | `core/exploration_plan.py` | Turn unresolved assertions into safe browser or information-gathering tasks. | 函数 2 |
 | `core/exploration_promotion.py` | Promote reviewed exploration assets into suite-local assertion bindings. | 函数 1 |
+| `core/external_acceptance.py` | Validate evidence from three real, unrelated external-system acceptance runs. | 函数 2 |
 | `core/external_adapters.py` | Plugin contracts for external events, object storage and callbacks. | 函数 1 · 类 4 |
 | `core/failure_class.py` | Canonical failure taxonomy shared by runners, reports, and acceptance gates. | 函数 5 · 类 1 |
 | `core/fault_layer_classifier.py` | 故障层分类器(FaultLayerClassifier):把执行证据归到最可能的故障层。 | 函数 3 |

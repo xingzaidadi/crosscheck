@@ -5,7 +5,7 @@
 - `core.quality_gate.build_quality_gate`：以**显式 `mode="observe"`** 调用（`quality_gate` 默认是 `enforce`，见 `docs/QUALITY_GATE.md`），阈值从 `release-policy.yaml` 的 `thresholds` 以 `release` 作用域投影（`inconclusive_max.release`，默认 `0.0`）。
 - `core.manifest.freeze_manifest / verify_manifest / canonical_hash`：校验发布证据清单 `release-evidence.yaml`（`manifest_hash`、`feature_id`、`required_cases`）。
 - `core.review_gate.build_review_gate`：读基线分支 `REVIEW.md` 的 diff 触发审查清单。
-- `scripts.external_acceptance.assess`：外部多系统验收证据校验，**policy 段由 `release-policy.yaml` 注入**，manifest 自带 policy 不能放宽它。
+- `core.external_acceptance.assess`（`scripts/external_acceptance.py` 是薄 CLI 包装）：外部多系统验收证据校验，**policy 段由 `release-policy.yaml` 注入**，manifest 自带 policy 不能放宽它。
 
 验证戳沿用 `core.quality_gate._verification_stamp`（`verified_via=["release-gate"]`），报告哈希沿用 `core.manifest.canonical_hash`（`content_hash: "sha256:..."`）。
 
