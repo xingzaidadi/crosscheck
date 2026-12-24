@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from core.release_policy import MATURITY_LEVELS, quality_gate_defaults
+
 
 ROOT = Path(__file__).resolve().parent.parent  # 仓库根(本文件在 crosscheck_app/ 下)
 
@@ -49,9 +51,10 @@ def _write_flags(args: argparse.Namespace) -> list[str]:
     return []
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crosscheck", description="企业 Web 系统自主测试与跨层验证")
     sub = parser.add_subparsers(dest="command", required=True)
+    gate_defaults = quality_gate_defaults(policy_path)
 
     sub.add_parser("doctor", help="检查 Python、依赖和 Chromium")
     login = sub.add_parser("login", help="登录并保存可复用登录态（先体检再登录）")
@@ -416,14 +419,22 @@ def build_parser() -> argparse.ArgumentParser:
     quality_gate.add_argument("--asset-report")
     quality_gate.add_argument("--output")
     quality_gate.add_argument("--markdown")
-    quality_gate.add_argument("--min-score", type=float, default=75.0)
-    quality_gate.add_argument("--min-maturity", choices=("M0", "M1", "M2", "M3", "M4"), default="M3")
-    quality_gate.add_argument("--min-preparation", type=float, default=1.0)
-    quality_gate.add_argument("--min-oracle", type=float, default=1.0)
-    quality_gate.add_argument("--max-inconclusive", type=float, default=0.10)
-    quality_gate.add_argument("--max-degraded-assets", type=int, default=0)
-    quality_gate.add_argument("--max-unhealthy-assets", type=int, default=0)
-    quality_gate.add_argument("--max-open-handoffs", type=int, default=0,
+    quality_gate.add_argument("--policy", default=None,
+                              help="release-policy.yaml 路径;阈值默认值取自该文件(缺省用仓库根)")
+    quality_gate.add_argument("--min-score", type=float, default=gate_defaults["min_score"])
+    quality_gate.add_argument("--min-maturity", choices=MATURITY_LEVELS,
+                              default=gate_defaults["min_maturity"])
+    quality_gate.add_argument("--min-preparation", type=float,
+                              default=gate_defaults["min_preparation"])
+    quality_gate.add_argument("--min-oracle", type=float, default=gate_defaults["min_oracle"])
+    quality_gate.add_argument("--max-inconclusive", type=float,
+                              default=gate_defaults["max_inconclusive"])
+    quality_gate.add_argument("--max-degraded-assets", type=int,
+                              default=gate_defaults["max_degraded_assets"])
+    quality_gate.add_argument("--max-unhealthy-assets", type=int,
+                              default=gate_defaults["max_unhealthy_assets"])
+    quality_gate.add_argument("--max-open-handoffs", type=int,
+                              default=gate_defaults["max_open_handoffs"],
                               help="允许保留的未处理 BLOCKED_NEEDS_HUMAN 交接单数(默认 0)")
     quality_gate.add_argument("--min-capability-coverage", type=float, default=1.0)
     quality_gate.add_argument("--allow-missing-capability-pack", action="store_true")
@@ -773,7 +784,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/asset_recertify.py", values)
     if args.command == "quality-gate":
         return _run("scripts/quality_gate.py", _forward(args, ["suite", "workspace", "run_report",
-                                                               "asset_report", "output", "markdown", "min_score",
+                                                               "asset_report", "output", "markdown",
+                                                               "policy", "min_score",
                                                                "min_maturity", "min_preparation", "min_oracle",
                                                                "max_inconclusive", "max_degraded_assets",
                                                                "max_unhealthy_assets", "max_open_handoffs",
@@ -876,8 +888,20 @@ def dispatch(args: argparse.Namespace) -> int:
     return _run("scripts/acceptance_matrix.py", [])
 
 
+def _prescan_quality_gate_policy(argv: list[str]) -> str | None:
+    """quality-gate 子命令带 --policy 时,让 parser 的阈值默认值跟随该 policy 文件。"""
+    if "quality-gate" not in argv:
+        return None
+    scanner = argparse.ArgumentParser(add_help=False)
+    scanner.add_argument("--policy", default=None)
+    known, _ = scanner.parse_known_args(argv)
+    return known.policy
+
+
 def main(argv: list[str] | None = None) -> int:
-    return dispatch(build_parser().parse_args(argv))
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser(_prescan_quality_gate_policy(argv))
+    return dispatch(parser.parse_args(argv))
 
 
 if __name__ == "__main__":

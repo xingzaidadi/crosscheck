@@ -32,6 +32,18 @@ python crosscheck_cli.py quality-gate `
 - 不允许存在 `degraded` 资产
 - 不允许存在 `unhealthy` 资产
 
+### 默认阈值来自 `release-policy.yaml`
+
+上述 8 个数值阈值（`min_score` / `min_maturity` / `min_preparation` / `min_oracle` / `max_inconclusive` / `max_degraded_assets` / `max_unhealthy_assets` / `max_open_handoffs`）不是写死的：`scripts/quality_gate.py` 与 `crosscheck quality-gate` 的默认值统一由 `core.release_policy.quality_gate_defaults()` 从仓库根 `release-policy.yaml` 的 `thresholds` 投影（`max_inconclusive` 取 `inconclusive_max.merge`），与 `evaluate_quality_gate` 签名默认值一致。policy 文件缺失或校验失败时回退内置默认（即上表数值），不报错。显式传 `--min-score` 等参数仍可覆盖。
+
+```powershell
+python crosscheck_cli.py quality-gate --suite workspace/suites/<id> --workspace workspace `
+  --policy path/to/release-policy.yaml
+```
+
+`run_suite.py` 在真实执行流水线结束后会按默认阈值、以 `observe` 模式自动出分并写入 `<suite>/reports/quality_gate.json`（`verification_stamp.verified_via = ["run-suite"]`），仅作为附加信号，不影响执行退出码。`--plan-only` / `--score-only` 不触发出分。
+
+
 ## 渐进式落地
 
 POC 或第一批业务接入时，可以临时放宽门槛，但应将放宽写入流水线配置，而不是改变报告含义：

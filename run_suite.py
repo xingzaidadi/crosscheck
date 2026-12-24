@@ -27,6 +27,27 @@ from run_batch import execute, finalize_result
 ROOT = Path(__file__).resolve().parent
 
 
+def _write_default_quality_gate(suite_dir: Path, workspace: Path) -> dict | None:
+    """P2-4: 执行结束后按 release-policy.yaml 默认阈值以 observe 模式出分并落盘。
+
+    质量门禁只是附加信号:任何异常都吞掉返回 None,不改变 run_suite 的退出码。
+    """
+    try:
+        from core.quality_gate import build_quality_gate, write_quality_gate
+        from core.release_policy import quality_gate_defaults, quality_gate_defaults_source
+        report = build_quality_gate(suite_dir, workspace, mode="observe",
+                                    verified_via=["run-suite"], **quality_gate_defaults())
+        output = write_quality_gate(report, Path(suite_dir) / "reports" / "quality_gate.json")
+        print(f"[suite] quality_gate(observe)={output} passed={report['passed']}"
+              f" score={report['maturity']['score']} level={report['maturity']['level']}"
+              f" would_block={len(report.get('would_block') or [])}"
+              f" policy={quality_gate_defaults_source()}")
+        return report
+    except Exception as exc:  # noqa: BLE001
+        print(f"[suite] quality_gate 跳过: {exc}")
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="校验、评分并执行隔离测试套件")
     parser.add_argument("--suite", required=True, help="workspace/suites/<suite-id> 目录")
@@ -139,6 +160,7 @@ def main() -> int:
     print("\n" + reporter.render())
     report_path = run_report.render(run_id, results, run_dir)
     print(f"[suite] report={report_path}")
+    _write_default_quality_gate(suite_dir, workspace)
     if outcome.stopped:
         print(f"[suite] pipeline stopped: {outcome.reason}")
     summary = reporter.summary()

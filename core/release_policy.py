@@ -21,6 +21,20 @@ TERMINAL_STATES = ("PASSED", "FAILED", "INCONCLUSIVE", "BLOCKED", "NEEDS_INPUT",
 
 REQUIRED_SIGNERS = ("test_architecture_owner", "release_manager")
 
+MATURITY_LEVELS = ("M0", "M1", "M2", "M3", "M4")
+
+# 与 evaluate_quality_gate 签名默认值保持一致的兜底阈值(发行包里没有 release-policy.yaml 时用)
+FALLBACK_QUALITY_GATE_THRESHOLDS: dict[str, Any] = {
+    "min_score": 75.0,
+    "min_maturity": "M3",
+    "min_preparation": 1.0,
+    "min_oracle": 1.0,
+    "max_inconclusive": 0.10,
+    "max_degraded_assets": 0,
+    "max_unhealthy_assets": 0,
+    "max_open_handoffs": 0,
+}
+
 
 def default_policy_path() -> Path:
     return Path(__file__).resolve().parent.parent / POLICY_FILENAME
@@ -125,6 +139,40 @@ def quality_gate_thresholds(policy: dict[str, Any], *, scope: str = "merge") -> 
         "max_unhealthy_assets": int(thresholds.get("max_unhealthy_assets", 0)),
         "max_open_handoffs": int(thresholds.get("max_open_handoffs", 0)),
     }
+
+
+def _resolve_policy(policy_path: str | Path | None) -> dict[str, Any] | None:
+    """Load + validate a policy file; None means missing or invalid (use fallback)."""
+    target = Path(policy_path) if policy_path is not None else default_policy_path()
+    try:
+        policy = load_release_policy(target)
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    if validate_release_policy(policy):
+        return None
+    maturity = (policy.get("thresholds") or {}).get("min_maturity", "M3")
+    if str(maturity) not in MATURITY_LEVELS:
+        return None
+    return policy
+
+
+def quality_gate_defaults(policy_path: str | Path | None = None, *,
+                          scope: str = "merge") -> dict[str, Any]:
+    """Default quality-gate thresholds projected from release-policy.yaml.
+
+    Falls back to ``FALLBACK_QUALITY_GATE_THRESHOLDS`` when the policy file is
+    missing/invalid, so CLIs still run from an install without the YAML.
+    """
+    policy = _resolve_policy(policy_path)
+    if policy is None:
+        return dict(FALLBACK_QUALITY_GATE_THRESHOLDS)
+    return quality_gate_thresholds(policy, scope=scope)
+
+
+def quality_gate_defaults_source(policy_path: str | Path | None = None) -> str:
+    """Where the default thresholds came from: the policy path or ``"fallback"``."""
+    target = Path(policy_path) if policy_path is not None else default_policy_path()
+    return "fallback" if _resolve_policy(policy_path) is None else str(target)
 
 
 def external_policy(policy: dict[str, Any]) -> dict[str, Any]:
