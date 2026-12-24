@@ -17,6 +17,79 @@ import re
 
 from core.expectation_ledger import build_expectation_ledger
 
+_POLICY_TYPES = {"all", "any", "weighted"}
+
+
+def normalize_pass_policy(raw) -> dict | None:
+    """规范化用例级 `pass_policy`。
+
+    返回 None 表示用例没声明自定义成功规则,走旧默认(all)语义,输出保持逐字段兼容;
+    声明了则返回 ``{type, threshold, critical, weights}``,非法输入抛 ValueError。
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("pass_policy 必须是对象")
+    ptype = str(raw.get("type") or "all").strip().lower()
+    if ptype not in _POLICY_TYPES:
+        raise ValueError(f"pass_policy.type 必须是 all/any/weighted: {ptype!r}")
+    threshold_raw = raw.get("threshold", 0.8)
+    if isinstance(threshold_raw, bool):
+        raise ValueError("pass_policy.threshold 必须是数字")
+    try:
+        threshold = float(threshold_raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"pass_policy.threshold 必须是数字: {threshold_raw!r}")
+    if not (0.0 < threshold <= 1.0):
+        raise ValueError("pass_policy.threshold 必须在 (0, 1] 区间内")
+    critical_raw = raw.get("critical") or []
+    if not isinstance(critical_raw, list):
+        raise ValueError("pass_policy.critical 必须是 oracle id 列表")
+    critical = [str(item) for item in critical_raw if str(item)]
+    weights_raw = raw.get("weights") or {}
+    if not isinstance(weights_raw, dict):
+        raise ValueError("pass_policy.weights 必须是 oracle id 到权重的对象")
+    weights: dict[str, float] = {}
+    for oid, value in weights_raw.items():
+        if isinstance(value, bool):
+            raise ValueError(f"pass_policy.weights[{oid}] 必须是正数")
+        try:
+            weight = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"pass_policy.weights[{oid}] 必须是正数")
+        if weight <= 0:
+            raise ValueError(f"pass_policy.weights[{oid}] 必须是正数")
+        weights[str(oid)] = weight
+    return {"type": ptype, "threshold": threshold,
+            "critical": critical, "weights": weights}
+
+
+def _cleanup_state(case: dict, result: dict) -> str:
+    """自定义成功规则的硬约束:写用例清理必须可核实。
+
+    - FAILED 或残留 > 0 → "failed";
+    - PASSED 且残留明确为 0 → "ok";
+    - 其余(缺证据、状态异常、缺残留数字)→ "unverified"。
+    """
+    cleanup = result.get("cleanup")
+    if isinstance(cleanup, dict) and ("status" in cleanup or "residue" in cleanup):
+        status = str(cleanup.get("status") or "").strip().upper()
+        residue = cleanup.get("residue")
+        residue_num = None
+        if residue is not None and not isinstance(residue, bool):
+            try:
+                residue_num = float(residue)
+            except (TypeError, ValueError):
+                residue_num = None
+        if status == "FAILED" or (residue_num is not None and residue_num > 0):
+            return "failed"
+        if status == "PASSED" and residue_num == 0.0:
+            return "ok"
+        return "unverified"
+    is_write = str(case.get("risk") or "") == "write" or bool(case.get("cleanup"))
+    return "unverified" if is_write else "ok"
+
+
 _PASSED_STATUSES = {"PASSED", "PASS"}
 
 # 技术状态里已经给出确定结论的,不再交给门禁重算。
@@ -121,12 +194,15 @@ def evaluate_acceptance(case: dict, result: dict, *,
     """对一份已执行用例给出业务验收结论与逐类计数。
 
     ``result`` 是 agent 执行报告(含 ``execution.assertions`` 与 ``layers``)。
+    用例声明了 ``pass_policy`` 时按自定义成功规则判定(可能产出 PARTIAL_PASS);
+    未声明时输出与旧默认(all)逐字段一致。
     """
     case = case or {}
     result = result or {}
     ledger = build_expectation_ledger(case)
     by_id, by_source = _collect_outcomes(result)
     threshold, policy = _threshold(case, min_judgeable)
+    policy_config = normalize_pass_policy(case.get("pass_policy"))
 
     rows: list[dict] = []
     counts = {"passed": 0, "failed": 0, "pending": 0}
@@ -135,8 +211,16 @@ def evaluate_acceptance(case: dict, result: dict, *,
             continue
         outcome = _row_outcome(_row_outcomes(row, by_id, by_source))
         counts[outcome] += 1
-        rows.append({"line": row.get("line"), "status": row.get("status"),
-                     "outcome": outcome})
+        item = {"line": row.get("line"), "status": row.get("status"),
+                "outcome": outcome}
+        if policy_config is not None:
+            oracle_ids = [str(oid) for oid in row.get("oracle_ids") or [] if oid]
+            weights = policy_config["weights"]
+            item["oracle_ids"] = oracle_ids
+            item["weight"] = (sum(weights.get(oid, 1.0) for oid in oracle_ids)
+                              if oracle_ids else 1.0)
+            item["critical"] = any(oid in policy_config["critical"] for oid in oracle_ids)
+        rows.append(item)
 
     total = int(ledger["total"])
     judgeable = sum(counts.values())
@@ -154,34 +238,114 @@ def evaluate_acceptance(case: dict, result: dict, *,
         "ignored": total - judgeable,
         "rows": rows,
     }
+    if policy_config is not None:
+        base["pass_policy"] = policy_config
+        base["met_items"] = [item for item in rows if item["outcome"] == "passed"]
+        base["unmet_items"] = [item for item in rows if item["outcome"] != "passed"]
 
     technical = str(result.get("status") or "INCONCLUSIVE").upper()
+
+    def _finish(verdict: str, reason: str, *, promoted: bool | None = None) -> dict:
+        if promoted is None:
+            promoted = verdict == "PASS" and technical != "PASSED"
+        return {"verdict": verdict, "promoted": promoted, "reason": reason, **base}
+
     technical_verdict = _TECHNICAL_VERDICT.get(technical)
     if technical_verdict and technical_verdict != "PASS":
-        return {"verdict": technical_verdict, "promoted": False,
-                "reason": f"技术执行结论为 {technical},业务结论不能高于它", **base}
+        return _finish(technical_verdict,
+                       f"技术执行结论为 {technical},业务结论不能高于它", promoted=False)
+
+    if policy_config is not None:
+        # 硬约束不随自定义规则放宽:清理失败/有残留 → FAIL;清理未核实 → INCONCLUSIVE。
+        cleanup = _cleanup_state(case, result)
+        if cleanup == "failed":
+            return _finish("FAIL", "写用例清理失败或仍有残留,不能交付")
+        if cleanup == "unverified":
+            return _finish("INCONCLUSIVE",
+                           "写用例缺少可核实的清理证据(需清理 PASSED 且残留=0)")
 
     if not total:
         verdict = "PASS" if technical == "PASSED" else "INCONCLUSIVE"
         reason = ("用例没有可对账的预期文本,沿用技术结论"
                   if verdict == "PASS" else "用例没有可对账的预期文本,无法判定")
-        return {"verdict": verdict, "promoted": False, "reason": reason, **base}
+        return _finish(verdict, reason, promoted=False)
 
     if not judgeable:
-        verdict, reason = "INCONCLUSIVE", "没有可判定的严格/跨层断言,弱断言只作辅助证据"
-    elif counts["failed"]:
-        verdict, reason = "FAIL", f"{counts['failed']} 条可判定预期断言失败"
-    elif counts["pending"]:
-        verdict, reason = ("INCONCLUSIVE",
-                           f"{counts['pending']} 条可判定预期未执行或证据不足")
-    elif (ratio or 0) + 1e-9 < threshold:
-        verdict = "INCONCLUSIVE"
-        reason = (f"可判定覆盖 {judgeable}/{total}（{ratio:.0%}）"
-                  f"低于 {policy} 用例阈值 {threshold:.0%}")
-    else:
-        verdict = "PASS"
-        reason = f"可判定预期 {counts['passed']}/{judgeable} 已通过"
+        return _finish("INCONCLUSIVE", "没有可判定的严格/跨层断言,弱断言只作辅助证据")
 
-    return {"verdict": verdict,
-            "promoted": verdict == "PASS" and technical != "PASSED",
-            "reason": reason, **base}
+    if policy_config is None:
+        # 未声明 pass_policy:保持旧默认(all)语义与输出键完全不变。
+        if counts["failed"]:
+            verdict, reason = "FAIL", f"{counts['failed']} 条可判定预期断言失败"
+        elif counts["pending"]:
+            verdict, reason = ("INCONCLUSIVE",
+                               f"{counts['pending']} 条可判定预期未执行或证据不足")
+        elif (ratio or 0) + 1e-9 < threshold:
+            verdict = "INCONCLUSIVE"
+            reason = (f"可判定覆盖 {judgeable}/{total}（{ratio:.0%}）"
+                      f"低于 {policy} 用例阈值 {threshold:.0%}")
+        else:
+            verdict = "PASS"
+            reason = f"可判定预期 {counts['passed']}/{judgeable} 已通过"
+        return _finish(verdict, reason)
+
+    ptype = policy_config["type"]
+    if ptype == "all":
+        if counts["failed"]:
+            return _finish("FAIL", f"{counts['failed']} 条可判定预期断言失败")
+        if counts["pending"]:
+            return _finish("INCONCLUSIVE",
+                           f"{counts['pending']} 条可判定预期未执行或证据不足")
+        if (ratio or 0) + 1e-9 < threshold:
+            return _finish("INCONCLUSIVE",
+                           f"可判定覆盖 {judgeable}/{total}（{ratio:.0%}）"
+                           f"低于 {policy} 用例阈值 {threshold:.0%}")
+        return _finish("PASS", f"可判定预期 {counts['passed']}/{judgeable} 已通过")
+
+    if ptype == "any":
+        if counts["passed"]:
+            if not base["unmet_items"]:
+                return _finish("PASS", f"按 any 规则,{counts['passed']}/{judgeable} 条预期已通过")
+            return _finish(
+                "PARTIAL_PASS",
+                f"按 any 规则,{counts['passed']}/{judgeable} 条预期通过,"
+                f"{len(base['unmet_items'])} 条未达标")
+        if counts["pending"]:
+            return _finish("INCONCLUSIVE",
+                           f"按 any 规则暂无预期通过,{counts['pending']} 条未执行或证据不足")
+        return _finish("FAIL", f"按 any 规则,{counts['failed']} 条可判定预期断言失败")
+
+    # weighted:按权重汇总,阈值命中且 critical 全通过才算达到;未达标但仍可能达到 → 证据不足。
+    total_weight = sum(item["weight"] for item in rows) or 1.0
+    passed_weight = sum(item["weight"] for item in rows if item["outcome"] == "passed")
+    pending_weight = sum(item["weight"] for item in rows if item["outcome"] == "pending")
+    target = policy_config["threshold"]
+    critical_failed: list[str] = []
+    critical_pending: list[str] = []
+    for cid in policy_config["critical"]:
+        outcomes = by_id.get(cid) or ["pending"]
+        if "failed" in outcomes:
+            critical_failed.append(cid)
+        elif not all(item == "passed" for item in outcomes):
+            critical_pending.append(cid)
+    if critical_failed:
+        return _finish("FAIL", f"关键预期未通过（{'、'.join(critical_failed)}）")
+    if critical_pending:
+        return _finish("INCONCLUSIVE",
+                       f"关键预期未执行或证据不足（{'、'.join(critical_pending)}）")
+    weight_ratio = passed_weight / total_weight
+    if weight_ratio + 1e-9 >= target:
+        if not base["unmet_items"]:
+            return _finish("PASS", f"按 weighted 规则,加权通过率 {weight_ratio:.2%} 达到阈值 {target:.0%}")
+        return _finish(
+            "PARTIAL_PASS",
+            f"按 weighted 规则,加权通过率 {weight_ratio:.2%} 达到阈值 {target:.0%},"
+            f"仍有 {len(base['unmet_items'])} 条未达标")
+    max_ratio = (passed_weight + pending_weight) / total_weight
+    if max_ratio + 1e-9 < target:
+        return _finish("FAIL",
+                       f"按 weighted 规则,加权通过率 {weight_ratio:.2%} 低于阈值 {target:.0%}")
+    return _finish(
+        "INCONCLUSIVE",
+        f"按 weighted 规则,加权通过率 {weight_ratio:.2%} 暂低于阈值 {target:.0%},"
+        f"但仍有未执行预期")

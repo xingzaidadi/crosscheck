@@ -15,6 +15,36 @@ OBSERVE_JS = r"""
     const wrapped = e.closest('label');
     return ((explicit && explicit.innerText) || (wrapped && wrapped.innerText) || '').trim();
   };
+  // 图标按钮(分页器里只有 svg 的上一页/下一页):innerText 为空,aria-label/title
+  // 也常缺失 → 观察结果里控件名称为空,语义层直接把它丢掉。按通用方向语义推断:
+  // 控件自身或子 svg/span/i 的 class 里有 left/right/prev/next 等方向词,且位于
+  // 分页容器(class/aria-label 含 pagination/pager/paging/分页)内 → 推断出标签。
+  // 纯通用规则,不依赖任何业务文案。
+  const iconLabel = (e) => {
+    // 只对可交互控件(button/a 或导航类 role)推断:内层 svg<span> 本身
+    // 不是可点目标,不能让它也冒出"上一页/下一页"名字(会被误当成可点控件)。
+    const tag = e.tagName.toLowerCase();
+    const role = (e.getAttribute('role') || '').toLowerCase();
+    const interactive = tag === 'button' || tag === 'a'
+      || ['button', 'link', 'tab', 'menuitem'].includes(role);
+    if (!interactive) return '';
+    const classes = (n) => (n && n.getAttribute && n.getAttribute('class')) || '';
+    const parts = [classes(e)];
+    if (e.querySelectorAll) {
+      Array.from(e.querySelectorAll('svg,span,i')).slice(0, 8).forEach(n => parts.push(classes(n)));
+      if (e.parentElement) parts.push(classes(e.parentElement));
+    }
+    const lower = parts.join(' ').toLowerCase();
+    const inPagination = !!(e.closest && e.closest(
+      '[class*="pagination" i],[class*="pager" i],[class*="paging" i],' +
+      '[aria-label*="pagination" i],[aria-label*="分页"]'));
+    if (!inPagination) return '';
+    const right = /(right|next|forward)/.test(lower);
+    const left = /(left|prev|previous|back)/.test(lower);
+    if (right && !left) return '下一页';
+    if (left && !right) return '上一页';
+    return '';
+  };
   // 穿透 shadow DOM 收集元素:原生 querySelectorAll 不进 shadow root,导致
   // qiankun/web-component 等微前端把业务控件渲染进 shadow DOM 后,观察器只看得到
   // 外壳而看不到真控件。此处递归下探每个 shadowRoot,用同一 selector 汇总(零业务、
@@ -44,19 +74,24 @@ OBSERVE_JS = r"""
   const controls = prioritizeDialog(
       queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
         .filter(visible))
-    .slice(0, 200).map((e, index) => ({
-      index,
-      tag: e.tagName.toLowerCase(),
-      role: e.getAttribute('role') || '',
-    text: (e.innerText || e.value || '').trim().slice(0, 120),
-      label: (e.getAttribute('aria-label') || labelFor(e) || e.getAttribute('placeholder') || e.getAttribute('title') || '').trim(),
-      name: e.getAttribute('name') || e.getAttribute('id') || '',
-      type: e.getAttribute('type') || '',
-      href: e.getAttribute('href') || '',
-      testid: e.getAttribute('data-testid') || e.getAttribute('data-test') || '',
-      disabled: !!e.disabled,
-      readonly: !!e.readOnly
-    }));
+    .slice(0, 200).map((e, index) => {
+      const icon = iconLabel(e);
+      const shown = ((e.innerText || e.value || '').trim() || icon).slice(0, 120);
+      const named = (e.getAttribute('aria-label') || labelFor(e) || e.getAttribute('placeholder') || e.getAttribute('title') || '').trim();
+      return {
+        index,
+        tag: e.tagName.toLowerCase(),
+        role: e.getAttribute('role') || '',
+        text: shown,
+        label: named || icon,
+        name: e.getAttribute('name') || e.getAttribute('id') || '',
+        type: e.getAttribute('type') || '',
+        href: e.getAttribute('href') || '',
+        testid: e.getAttribute('data-testid') || e.getAttribute('data-test') || '',
+        disabled: !!e.disabled,
+        readonly: !!e.readOnly
+      };
+    });
   const headings = queryDeep('h1,h2,h3,[role="heading"]')
     .filter(visible).slice(0, 50).map(e => (e.innerText || '').trim()).filter(Boolean);
   const rows = prioritizeDialog(queryDeep('table tbody tr,[role="row"]').filter(visible))

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from core.agent_test_intake import (AgentTestRequest, build_agent_plan,
                                     normalize_expected_text)
 from core.case_source import RawCase
+from core.clarification_lists import assumptions_from_items
+from core.risk_score import select_indices
 from core.suite_plan import classify_case
 
 
@@ -25,6 +27,10 @@ class CasePlan:
     role: str = ""
     test_data: str = ""
     risk: str = ""
+    risk_score: dict[str, Any] | None = None
+    risk_priority: str = ""
+    clarification_list: list[dict[str, Any]] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -66,7 +72,12 @@ def _precondition_steps(case: RawCase) -> str:
 
 def build_case_plans(cases: list[RawCase], url: str, source_manifest: dict[str, Any] | None = None,
                      *, risk_policy: str | None = None, allow_write: bool | None = None,
-                     write_scope: str | None = None) -> list[CasePlan]:
+                     write_scope: str | None = None,
+                     module_criticality: dict | None = None,
+                     defect_history: dict | None = None,
+                     thresholds: dict | None = None,
+                     top: int | None = None,
+                     min_priority: str | None = None) -> list[CasePlan]:
     from core.write_policy import effective_write_policy
 
     # 默认放开写(与 CLI 入口同一套语义);显式 read_only/allow_write=False 才关闭。
@@ -74,8 +85,20 @@ def build_case_plans(cases: list[RawCase], url: str, source_manifest: dict[str, 
         risk_policy, allow_write, write_scope)
     refs = [str(item.get("path")) for item in (source_manifest or {}).get("sources", [])
             if item.get("status") == "INDEXED"]
+    classified_rows = [
+        classify_case(case, module_criticality=module_criticality,
+                      defect_history=defect_history, thresholds=thresholds)
+        for case in cases
+    ]
+    if top is not None or min_priority:
+        risks = [row["risk_score"] for row in classified_rows]
+        kept = select_indices(list(cases), risks, top=top, min_priority=min_priority)
+    else:
+        kept = list(range(len(cases)))
     plans: list[CasePlan] = []
-    for case in cases:
+    for index in kept:
+        case = cases[index]
+        classified = classified_rows[index]
         instruction = _instruction(case)
         steps_text = _precondition_steps(case) + case.steps_text.strip()
         # 两栏原文一起交给编译器:动作只从步骤来,断言只从预期来。
@@ -88,13 +111,18 @@ def build_case_plans(cases: list[RawCase], url: str, source_manifest: dict[str, 
                                    risk_policy=risk_policy, allow_write=allow_write,
                                    write_scope=write_scope)
         plan = build_agent_plan(request).to_dict()
-        classified = classify_case(case)
         case_id = _case_id(case)
+        clarification_list = list(plan.get("clarification_list") or [])
+        assumptions = list(plan.get("assumptions") or assumptions_from_items(clarification_list))
         plans.append(CasePlan(case_id=case_id, title=case.name, source_row=case.row,
                               priority=case.level or "P2",
                               required_layers=list(classified.get("required_layers") or ["ui"]),
                               instruction=instruction, plan=plan, source_refs=refs,
-                              role=case.role, test_data=case.test_data, risk=case.risk))
+                              role=case.role, test_data=case.test_data, risk=case.risk,
+                              risk_score=classified.get("risk_score"),
+                              risk_priority=str(classified.get("risk_priority") or ""),
+                              clarification_list=clarification_list,
+                              assumptions=assumptions))
     return plans
 
 
@@ -133,6 +161,7 @@ def coverage_report(plans: list[CasePlan], results: list[dict[str, Any]] | None 
             "role": item.role, "test_data": item.test_data, "risk": item.risk,
             "ui_actions": len(item.plan.get("actions") or []),
             "ui_oracles": len(item.plan.get("oracles") or []),
+            "assumptions": list(item.assumptions or item.plan.get("assumptions") or []),
             "unresolved_expectations": item.plan.get("unresolved_expectations") or [],
             "status": result.get("status", "PLANNED"),
             "evidence": execution.get("evidence") or [],
@@ -229,6 +258,9 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
         # --min-strict-ratio 都能直接按声明计数,不必再猜。
         "strict_oracles": sum(1 for row in assertions if row.get("gating", True)),
         "weak_oracles": sum(1 for row in assertions if not row.get("gating", True)),
+        # 增量 C:假设列表与结构化三清单直接进报告/plan。
+        "assumptions": list(item.assumptions or item.plan.get("assumptions") or []),
+        "clarifications": list(item.clarification_list or item.plan.get("clarification_list") or []),
         # 散文用例没有 v2 traceability 字段:保留同名键,报告/评分按空列表处理。
         "requirements": list(getattr(raw, "requirements", []) or []),
         # 写用例清理核对(执行前/后残留计数);只读用例为 None。

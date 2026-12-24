@@ -417,7 +417,11 @@ def _compile_steps(profile: PageProfile, route: dict[str, Any], steps_text: str,
                 for prev in deduped):
             continue
         deduped.append(step)
-    return deduped, issues
+    # 查询框输入(后接「查询/搜索/筛选/重置」点击,或字段名本身是搜索条件)
+    # 编译为 filter 步骤:回放时带 purpose=query,风险策略按只读输入放行,
+    # 不再被当成"改表单"的写动作拦下。写入字段(后接保存/提交)保持 fill。
+    from core.query_steps import normalize_query_steps
+    return normalize_query_steps(deduped), issues
 
 
 # 状态码 → 页面文案的映射在 profile(status_text),core 零业务。

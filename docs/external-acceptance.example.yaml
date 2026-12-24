@@ -1,7 +1,8 @@
 policy:
+  policy_required: true
   minimum_systems: 3
   minimum_cases_per_system: 20
-  maximum_inconclusive_rate: 0.1
+  maximum_inconclusive_rate: 0
   minimum_soak_runs: 5
 systems:
   - id: purchasing-test

@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from urllib.parse import urlparse
 
 from core.case_source import RawCase
+from core.clarification_lists import assumptions_from_items, generate_clarifications
 from core.file_expectations import file_oracles, unparsed_file_expectations
 from core.ui_test_intake import build_ui_intent
 from core.ui_state_patterns import OPAQUE_VALUES as _OPAQUE_VALUES
@@ -141,6 +142,10 @@ class AgentTestPlan:
     role_matrix: list[str] = field(default_factory=list)
     data_strategy: dict = field(default_factory=dict)
     quality_thresholds: dict[str, float] = field(default_factory=dict)
+    # 增量 C:结构化三清单(risk/assumption/question)与 plan/报告展示用假设列表。
+    # legacy clarifications 语义保持不变,新清单只在显式产出后生效。
+    clarification_list: list[dict] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -996,6 +1001,16 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
             "question": "该测试包含写操作。请确认测试数据范围、允许动作和清理/补偿策略，或改为只读验证。",
             "examples": ["允许创建 AUTOTEST 订单并在完成后删除", "只验证页面，不执行提交"],
         })
+    clarification_list = generate_clarifications(
+        {
+            "title": request.instruction,
+            "steps_text": action_text,
+            "expected_text": oracle_text,
+            "role": request.role,
+            "write_risk": bool(intent.write_risk),
+            "cleanup": {},
+            "preconditions": "",
+        })
     return AgentTestPlan(
         plan_id=raw_case.name,
         title=request.instruction[:80],
@@ -1015,4 +1030,6 @@ def build_agent_plan(request: AgentTestRequest) -> AgentTestPlan:
         role_matrix=_role_matrix(request.instruction, request.role),
         data_strategy=data_strategy,
         quality_thresholds=_quality_thresholds(full_text),
+        clarification_list=clarification_list,
+        assumptions=assumptions_from_items(clarification_list),
     )

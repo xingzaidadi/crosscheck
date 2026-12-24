@@ -1,16 +1,40 @@
 """Deterministic case quality and readiness auditor."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from .case_v2 import validate_v2
+from .clarification_lists import (
+    ClarificationStore,
+    assumptions_from_items,
+    blocking_open_questions,
+    executable_block_reason,
+    extract_items,
+    overlay_items,
+)
 
 
 AMBIGUOUS = ("成功", "正常", "正确", "尽快", "适当", "相关", "正常显示")
 
 
-def audit_case(case: dict[str, Any]) -> dict[str, Any]:
+def audit_case(case: dict[str, Any], *, clarifications: Any = None) -> dict[str, Any]:
     issues: list[dict[str, Any]] = []
+    items = overlay_items(extract_items(case), clarifications or [])
+    blocking = blocking_open_questions(items)
+    for item in blocking:
+        issues.append({
+            "kind": "blocking_question", "severity": "error",
+            "message": f"阻断性疑问 {item['id']}: {item['text']}；{executable_block_reason([item])}",
+        })
+    blocking_ids = {item["id"] for item in blocking}
+    for item in items:
+        if item["kind"] == "question" and item["status"] == "open" \
+                and item["id"] not in blocking_ids:
+            issues.append({
+                "kind": "clarification", "severity": "warning",
+                "message": f"未回答的疑问(非阻断) {item['id']}: {item['text']}",
+            })
     errors = validate_v2(case) if int(case.get("schema_version") or 1) == 2 else []
     for error in errors:
         issues.append({"kind": "schema", "severity": "error", "message": error})
@@ -36,11 +60,21 @@ def audit_case(case: dict[str, Any]) -> dict[str, Any]:
     errors_count = sum(item["severity"] == "error" for item in issues)
     return {"case_id": case.get("case_id", ""), "ready": errors_count == 0,
             "score": max(0, 100 - errors_count * 25 - sum(item["severity"] == "warning" for item in issues) * 5),
-            "issues": issues}
+            "issues": issues,
+            "assumptions": assumptions_from_items(items),
+            "clarifications": items}
 
 
-def audit_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
-    reports = [audit_case(case) for case in cases]
+def audit_cases(cases: list[dict[str, Any]], *,
+                clarifications_dir: str | Path | None = None) -> dict[str, Any]:
+    store = ClarificationStore(clarifications_dir) if clarifications_dir else None
+    reports = []
+    for case in cases:
+        stored = None
+        if store is not None:
+            case_id = str(case.get("case_id") or "")
+            stored = store.load(case_id) if case_id else []
+        reports.append(audit_case(case, clarifications=stored))
     seen: set[str] = set()
     for report in reports:
         if report["case_id"] in seen:

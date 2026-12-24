@@ -331,6 +331,11 @@ def score_run(summary: dict) -> dict[str, Any]:
     if uncertain:
         penalties.append({"kind": "inconclusive", "label": "结论不确定",
                           "count": uncertain, "points": min(uncertain, 5)})
+    partial = sum(1 for case in cases if str(case.get("verdict") or "") == "PARTIAL_PASS")
+    if partial:
+        # 自定义成功规则的"部分通过"不是全绿:达标/未达标项必须人工确认,扣少量分。
+        penalties.append({"kind": "partial_pass", "label": "部分通过（PARTIAL_PASS）",
+                          "count": partial, "points": min(partial, 5)})
     stability = summary.get("stability") if isinstance(summary.get("stability"), dict) else {}
     flaky_count = int(stability.get("flaky_count") or 0)
     if flaky_count:
@@ -349,6 +354,8 @@ def score_run(summary: dict) -> dict[str, Any]:
             findings.append(f"{case_id}: 未执行（{status}）")
         elif status in _BLOCKED_STATUSES:
             findings.append(f"{case_id}: 被执行环境阻断（{status}）")
+        if str(case.get("verdict") or "").upper() == "PARTIAL_PASS":
+            findings.append(f"{case_id}: 部分通过（PARTIAL_PASS）,未达标项需人工确认")
         for layer, entry in _layer_entries(case).items():
             if not _layer_executed(entry):
                 findings.append(
@@ -389,6 +396,7 @@ def score_run(summary: dict) -> dict[str, Any]:
                 "pass": sum(1 for case in cases if case.get("verdict") == "PASS"),
                 "fail": sum(1 for case in cases if case.get("verdict") == "FAIL"),
                 "inconclusive": uncertain,
+                "partial_pass": partial,
                 "deferred": sum(1 for case in cases
                                 if case.get("verdict") in {"DEFERRED", "BLOCKED"}),
             },

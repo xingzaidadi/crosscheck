@@ -18,11 +18,13 @@ from typing import Any
 from core.acceptance_gate import evaluate_acceptance
 from core.agent_test_intake import AgentTestPlan
 from core.case_v2 import STRICT_OPERATORS
+from core.clarification_lists import assumptions_from_items, extract_items
 from core.expectation_ledger import (
     aggregate_expectation_ledgers,
     build_expectation_ledger,
 )
 from core.manual_confirmations import resolve_manual
+from core.query_steps import normalize_query_steps
 
 # Compiled step action -> executor action. ``page`` is navigation, handled by
 # the plan URL, so it is not replayed as an action.
@@ -46,6 +48,7 @@ STEP_ACTION_MAP = {
     "expand_row": lambda s: {"action": "expand_row", "text": str(s.get("target") or "")},
     "fill": lambda s: {"action": "text", "label": str(s.get("target") or ""),
                        "value": str(s.get("value") or ""),
+                       **({"purpose": str(s["purpose"])} if s.get("purpose") else {}),
                        **({"selector": str(s["selector"])} if s.get("selector") else {})},
     # 筛选/搜索框输入是只读验收的一部分:显式 purpose=query,让风险策略把它
     # 识别为读取输入(而不是被当成"改表单"的写动作拦下)。
@@ -107,7 +110,7 @@ def steps_to_actions(steps: list[dict] | None) -> list[dict]:
     becomes an observation instead of a fake page mutation.
     """
     actions: list[dict] = []
-    for step in steps or []:
+    for step in normalize_query_steps(steps):
         if not isinstance(step, dict):
             continue
         kind = str(step.get("action") or "")
@@ -266,6 +269,8 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     plan.unresolved_expectations = []
     plan.write_risk = bool(case.get("write_risk"))
     plan.source_instruction = f"compiled:{case.get('case_id')}"
+    plan.clarification_list = extract_items(case)
+    plan.assumptions = assumptions_from_items(plan.clarification_list)
     return plan
 
 
@@ -387,6 +392,8 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "verdict": gate["verdict"],        "status": status,
         "reason": str(result.get("error") or execution.get("error") or ""),
         "risk": str(case.get("risk") or ""),
+        "assumptions": assumptions_from_items(extract_items(case)),
+        "clarifications": extract_items(case),
         "strict_oracles": len(strict_oracles(case)),
         "weak_oracles": len(weak_oracles(case)),
         # 编译诊断随报告走:读者能直接看到"这条为什么没执行/为什么只算辅助证据"。

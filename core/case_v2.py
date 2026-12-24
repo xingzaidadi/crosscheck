@@ -152,6 +152,43 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
         errors.extend(cleanup_contract_errors(case))
     if "steps" in case:
         errors.extend(_validate_steps(case.get("steps")))
+    errors.extend(_validate_pass_policy(case))
+    return errors
+
+
+_PASS_POLICY_KEYS = {"type", "threshold", "critical", "weights"}
+
+
+def _validate_pass_policy(case: dict[str, Any]) -> list[str]:
+    """校验可选的自定义成功规则 `pass_policy`,把配置错误挡在执行之前。"""
+    raw = case.get("pass_policy")
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        return ["pass_policy 必须是对象"]
+    errors: list[str] = []
+    for key in raw:
+        if key not in _PASS_POLICY_KEYS:
+            errors.append(f"pass_policy 含未知字段: {key}")
+    from core.acceptance_gate import normalize_pass_policy
+
+    try:
+        normalize_pass_policy(raw)
+    except ValueError as exc:
+        errors.append(str(exc))
+        return errors
+    oracle_ids = {str(item.get("id") or "") for item in case.get("oracles") or []
+                  if isinstance(item, dict)}
+    critical = raw.get("critical") or []
+    if isinstance(critical, list):
+        for cid in critical:
+            if str(cid) not in oracle_ids:
+                errors.append(f"pass_policy.critical 引用了不存在的 oracle id: {cid}")
+    weights = raw.get("weights") or {}
+    if isinstance(weights, dict):
+        for wid in weights:
+            if str(wid) not in oracle_ids:
+                errors.append(f"pass_policy.weights 引用了不存在的 oracle id: {wid}")
     return errors
 
 

@@ -9,6 +9,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from core.clarification_lists import blocking_open_questions, executable_block_reason, extract_items
+from core.risk_score import score_case, select_indices
+
 
 _UI = re.compile(r"页面|页签|按钮|展示|显示|输入|点击|切换|弹窗|前端|UI|浏览器", re.I)
 _API = re.compile(r"接口|API|HTTP|请求|响应|调用\s*(GET|POST|PUT|DELETE)|/[\w.-]+/api/", re.I)
@@ -43,8 +46,8 @@ def suite_fingerprint(raws: list[Any]) -> str:
     return hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()[:16]
 
 
-def classify_case(raw: Any) -> dict[str, Any]:
-    text = _case_text(raw)
+def classify_text(text: str) -> tuple[list[str], list[str]]:
+    """从用例原文识别意图与必需执行层(纯函数,风险评分与套件规划共用)。"""
     intents = []
     for name, pattern in (
         ("permission", _PERMISSION), ("workflow", _WORKFLOW), ("negative", _NEGATIVE),
@@ -69,7 +72,17 @@ def classify_case(raw: Any) -> dict[str, Any]:
             required = ["api"]
         else:
             required = ["manual"]
+    return intents, required
 
+
+def classify_case(raw: Any, *, module_criticality: dict | None = None,
+                  defect_history: dict | None = None,
+                  thresholds: dict | None = None) -> dict[str, Any]:
+    text = _case_text(raw)
+    intents, required = classify_text(text)
+    risk = score_case(raw, intents=intents, required_layers=required, text=text,
+                      module_criticality=module_criticality,
+                      defect_history=defect_history, thresholds=thresholds)
     priority = str(getattr(raw, "level", "") or "").upper()
     return {
         "case_id": raw.case_id,
@@ -79,6 +92,8 @@ def classify_case(raw: Any) -> dict[str, Any]:
         "intents": intents,
         "required_layers": required,
         "three_layer_required": all(layer in required for layer in ("ui", "api", "db")),
+        "risk_score": risk,
+        "risk_priority": risk["priority"],
     }
 
 
@@ -99,16 +114,38 @@ def _provided_layers(spec: Any) -> list[str]:
     return list(dict.fromkeys(layers))
 
 
-def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, phase: str = "all") -> dict[str, Any]:
+def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, phase: str = "all",
+                     module_criticality: dict | None = None,
+                     defect_history: dict | None = None,
+                     thresholds: dict | None = None,
+                     top: int | None = None,
+                     min_priority: str | None = None) -> dict[str, Any]:
     by_id = {spec.case_id: spec for spec in specs}
+    classified_rows = [
+        classify_case(raw, module_criticality=module_criticality,
+                      defect_history=defect_history, thresholds=thresholds)
+        for raw in raws
+    ]
+    if top is not None or min_priority:
+        risks = [row["risk_score"] for row in classified_rows]
+        kept = select_indices(list(raws), risks, top=top, min_priority=min_priority)
+    else:
+        kept = list(range(len(raws)))
     cases = []
-    for raw in raws:
-        item = classify_case(raw)
+    for index in kept:
+        raw = raws[index]
+        item = classified_rows[index]
         spec = by_id.get(raw.case_id)
         provided = _provided_layers(spec) if spec else []
         phase_required = ["ui"] if phase == "ui" else item["required_layers"]
         missing = [layer for layer in phase_required if layer not in provided]
         review = list(getattr(spec, "needs_review", []) or []) if spec else ["未生成规格"]
+        raw_payload = getattr(spec, "raw", {}) if spec else {}
+        raw_v2 = raw_payload.get("raw_v2") if isinstance(raw_payload, dict) else {}
+        blocking_items = blocking_open_questions(extract_items(raw_v2)) if raw_v2 else []
+        blocking_reason = executable_block_reason(blocking_items) if blocking_items else ""
+        base_blocked = getattr(spec, "blocked", "") if spec else ""
+        blocked_reason = base_blocked or blocking_reason
         item.update({
             "provided_layers": provided,
             "phase": phase,
@@ -117,9 +154,11 @@ def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, pha
             "missing_layers": missing,
             "mode": getattr(spec, "mode", "") if spec else "",
             "verify_status": getattr(spec, "verify_status", "") if spec else "",
-            "blocked": getattr(spec, "blocked", "") if spec else "",
+            "blocked": blocked_reason,
+            "blocking_questions": [entry["id"] for entry in blocking_items],
             "needs_review": review,
-            "executable": bool(spec and spec.verify_status == "human_verified" and not spec.blocked and not missing),
+            "executable": bool(spec and spec.verify_status == "human_verified"
+                               and not spec.blocked and not missing and not blocking_items),
         })
         cases.append(item)
 

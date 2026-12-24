@@ -227,5 +227,7 @@ def test_select_step_without_binding_word_is_compiled(tmp_path):
     actions = [(step.get("action"), step.get("target"), step.get("value"))
                for step in gen.case["steps"]]
     assert ("select", "报价模版", "标准模板") in actions
-    assert ("fill", "搜索框", "小米") in actions
+    # 「在搜索框输入」是读取输入(查询框),P0-1 起编译为 filter → 回放时带 purpose=query,
+    # 不再被 read_only 风险策略误判为"改表单"的写动作。
+    assert ("filter", "搜索框", "小米") in actions
     assert "UNMAPPED_STEP" not in _codes(gen)

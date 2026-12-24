@@ -41,6 +41,11 @@ from core.session_keepalive import (  # noqa: E402
     remediation_for,
     should_retry_auth,
 )
+from core.risk_score import (  # noqa: E402
+    load_risk_config,
+    score_v2_case,
+    select_indices,
+)
 from core.suite_plan import classify_case  # noqa: E402
 from core.write_cleanup import (  # noqa: E402
     append_registry,
@@ -416,11 +421,21 @@ def _compiled_request(plan, args, workspace, run_id, *, session=None,
 BLOCKING_ISSUE_CODES = {
     "NEEDS_VALUE", "COMPOUND_STEP", "LOST_LITERAL", "NOT_OBSERVABLE",
     "NAVIGATION_UNRESOLVED", "NEEDS_CAPABILITY", "WRITE_CASE",
+    "BLOCKING_QUESTION",
 }
 
 
 def _blocking_issues(case: dict, *, allow_write: bool, write_scope: str) -> list[dict]:
     blocking: list[dict] = []
+    from core.clarification_lists import blocking_open_questions, executable_block_reason, extract_items
+
+    blocking_questions = blocking_open_questions(extract_items(case))
+    if blocking_questions:
+        blocking.append({
+            "code": "BLOCKING_QUESTION",
+            "message": executable_block_reason(blocking_questions),
+            "ids": [item["id"] for item in blocking_questions],
+        })
     for issue in case.get("issues") or []:
         if not isinstance(issue, dict):
             continue
@@ -467,6 +482,16 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         cases = [case for case in cases
                  if str(case.get("case_id")) in wanted or str(case.get("title")) in wanted]
+    risk_config = load_risk_config(getattr(args, "risk_config", None))
+    risk_table = risk_config["module_criticality"]
+    defect_history = risk_config["defect_history"]
+    risk_top = getattr(args, "top", None)
+    risk_min = getattr(args, "min_priority", None)
+    if risk_top is not None or risk_min:
+        scores = [score_v2_case(case, module_criticality=risk_table,
+                                defect_history=defect_history) for case in cases]
+        kept = select_indices(cases, scores, top=risk_top, min_priority=risk_min)
+        cases = [cases[index] for index in kept]
     # 每条用例的 run_id/报告目录都会嵌进证据路径;先用真实编号算一次最深路径。
     # workspace 本身不深、但用例号很长时,同样会在 api-bodies 落盘处越过 260。
     compiled_run_ids = [
@@ -515,7 +540,12 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
             risk_policy=args.risk_policy, allow_write=args.allow_write,
             write_scope=args.write_scope or "")
         plans.append(plan)
-        plan_payload["cases"].append(plan.to_dict())
+        entry = plan.to_dict()
+        risk = score_v2_case(case, module_criticality=risk_table,
+                             defect_history=defect_history)
+        entry["risk_score"] = risk
+        entry["risk_priority"] = risk["priority"]
+        plan_payload["cases"].append(entry)
     (report_dir / "compiled_plan.json").write_text(
         json.dumps(plan_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     if getattr(args, "plan_only", False):
@@ -627,8 +657,10 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
         "total": len(report_cases),
         "pass": verdicts.count("PASS"),
         "fail": verdicts.count("FAIL"),
+        "partial_pass": verdicts.count("PARTIAL_PASS"),
         "needs_input": gated,
-        "skip": len(verdicts) - verdicts.count("PASS") - verdicts.count("FAIL"),
+        "skip": (len(verdicts) - verdicts.count("PASS") - verdicts.count("FAIL")
+                 - verdicts.count("PARTIAL_PASS")),
         "cases": report_cases,
         "results": results,
         "coverage": coverage,
@@ -745,6 +777,18 @@ def execute(args, report_dir: Path | None = None) -> dict:
               if item.strip()}
     if wanted:
         cases = [case for case in cases if case.case_id in wanted or case.name in wanted]
+    # 风险评分与可选过滤(--top / --min-priority):不传时只多出 risk_score 字段。
+    risk_config = load_risk_config(getattr(args, "risk_config", None))
+    risk_table = risk_config["module_criticality"]
+    defect_history = risk_config["defect_history"]
+    risk_top = getattr(args, "top", None)
+    risk_min = getattr(args, "min_priority", None)
+    if risk_top is not None or risk_min:
+        scores = [classify_case(case, module_criticality=risk_table,
+                                defect_history=defect_history)["risk_score"]
+                  for case in cases]
+        kept = select_indices(cases, scores, top=risk_top, min_priority=risk_min)
+        cases = [cases[index] for index in kept]
     ui_only = bool(getattr(args, "ui_only", False)) and not bool(
         getattr(args, "include_non_ui", False))
     deferred: list[dict] = []
@@ -761,7 +805,9 @@ def execute(args, report_dir: Path | None = None) -> dict:
     plans = build_case_plans(cases, args.url, source_manifest,
                              risk_policy=args.risk_policy,
                              allow_write=args.allow_write,
-                             write_scope=args.write_scope or "")
+                             write_scope=args.write_scope or "",
+                             module_criticality=risk_table,
+                             defect_history=defect_history)
     bindings = _source_bindings(source_manifest)
     if bindings:
         from core.source_bindings import apply_bindings_to_actions
@@ -873,7 +919,9 @@ def execute(args, report_dir: Path | None = None) -> dict:
               "counts": counts, "cases": report_cases,
               "total": len(report_cases), "pass": counts.get("PASS", 0),
               "fail": counts.get("FAIL", 0),
-              "skip": len(report_cases) - counts.get("PASS", 0) - counts.get("FAIL", 0),
+              "partial_pass": counts.get("PARTIAL_PASS", 0),
+              "skip": (len(report_cases) - counts.get("PASS", 0) - counts.get("FAIL", 0)
+                       - counts.get("PARTIAL_PASS", 0)),
               "parallel": _parallel_note(workers, batches),
               "source_manifest": source_manifest}
     if session_warning:
@@ -964,7 +1012,19 @@ def main() -> int:
                         help="编译诊断命中阻断项时仍强行执行(默认转 NEEDS_INPUT)")
     parser.add_argument("--confirmations",
                         help="人工确认文件(yaml):case_id + 原文预期 + PASS/FAIL")
+    parser.add_argument("--top", type=int, default=None,
+                        help="只执行风险分最高的 N 条用例(同分按原顺序稳定截断)")
+    parser.add_argument("--min-priority", default=None,
+                        help="只保留有效优先级不低于该级的用例(P0/P1/P2/P3;"
+                             "人工 level 优先于 risk_score 建议)")
+    parser.add_argument("--risk-config", default=None,
+                        help="可选风险配置(yaml/json):module_criticality 与 defect_history")
     args = parser.parse_args()
+    if args.top is not None and args.top < 1:
+        parser.error("--top 必须为正整数")
+    if args.min_priority is not None and args.min_priority.strip().upper() not in {
+            "P0", "P1", "P2", "P3"}:
+        parser.error("--min-priority 必须是 P0/P1/P2/P3")
     if args.min_strict_ratio is not None and not 0.0 <= args.min_strict_ratio <= 1.0:
         parser.error("--min-strict-ratio 必须在 0 到 1 之间")
     if not 1 <= args.repeat <= 20:

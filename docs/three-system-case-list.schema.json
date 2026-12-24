@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "three-system-case-list.schema.json",
+  "title": "三系统 × 20 用例冻结清单",
+  "description": "P0-3 冻结清单结构：至少 3 个系统、每系统至少 20 条用例、双签（signed_off 必须同时包含 test_architecture_owner 与 release_manager）。纯 JSON Schema 无法表达跨条目唯一性与跨用例聚合约束：system_id、business_domain、ui_kit 在系统间必须唯一；每个 system 的 cases 的 layers 并集必须覆盖 ui/api/db；auth_mode 需至少 1 个 credential 且至少 1 个 sso/mfa/manual；case_id 全局唯一。以上由 scripts/validate_case_freeze.py 补充校验。",
+  "type": "object",
+  "required": ["freeze_id", "frozen_at", "signed_off", "systems"],
+  "additionalProperties": false,
+  "properties": {
+    "freeze_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "冻结清单唯一标识"
+    },
+    "frozen_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "冻结时间（ISO 8601 date-time）"
+    },
+    "signed_off": {
+      "type": "array",
+      "minItems": 2,
+      "description": "双签记录：minItems 2，且 test_architecture_owner 与 release_manager 两个 role 都必须出现；每条签名必须带 name 与 signed_at。",
+      "items": {
+        "type": "object",
+        "required": ["role", "name", "signed_at"],
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": ["test_architecture_owner", "release_manager"]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "签署人姓名"
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "签署时间"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": ["role"],
+            "properties": {
+              "role": {"const": "test_architecture_owner"}
+            }
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": ["role"],
+            "properties": {
+              "role": {"const": "release_manager"}
+            }
+          }
+        }
+      ]
+    },
+    "systems": {
+      "type": "array",
+      "minItems": 3,
+      "description": "至少 3 个系统。跨条目唯一性无法在纯 schema 表达：system_id、business_domain、ui_kit 必须唯一且由 validate_case_freeze.py 校验；business_domain 去重数 >= 3；ui_kit 去重数 >= 2；auth_mode 需覆盖 credential 与 sso/mfa/manual。",
+      "items": {
+        "type": "object",
+        "required": ["system_id", "business_domain", "auth_mode", "ui_kit", "cases"],
+        "additionalProperties": false,
+        "properties": {
+          "system_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "系统唯一标识（跨系统唯一，由脚本校验）"
+          },
+          "business_domain": {
+            "type": "string",
+            "minLength": 1,
+            "description": "业务域（至少 3 个不同业务域，且跨系统唯一，由脚本校验）"
+          },
+          "auth_mode": {
+            "type": "string",
+            "enum": ["credential", "sso", "mfa", "manual"],
+            "description": "认证方式：至少 1 个 credential，且至少 1 个 sso/mfa/manual"
+          },
+          "ui_kit": {
+            "type": "string",
+            "minLength": 1,
+            "description": "UI 组件库标识（至少 2 个不同 ui_kit，且跨系统唯一，由脚本校验）"
+          },
+          "cases": {
+            "type": "array",
+            "minItems": 20,
+            "description": "每系统至少 20 条用例；case_id 全局唯一；该系统的用例 layers 并集必须覆盖 ui/api/db。",
+            "items": {
+              "type": "object",
+              "required": ["case_id", "title", "priority", "layers", "source"],
+              "additionalProperties": false,
+              "properties": {
+                "case_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "用例唯一标识（全局唯一，由脚本校验）"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": ["P0", "P1", "P2", "P3"]
+                },
+                "layers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "enum": ["ui", "api", "db"]
+                  }
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "用例来源（人工 / Oracle / 生成器等）"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

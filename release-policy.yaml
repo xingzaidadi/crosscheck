@@ -1,0 +1,60 @@
+version: 1
+owner_approval:
+  required_signers: [test_architecture_owner, release_manager]
+  ai_role: advisory_only          # AI 只出建议，不批准
+  policy_home: baseline-branch    # 放独立基线分支，被测分支不可改
+
+gate:
+  mode: observe                   # 阶段1先 observe 2-4 周；quality_gate 默认是 enforce，必须显式写
+  hard_block_dimensions:
+    [traceability, functional, cross_layer, stability, external, evidence_integrity]
+  conditional_dimensions:
+    [business_oracle_signoff, non_functional, release_engineering,
+     defect_acceptance, compatibility_resilience_migration, uat]
+  partial_pass_allowed: false     # 发布默认不认 PARTIAL_PASS；PR/合并可配置放行
+
+thresholds:
+  strict_ratio_min: 0.9
+  every_expectation_needs_strict: true     # 不允许弱断言单独覆盖一条预期
+  weak_assertions: info_only               # 弱断言只作证据，不判绿、不阻断
+  inconclusive_max:
+    release: 0.0
+    merge: 0.10
+  min_score: 75
+  min_maturity: M3
+  min_preparation: 1.0
+  min_oracle: 1.0
+  max_degraded_assets: 0
+  max_unhealthy_assets: 0
+  max_open_handoffs: 0
+
+skipped_mapping:                 # 共 8 个终态取值，全部显式映射
+  PASSED:          { skipped: false, blocker: false }
+  FAILED:          { skipped: false, blocker: true }
+  INCONCLUSIVE:    { skipped: false, blocker: true }   # 受 inconclusive_max 约束
+  BLOCKED:         { skipped: true,  blocker: true }
+  NEEDS_INPUT:     { skipped: true,  blocker: true }
+  AUTH_REQUIRED:   { skipped: true,  blocker: true }
+  AUTH_UNCERTAIN:  { skipped: true,  blocker: true }
+  ENV_ERROR:       { skipped: true,  blocker: true }
+
+waiver:
+  requires: [owner, reason, expires_version]
+  max_lifetime: 1_release_cycle
+  audit: append_only             # 不覆盖原始判定字段
+
+external:
+  policy_required: true          # 缺 policy 段直接报错，禁止回退到 2/1/1/0 的宽松默认
+  minimum_systems: 3
+  minimum_cases_per_system: 20
+  maximum_inconclusive_rate: 0
+  minimum_soak_runs: 5
+  verified_layers: [ui, api, db]
+  require_run_report_sha256: true
+  require_distinct_business_domains: 3
+  auth_modes: { credential_min: 1, sso_or_mfa_or_manual_min: 1 }
+  min_ui_kits: 2
+
+scorecard:
+  pinned_file: .mico/scorecard_.json
+  pinned_sha256: REQUIRED        # 锁定带日期+哈希的一份，不用浮动口径

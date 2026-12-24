@@ -13,10 +13,14 @@ from core.suite_dsl import assertion_ids, case_content_hash, execution_id, score
 from core.case_v2 import migrate_v1, to_legacy_execution, validate_v2
 from core.suite_bindings import resolve_bindings
 from core.approved_asset_execution import inject_approved_assets
+from core.clarification_lists import blocking_open_questions, executable_block_reason, extract_items
 
 
 def compile_case(case: dict[str, Any], suite: dict[str, Any], context: SuiteContext) -> ExecSpec:
     original = case
+    blocking = blocking_open_questions(extract_items(original))
+    if blocking:
+        raise ValueError("case has blocking open questions: " + executable_block_reason(blocking))
     if int(case.get("schema_version") or 1) >= 2:
         v2_errors = validate_v2(case)
         if v2_errors:

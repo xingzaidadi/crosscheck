@@ -189,8 +189,9 @@ def test_header_columns_line_still_uses_visible_fields(tmp_path):
 def test_step_quoted_label_with_control_word_fills_value(tmp_path):
     gen = _gen(tmp_path, steps="1. 在「成本测算编号」输入框输入 CREQ2026120800010\n2. 点击「查询」",
                expected="表格至少 1 行")
-    fills = [s for s in gen.case["steps"] if s["action"] == "fill"]
-    assert fills == [{"action": "fill", "target": "成本测算编号", "value": "CREQ2026120800010"}]
+    # 查询框输入(后接「点击 查询」)按 P0-1 编译为 filter,回放时带 purpose=query。
+    fills = [s for s in gen.case["steps"] if s["action"] == "filter"]
+    assert fills == [{"action": "filter", "target": "成本测算编号", "value": "CREQ2026120800010"}]
     assert {"action": "click", "target": "查询"} in gen.case["steps"]
     assert "NEEDS_VALUE" not in _codes(gen)
     assert gen.status == "executable", [issue.code for issue in gen.issues]

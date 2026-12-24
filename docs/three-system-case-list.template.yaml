@@ -1,0 +1,110 @@
+# 三系统 × 20 用例冻结清单模板（可直接填写后作为冻结清单输入）
+#
+# 必须满足 release-policy.yaml 的 external 约束：
+#   - minimum_systems: 3                  -> 至少 3 个系统
+#   - minimum_cases_per_system: 20        -> 每系统至少 20 条用例
+#   - maximum_inconclusive_rate: 0        -> 执行时 inconclusive 比例必须为 0（清单冻结后按此验收）
+#   - minimum_soak_runs: 5                -> 每系统至少 5 次 soak 运行
+#   - verified_layers: [ui, api, db]      -> 每系统用例 layers 并集必须覆盖 ui / api / db
+#   - require_distinct_business_domains: 3 -> 至少 3 个不同业务域（business_domain）
+#   - auth_modes: {credential_min: 1, sso_or_mfa_or_manual_min: 1}
+#                                         -> 至少 1 个 credential 系统，且至少 1 个 sso/mfa/manual 系统
+#   - min_ui_kits: 2                      -> 至少 2 个不同 UI 组件库（ui_kit）
+#
+# 另外：system_id / business_domain / ui_kit 在系统间必须唯一；case_id 全局唯一；
+#       signed_off 必须同时由 test_architecture_owner 与 release_manager 双签（均填 name 与 signed_at）。
+# 校验命令：python scripts/validate_case_freeze.py --input docs/three-system-case-list.template.yaml
+# 结构定义：docs/three-system-case-list.schema.json
+
+freeze_id: "freeze-YYYYMMDD-01"
+frozen_at: "2026-01-01T00:00:00Z"   # 填写实际冻结时间（ISO 8601 date-time）
+
+signed_off:
+  - role: test_architecture_owner
+    name: ""                        # 待填：测试架构负责人姓名
+    signed_at: ""                   # 待填：签署时间（ISO 8601 date-time）
+  - role: release_manager
+    name: ""                        # 待填：发布经理姓名
+    signed_at: ""                   # 待填：签署时间（ISO 8601 date-time）
+
+systems:
+  # ------------------------- 系统 1（占位，待填写） -------------------------
+  - system_id: "system-a"           # 待填：系统唯一标识
+    business_domain: "domain-a"     # 待填：业务域（三系统需互不相同）
+    auth_mode: credential           # 可选：credential | sso | mfa | manual
+    ui_kit: "ui-kit-a"              # 待填：UI 组件库（至少 2 个不同 ui_kit）
+    cases:
+      - {case_id: "A-001", title: "系统1用例01占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "A-002", title: "系统1用例02占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "A-003", title: "系统1用例03占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "A-004", title: "系统1用例04占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "A-005", title: "系统1用例05占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "A-006", title: "系统1用例06占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "A-007", title: "系统1用例07占位", priority: P2, layers: [api, db], source: "待填"}
+      - {case_id: "A-008", title: "系统1用例08占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "A-009", title: "系统1用例09占位", priority: P1, layers: [ui, api, db], source: "待填"}
+      - {case_id: "A-010", title: "系统1用例10占位", priority: P3, layers: [ui, api], source: "待填"}
+      - {case_id: "A-011", title: "系统1用例11占位", priority: P0, layers: [api, db], source: "待填"}
+      - {case_id: "A-012", title: "系统1用例12占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "A-013", title: "系统1用例13占位", priority: P2, layers: [ui, api, db], source: "待填"}
+      - {case_id: "A-014", title: "系统1用例14占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "A-015", title: "系统1用例15占位", priority: P3, layers: [api, db], source: "待填"}
+      - {case_id: "A-016", title: "系统1用例16占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "A-017", title: "系统1用例17占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "A-018", title: "系统1用例18占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "A-019", title: "系统1用例19占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "A-020", title: "系统1用例20占位", priority: P3, layers: [ui, db], source: "待填"}
+
+  # ------------------------- 系统 2（占位，待填写） -------------------------
+  - system_id: "system-b"           # 待填：系统唯一标识
+    business_domain: "domain-b"     # 待填：业务域（三系统需互不相同）
+    auth_mode: sso                  # 可选：credential | sso | mfa | manual
+    ui_kit: "ui-kit-b"              # 待填：UI 组件库（至少 2 个不同 ui_kit）
+    cases:
+      - {case_id: "B-001", title: "系统2用例01占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "B-002", title: "系统2用例02占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "B-003", title: "系统2用例03占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "B-004", title: "系统2用例04占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "B-005", title: "系统2用例05占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "B-006", title: "系统2用例06占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "B-007", title: "系统2用例07占位", priority: P2, layers: [api, db], source: "待填"}
+      - {case_id: "B-008", title: "系统2用例08占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "B-009", title: "系统2用例09占位", priority: P1, layers: [ui, api, db], source: "待填"}
+      - {case_id: "B-010", title: "系统2用例10占位", priority: P3, layers: [ui, api], source: "待填"}
+      - {case_id: "B-011", title: "系统2用例11占位", priority: P0, layers: [api, db], source: "待填"}
+      - {case_id: "B-012", title: "系统2用例12占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "B-013", title: "系统2用例13占位", priority: P2, layers: [ui, api, db], source: "待填"}
+      - {case_id: "B-014", title: "系统2用例14占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "B-015", title: "系统2用例15占位", priority: P3, layers: [api, db], source: "待填"}
+      - {case_id: "B-016", title: "系统2用例16占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "B-017", title: "系统2用例17占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "B-018", title: "系统2用例18占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "B-019", title: "系统2用例19占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "B-020", title: "系统2用例20占位", priority: P3, layers: [ui, db], source: "待填"}
+
+  # ------------------------- 系统 3（占位，待填写） -------------------------
+  - system_id: "system-c"           # 待填：系统唯一标识
+    business_domain: "domain-c"     # 待填：业务域（三系统需互不相同）
+    auth_mode: manual               # 可选：credential | sso | mfa | manual
+    ui_kit: "ui-kit-c"              # 待填：UI 组件库（至少 2 个不同 ui_kit）
+    cases:
+      - {case_id: "C-001", title: "系统3用例01占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "C-002", title: "系统3用例02占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "C-003", title: "系统3用例03占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "C-004", title: "系统3用例04占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "C-005", title: "系统3用例05占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "C-006", title: "系统3用例06占位", priority: P1, layers: [ui, api], source: "待填"}
+      - {case_id: "C-007", title: "系统3用例07占位", priority: P2, layers: [api, db], source: "待填"}
+      - {case_id: "C-008", title: "系统3用例08占位", priority: P2, layers: [ui, db], source: "待填"}
+      - {case_id: "C-009", title: "系统3用例09占位", priority: P1, layers: [ui, api, db], source: "待填"}
+      - {case_id: "C-010", title: "系统3用例10占位", priority: P3, layers: [ui, api], source: "待填"}
+      - {case_id: "C-011", title: "系统3用例11占位", priority: P0, layers: [api, db], source: "待填"}
+      - {case_id: "C-012", title: "系统3用例12占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "C-013", title: "系统3用例13占位", priority: P2, layers: [ui, api, db], source: "待填"}
+      - {case_id: "C-014", title: "系统3用例14占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "C-015", title: "系统3用例15占位", priority: P3, layers: [api, db], source: "待填"}
+      - {case_id: "C-016", title: "系统3用例16占位", priority: P1, layers: [ui, db], source: "待填"}
+      - {case_id: "C-017", title: "系统3用例17占位", priority: P0, layers: [ui, api, db], source: "待填"}
+      - {case_id: "C-018", title: "系统3用例18占位", priority: P2, layers: [ui, api], source: "待填"}
+      - {case_id: "C-019", title: "系统3用例19占位", priority: P1, layers: [api, db], source: "待填"}
+      - {case_id: "C-020", title: "系统3用例20占位", priority: P3, layers: [ui, db], source: "待填"}

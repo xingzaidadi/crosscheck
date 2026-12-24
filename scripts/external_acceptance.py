@@ -1,4 +1,4 @@
-"""Validate evidence from two real, unrelated external-system acceptance runs."""
+"""Validate evidence from three real, unrelated external-system acceptance runs."""
 from __future__ import annotations
 
 import argparse
@@ -14,8 +14,18 @@ def assess(manifest_path: Path) -> dict:
     systems = data.get("systems") or []
     errors = []
     levels = []
-    policy = data.get("policy") or {}
-    strict = bool(policy)
+    policy = data.get("policy")
+    if not isinstance(policy, dict) or not policy:
+        # policy_required: 缺 policy 段直接报错，禁止回退到 2/1/1/0 的宽松默认；
+        # 只有 manifest 显式写 policy_required: false 才允许宽松口径（兼容旧契约测试）。
+        if data.get("policy_required", True) is False:
+            policy = {}
+        else:
+            errors.append("policy section is required (policy_required: true); lenient defaults are disabled")
+            return {"passed": False, "verification_level": "external_ready", "errors": errors,
+                    "systems": len(systems), "report_levels": levels, "policy": None}
+    policy_required = bool(policy.get("policy_required", True))
+    strict = policy_required and bool(policy)
 
     def _policy(name, strict_default, lenient_default):
         # 显式给 0 也应被尊重;只有真正缺省(None/缺键)才回落默认。
@@ -82,7 +92,8 @@ def assess(manifest_path: Path) -> dict:
         errors.append("evidence must cover at least two UI implementations")
     return {"passed": not errors, "verification_level": "external_pass" if not errors else "external_ready",
             "errors": errors, "systems": len(systems), "report_levels": levels,
-            "policy": {"minimum_systems": minimum_systems, "minimum_cases_per_system": minimum_cases,
+            "policy": {"policy_required": policy_required,
+                       "minimum_systems": minimum_systems, "minimum_cases_per_system": minimum_cases,
                        "maximum_inconclusive_rate": maximum_inconclusive_rate,
                        "minimum_soak_runs": minimum_soak_runs}}
 
@@ -104,7 +115,7 @@ def validate(manifest_path: Path) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="验证两个真实外部系统的验收证据")
+    parser = argparse.ArgumentParser(description="验证三个真实外部系统的验收证据")
     parser.add_argument("manifest")
     args = parser.parse_args()
     result = assess(Path(args.manifest).resolve())

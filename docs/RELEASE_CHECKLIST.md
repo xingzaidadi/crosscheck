@@ -5,7 +5,7 @@
 3. `python scripts/acceptance_matrix.py` 全部通过。
 4. `python -m pytest -q --junitxml=test-results.xml` 全部通过，并归档 JUnit XML。
 5. `python scripts/verify_distribution.py` 在干净 venv 完成 wheel 安装、模板资源、doctor、init 和 demo。
-6. 复制 `docs/external-acceptance.example.yaml`，填入两个真实系统报告后，通过 `python scripts/external_acceptance.py <manifest>`。
+6. 复制 `docs/external-acceptance.example.yaml`，填入三个真实系统报告后，通过 `python scripts/external_acceptance.py <manifest>`。
 7. 执行 `python scripts/security_check.py`，通过依赖和源码安全扫描。
 8. 执行 `crosscheck release --out dist/crosscheck-source.zip`。
 9. 核对 ZIP 内 `RELEASE_MANIFEST.json` 的 commit 与 tag。

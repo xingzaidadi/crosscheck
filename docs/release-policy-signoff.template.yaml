@@ -1,0 +1,18 @@
+# 发布策略双签留痕模板
+# 使用方式：双签时复制本模板，填写 policy_sha256（release-policy.yaml 的 sha256）、
+# 两位签署人的 name 与 signed_at，并将 status 由 PENDING 改为 APPROVED。
+# 规则参见 docs/RELEASE_POLICY_GOVERNANCE.md 与 release-policy.yaml 的 owner_approval。
+# AI 角色为 advisory_only，不得作为审批人或签名人。
+
+policy_version: 1
+policy_file: release-policy.yaml
+policy_sha256: ""                 # 待填：双签时填入 release-policy.yaml 的 sha256
+signers:
+  - role: test_architecture_owner
+    name: ""                      # 待填：测试架构负责人姓名
+    signed_at: ""                 # 待填：签署时间（ISO 8601 date-time）
+  - role: release_manager
+    name: ""                      # 待填：发布经理姓名
+    signed_at: ""                 # 待填：签署时间（ISO 8601 date-time）
+status: PENDING                   # 可选：PENDING | APPROVED | REJECTED
+notes: ""                         # 可选：备注

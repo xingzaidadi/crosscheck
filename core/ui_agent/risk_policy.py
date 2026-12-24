@@ -69,7 +69,17 @@ def assess_action(action: dict, *, policy: str, allow_write: bool = False,
     if declared_read_input:
         scanned = {key: value for key, value in action.items() if key != "value"}
     text = " ".join(str(value) for value in scanned.values()).lower()
-    is_read_input = declared_read_input or any(term in text for term in READ_INPUT_TERMS)
+    # 输入类动作是否是"读取输入"(搜索框/筛选条件):只看控件自身的标签,不看填入的值——
+    # 值里恰好带"查询/搜索"字样(如备注写"查询结果待确认")不能把写字段洗白成只读。
+    label_keys = ("label", "name", "placeholder", "title")
+    if action_name != "text":
+        label_keys += ("text",)
+    label_text = " ".join(str(action.get(key) or "") for key in label_keys).lower()
+    is_read_input = declared_read_input or (
+        any(term in label_text for term in READ_INPUT_TERMS)
+        if action_name in {"fill", "text", "select"}
+        else any(term in text for term in READ_INPUT_TERMS)
+    )
     # 携带 HTTP 方法的动作(action=="api" 或直接给了 method):
     #   - 安全方法只读,放行;其余方法一律视为写。
     method_is_write = bool(method) and method not in SAFE_METHODS

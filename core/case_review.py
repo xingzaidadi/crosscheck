@@ -16,15 +16,29 @@ from typing import Any, Iterable
 import yaml
 
 from core.case_v2 import content_hash
+from core.clarification_lists import (
+    ClarificationStore,
+    blocking_open_questions,
+    executable_block_reason,
+    extract_items,
+    overlay_items,
+)
 
 DECISIONS = ("accept", "reject")
 
 
 def review_case(case: dict[str, Any], *, decision: str, reviewer: str = "",
-                note: str = "") -> dict[str, Any]:
-    """返回写回 approval 后的新用例(不改入参)。"""
+                note: str = "", clarifications: Any = None) -> dict[str, Any]:
+    """返回写回 approval 后的新用例(不改入参)。
+
+    存在 open 且 severity=blocking 的 question 时禁止 accept,给出明确 reason。
+    """
     if decision not in DECISIONS:
         raise ValueError(f"unsupported decision: {decision!r} (expected {DECISIONS})")
+    if decision == "accept":
+        items = overlay_items(extract_items(case), clarifications or [])
+        if blocking_open_questions(items):
+            raise ValueError("禁止 accept: " + executable_block_reason(items))
     result = copy.deepcopy(case)
     approval = dict(result.get("approval") or {})
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -54,12 +68,14 @@ def _matches(case_id: str, stem: str, wanted: str) -> bool:
 
 def review_files(paths: Iterable[str | Path], *, accept: Iterable[str] = (),
                  reject: Iterable[str] = (), reviewer: str = "",
-                 note: str = "") -> dict[str, Any]:
-    """对一组用例 YAML 文件执行复核并写回;返回 accepted/rejected/unmatched 台账。"""
+                 note: str = "", clarifications: str | Path | None = None) -> dict[str, Any]:
+    """对一组用例 YAML 文件执行复核并写回;返回 accepted/rejected/unmatched/blocked 台账。"""
     accept_list = [str(item) for item in accept or [] if str(item).strip()]
     reject_list = [str(item) for item in reject or [] if str(item).strip()]
+    store = ClarificationStore(clarifications) if clarifications else None
     accepted: list[str] = []
     rejected: list[str] = []
+    blocked: list[str] = []
     matched: set[str] = set()
     rows: list[dict[str, Any]] = []
     total = 0
@@ -84,7 +100,18 @@ def review_files(paths: Iterable[str | Path], *, accept: Iterable[str] = (),
         wanted_hits = [w for w in (accept_list if decision == "accept" else reject_list)
                        if _matches(case_id, stem, w)]
         matched.update(wanted_hits)
-        updated = review_case(case, decision=decision, reviewer=reviewer, note=note)
+        stored = store.load(case_id) if store is not None else None
+        try:
+            updated = review_case(case, decision=decision, reviewer=reviewer, note=note,
+                                  clarifications=stored)
+        except ValueError as exc:
+            if decision != "accept":
+                raise
+            blocked.append(case_id)
+            rows.append({"case_id": case_id, "file": str(path), "decision": "blocked",
+                         "reason": str(exc),
+                         "approval_status": (case.get("approval") or {}).get("status", "")})
+            continue
         path.write_text(yaml.safe_dump(updated, allow_unicode=True, sort_keys=False),
                         encoding="utf-8")
         (accepted if decision == "accept" else rejected).append(case_id)
@@ -93,4 +120,4 @@ def review_files(paths: Iterable[str | Path], *, accept: Iterable[str] = (),
                      "content_hash": updated["approval"].get("content_hash", "")})
     unmatched = [wanted for wanted in [*accept_list, *reject_list] if wanted not in matched]
     return {"total": total, "accepted": accepted, "rejected": rejected,
-            "unmatched": unmatched, "cases": rows}
+            "blocked": blocked, "unmatched": unmatched, "cases": rows}

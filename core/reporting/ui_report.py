@@ -85,6 +85,47 @@ def _expectation_layer(acceptance: dict) -> list[dict]:
     }]
 
 
+_POLICY_OUTCOME_LABEL = {"passed": "通过", "failed": "失败", "pending": "未执行"}
+
+
+def _pass_policy_layer(acceptance: dict) -> list[dict]:
+    """自定义成功规则:列出达标/未达标项(PARTIAL_PASS 必带两份清单)。"""
+    gate = acceptance.get("gate") if isinstance(acceptance.get("gate"), dict) else {}
+    policy = gate.get("pass_policy") if isinstance(gate.get("pass_policy"), dict) else None
+    if not policy:
+        return []
+    met = [item for item in gate.get("met_items") or [] if isinstance(item, dict)]
+    unmet = [item for item in gate.get("unmet_items") or [] if isinstance(item, dict)]
+    rows = []
+    for label, items in (("达标", met), ("未达标", unmet)):
+        for item in items:
+            rows.append([
+                label,
+                ", ".join(str(oid) for oid in item.get("oracle_ids") or []) or "—",
+                str(item.get("line") or "")[:160],
+                _POLICY_OUTCOME_LABEL.get(str(item.get("outcome") or ""),
+                                          str(item.get("outcome") or "")),
+                _actual_text(item.get("weight")),
+                "是" if item.get("critical") else "否",
+            ])
+    verdict = str(acceptance.get("verdict") or "")
+    ok = True if verdict == "PASS" else False if verdict == "FAIL" else None
+    ptype = str(policy.get("type") or "all")
+    actual = f"{verdict or 'NOT_RUN'} · 规则 {ptype}"
+    if ptype == "weighted":
+        actual += f" · 阈值 {float(policy.get('threshold') or 0):.0%}"
+    actual += f" · 达标 {len(met)} 条 / 未达标 {len(unmet)} 条"
+    return [{
+        "name": "成功规则达标情况",
+        "ok": ok,
+        "status": verdict,
+        "expected": "按用例声明的 pass_policy 判定达标与未达标项",
+        "actual": actual,
+        "cols": ["达标情况", "断言", "预期原文", "结果", "权重", "关键"],
+        "rows": rows,
+    }]
+
+
 def _cleanup_layer(item: dict) -> list[dict]:
     """写用例清理:执行前后各自按 marker 反查残留,残留 0 才算干净。
 
@@ -297,7 +338,8 @@ def _quality_overview(summary: dict, run_dir: Path) -> dict | None:
 def render_summary(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
-    mapping = {"PASS": Verdict.PASS, "FAIL": Verdict.FAIL, "INCONCLUSIVE": Verdict.PARTIAL,
+    mapping = {"PASS": Verdict.PASS, "FAIL": Verdict.FAIL, "PARTIAL_PASS": Verdict.PARTIAL,
+               "INCONCLUSIVE": Verdict.PARTIAL,
                "BLOCKED": Verdict.BLOCKED, "ENV_ERROR": Verdict.ENV_ERROR, "DEFERRED": Verdict.SKIP}
     results = []
     for item in summary.get("cases", []):
@@ -372,6 +414,7 @@ def render_summary(run_dir: str | Path) -> Path:
                                "PASS" if row.get("ok") is True else "FAIL" if row.get("ok") is False
                                else "NOT_EXECUTED"] for row in assertion_rows]},
                     *expectation_layer,
+                    *_pass_policy_layer(acceptance),
                     *_cross_layer_rows(item),
                     *_cleanup_layer(item),
                 ],

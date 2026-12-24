@@ -79,8 +79,13 @@ def _layer_ran(entry: dict) -> bool:
                for item in entry.get("results") or [] if isinstance(item, dict))
 
 
-def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> dict:
-    """返回 {verdict, reasons, metrics};verdict ∈ PASS/FAIL/INCONCLUSIVE。"""
+def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0,
+                              allow_partial_pass: bool = False) -> dict:
+    """返回 {verdict, reasons, metrics};verdict ∈ PASS/FAIL/INCONCLUSIVE。
+
+    ``allow_partial_pass`` 默认 False:PARTIAL_PASS 只表示用例按自定义成功规则
+    部分达标,发布/验收默认不认(与 release-policy 的 partial_pass_allowed: false 一致)。
+    """
     summary = summary or {}
     results = [row for row in (summary.get("results") or []) if isinstance(row, dict)]
     coverage = summary.get("coverage") if isinstance(summary.get("coverage"), dict) else {}
@@ -94,6 +99,12 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
     failed = _int(summary.get("fail"))
     needs_input = _int(summary.get("needs_input"))
     skipped = _int(summary.get("skip"))
+    if "partial_pass" in summary:
+        partial_pass = _int(summary.get("partial_pass"))
+    else:
+        partial_pass = sum(
+            1 for row in results
+            if str(row.get("verdict") or "").upper() == "PARTIAL_PASS")
 
     strict_oracles = _int(coverage.get("strict_oracles"))
     weak_oracles = _int(coverage.get("weak_oracles"))
@@ -113,6 +124,7 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
         "failed": failed,
         "needs_input": needs_input,
         "skipped": skipped,
+        "partial_pass": partial_pass,
         "strict_oracles": strict_oracles,
         "weak_oracles": weak_oracles,
         "expectations": exp_total,
@@ -192,6 +204,9 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
         inconclusive_reasons.append(f"{max(skipped, 1)} 条用例 BLOCKED/跳过{detail}")
     if needs_input:
         inconclusive_reasons.append(f"{needs_input} 条用例缺少执行所需输入（NEEDS_INPUT）")
+    if partial_pass and not allow_partial_pass:
+        inconclusive_reasons.append(
+            f"{partial_pass} 条用例为 PARTIAL_PASS,发布默认不认(partial_pass_allowed: false)")
 
     # 写用例清理门禁:残留 > 0 或清理 FAILED → FAIL;只有"清理 PASSED 且残留
     # 明确为 0"才算可核实,其余(缺证据/状态非 PASSED/缺残留数字)→ INCONCLUSIVE。
@@ -223,8 +238,10 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0) -> di
     metrics["cleanup_unverified"] = len(unverified)
     metrics["cleanup_residue"] = len(dirty)
 
-    if passed < cases and not fail_reasons and not inconclusive_reasons:
-        inconclusive_reasons.append(f"仅 {passed}/{cases} 条用例 PASS,不足以判定全量通过")
+    effective_passed = passed + (partial_pass if allow_partial_pass else 0)
+    if effective_passed < cases and not fail_reasons and not inconclusive_reasons:
+        inconclusive_reasons.append(
+            f"仅 {effective_passed}/{cases} 条用例 PASS,不足以判定全量通过")
 
     if fail_reasons:
         return {"verdict": "FAIL", "reasons": fail_reasons + inconclusive_reasons,
