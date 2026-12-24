@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 from .case_v2 import migrate_v1, validate_v2
+from .suite_sequence import validate_sequences
 
 
 LAYERS = {"ui", "api", "db", "manual", "script"}
@@ -63,7 +64,7 @@ def suite_id(data: dict[str, Any]) -> str:
     return value
 
 
-def validate_suite(data: dict[str, Any]) -> list[str]:
+def validate_suite(data: dict[str, Any], *, case_keys: set[str] | None = None) -> list[str]:
     errors = []
     if data.get("schema_version") != SCHEMA_VERSION:
         errors.append(f"suite schema_version must be {SCHEMA_VERSION}")
@@ -74,6 +75,7 @@ def validate_suite(data: dict[str, Any]) -> list[str]:
     environment = str(data.get("environment") or "unknown").lower()
     if environment in {"prod", "production", "生产"}:
         errors.append("production environment is forbidden")
+    errors.extend(validate_sequences(data, case_keys=case_keys))
     return errors
 
 
@@ -181,9 +183,24 @@ def score_case(case: dict[str, Any], expected_suite: str | None = None) -> dict[
             "execution_ready": case.get("status") == "ready" and not errors and not warnings}
 
 
+def _case_key_set(cases: list[dict[str, Any]]) -> set[str]:
+    keys: set[str] = set()
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        key = str((case.get("source") or {}).get("case_key") or "").strip()
+        if key:
+            keys.add(key)
+        case_id = str(case.get("case_id") or "").strip()
+        if case_id:
+            keys.add(case_id)
+    return keys
+
+
 def score_suite(suite: dict[str, Any], cases: list[dict[str, Any]]) -> dict[str, Any]:
     sid = suite_id(suite)
-    suite_errors = validate_suite(suite)
+    case_keys = _case_key_set(cases)
+    suite_errors = validate_suite(suite, case_keys=case_keys or None)
     results = [score_case(case, sid) for case in cases]
     total = len(results)
     average = round(sum(item["score"] for item in results) / total, 1) if total else 0
@@ -198,14 +215,14 @@ def score_suite(suite: dict[str, Any], cases: list[dict[str, Any]]) -> dict[str,
 def load_suite(directory: str | Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     root = Path(directory)
     suite = load_yaml(root / "suite.yaml")
-    errors = validate_suite(suite)
-    if errors:
-        raise ValueError(f"invalid suite: {errors}")
     cases = [load_yaml(path) for path in sorted((root / "cases").glob("*.yaml"))]
     ids = [str(case.get("case_id") or "") for case in cases]
     duplicates = sorted({case_id for case_id in ids if ids.count(case_id) > 1})
     if duplicates:
         raise ValueError(f"duplicate case_id: {duplicates}")
+    errors = validate_suite(suite, case_keys=_case_key_set(cases) or None)
+    if errors:
+        raise ValueError(f"invalid suite: {errors}")
     return suite, cases
 
 

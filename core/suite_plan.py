@@ -119,7 +119,8 @@ def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, pha
                      defect_history: dict | None = None,
                      thresholds: dict | None = None,
                      top: int | None = None,
-                     min_priority: str | None = None) -> dict[str, Any]:
+                     min_priority: str | None = None,
+                     suite: dict | None = None) -> dict[str, Any]:
     by_id = {spec.case_id: spec for spec in specs}
     classified_rows = [
         classify_case(raw, module_criticality=module_criticality,
@@ -165,7 +166,7 @@ def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, pha
     required_counts = Counter(layer for case in cases for layer in case["required_layers"])
     provided_counts = Counter(layer for case in cases for layer in case["provided_layers"])
     intent_counts = Counter(intent for case in cases for intent in case["intents"])
-    return {
+    plan = {
         "suite_id": suite_fingerprint(raws),
         "source": source,
         "total": len(cases),
@@ -180,6 +181,25 @@ def build_suite_plan(raws: list[Any], specs: list[Any], source: str = "", *, pha
         "phase": phase,
         "cases": cases,
     }
+    if isinstance(suite, dict) and suite.get("sequences"):
+        from core.suite_sequence import build_sequence_plan
+        available: set[str] = set()
+        for raw in raws:
+            for value in (getattr(raw, "case_id", ""), getattr(raw, "case_key", "")):
+                if str(value or "").strip():
+                    available.add(str(value).strip())
+        for spec in specs:
+            for value in (
+                getattr(spec, "case_id", ""),
+                (getattr(spec, "raw", {}) or {}).get("canonical_case_key", ""),
+                (getattr(spec, "raw", {}) or {}).get("canonical_case_id", ""),
+            ):
+                if str(value or "").strip():
+                    available.add(str(value).strip())
+        seq_plan = build_sequence_plan(suite, specs=specs, case_keys=available)
+        plan["sequences"] = seq_plan["sequences"]
+        plan["sequence_errors"] = seq_plan["errors"]
+    return plan
 
 
 def write_suite_plan(plan: dict[str, Any], output_dir: str | Path) -> tuple[Path, Path]:

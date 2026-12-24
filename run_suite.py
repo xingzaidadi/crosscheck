@@ -73,6 +73,14 @@ def main() -> int:
     print(f"[suite] execution_ready={lifecycle['execution_ready']} selected={len(specs)}"
           f" invalid={len(invalid)} plan={plan_path}")
     print(f"[suite] lifecycle={lifecycle_path}")
+    if lifecycle.get("sequences"):
+        from core.suite_sequence import write_sequence_plan
+        sequence_plan_path = write_sequence_plan(
+            {"suite_id": suite.get("suite_id"), "sequences": lifecycle["sequences"],
+             "errors": lifecycle.get("sequence_errors") or []},
+            reports / "sequence_plan.json",
+        )
+        print(f"[suite] sequence_plan={sequence_plan_path}")
     if invalid:
         invalid_path = reports / "invalid_cases.json"
         import json

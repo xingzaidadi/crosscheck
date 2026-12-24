@@ -383,6 +383,21 @@ def build_execution_plan(
                           if (candidate := ui_candidate(case, reviewed.get(source_case_key(case)))) is not None],
         "assertion_candidates": [candidate for row in rows for candidate in row["assertion_candidates"]],
     }
+    if isinstance(suite, dict) and suite.get("sequences"):
+        from core.suite_sequence import build_sequence_plan
+        available: set[str] = set()
+        for case in cases:
+            for value in (source_case_key(case), str(case.get("case_id") or "").strip()):
+                if value:
+                    available.add(str(value))
+        for spec in selected:
+            raw = spec.raw or {}
+            for value in (spec.case_id, raw.get("canonical_case_key"), raw.get("canonical_case_id")):
+                if str(value or "").strip():
+                    available.add(str(value).strip())
+        seq_plan = build_sequence_plan(suite, specs=selected, case_keys=available)
+        report["sequences"] = seq_plan["sequences"]
+        report["sequence_errors"] = seq_plan["errors"]
     return selected, report
 
 

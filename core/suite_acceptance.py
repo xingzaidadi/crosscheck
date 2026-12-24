@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.suite_sequence import evaluate_sequence_verdict
+
 _EXECUTED_FAIL = {"FAILED", "ENV_ERROR", "ERROR"}
 _LAYER_EXECUTED = {"PASSED", "FAILED", "INCONCLUSIVE"}
 _BLOCKED = {"BLOCKED", "AUTH_REQUIRED", "AUTH_UNCERTAIN", "SKIPPED", "SKIPPED_NEEDS_AUTH",
@@ -88,6 +90,34 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0,
     """
     summary = summary or {}
     results = [row for row in (summary.get("results") or []) if isinstance(row, dict)]
+    raw_sequences = summary.get("sequences") if isinstance(summary.get("sequences"), list) else []
+    seq_items = [item for item in raw_sequences if isinstance(item, dict)] if raw_sequences else []
+    seq_verdicts: dict[str, str] = {}
+    seq_fail_reasons: list[str] = []
+    seq_inconclusive_reasons: list[str] = []
+    for item in seq_items:
+        seq_id = str(item.get("sequence_id") or "")
+        if isinstance(item.get("steps"), list) and item.get("steps"):
+            evaluated = evaluate_sequence_verdict(
+                item.get("steps"),
+                item.get("cleanup") if isinstance(item.get("cleanup"), dict) else None,
+                cleanup_scope=str(item.get("cleanup_scope") or "") or None,
+            )
+            seq_verdict = evaluated["verdict"]
+            seq_reasons = list(evaluated.get("reasons") or [])
+        else:
+            seq_verdict = str(item.get("verdict") or "INCONCLUSIVE").strip().upper()
+            seq_verdict = {"PASSED": "PASS", "FAILED": "FAIL"}.get(seq_verdict, seq_verdict)
+            if seq_verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+                seq_verdict = "INCONCLUSIVE"
+            seq_reasons = [str(reason) for reason in (item.get("reasons") or [])]
+        seq_verdicts[seq_id] = seq_verdict
+        if seq_verdict == "FAIL":
+            seq_fail_reasons.extend(
+                f"序列 {seq_id}: {reason}" for reason in (seq_reasons or ["序列判定 FAIL"]))
+        elif seq_verdict != "PASS":
+            seq_inconclusive_reasons.extend(
+                f"序列 {seq_id}: {reason}" for reason in (seq_reasons or ["序列未能判定通过"]))
     coverage = summary.get("coverage") if isinstance(summary.get("coverage"), dict) else {}
     expectations = (coverage.get("expectations")
                     if isinstance(coverage.get("expectations"), dict) else {})
@@ -136,14 +166,17 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0,
         "grade": quality.get("grade"),
         "min_quality": min_quality,
     }
+    if seq_items:
+        metrics["sequences"] = seq_verdicts
+        metrics["sequence_count"] = len(seq_items)
 
-    if cases == 0:
+    if cases == 0 and not seq_items:
         return {"verdict": "INCONCLUSIVE",
                 "reasons": ["没有可验收的用例结果"],
                 "metrics": metrics}
 
-    fail_reasons: list[str] = []
-    inconclusive_reasons: list[str] = []
+    fail_reasons: list[str] = list(seq_fail_reasons)
+    inconclusive_reasons: list[str] = list(seq_inconclusive_reasons)
 
     failed_ids = _expected_ids(results, _EXECUTED_FAIL)
     failed_rows = sum(
@@ -158,14 +191,15 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0,
     elif strict_ratio < 1.0:
         fail_reasons.append(f"严格断言占比 {strict_ratio:.2f} < 1.0")
 
-    if exp_unresolved:
-        examples = _unresolved_examples(results)
-        detail = f"（如：{'；'.join(examples)}）" if examples else ""
-        fail_reasons.append(f"{exp_unresolved} 条预期不可判定{detail}")
-    elif exp_coverage < 1.0:
-        fail_reasons.append(f"预期可判定覆盖率 {exp_coverage:.2f} < 1.0")
-    elif exp_total and exp_judgeable < exp_total:
-        fail_reasons.append(f"仅 {exp_judgeable}/{exp_total} 条预期可判定")
+    if cases > 0:
+        if exp_unresolved:
+            examples = _unresolved_examples(results)
+            detail = f"（如：{'；'.join(examples)}）" if examples else ""
+            fail_reasons.append(f"{exp_unresolved} 条预期不可判定{detail}")
+        elif exp_coverage < 1.0:
+            fail_reasons.append(f"预期可判定覆盖率 {exp_coverage:.2f} < 1.0")
+        elif exp_total and exp_judgeable < exp_total:
+            fail_reasons.append(f"仅 {exp_judgeable}/{exp_total} 条预期可判定")
 
     # layer_contract:用例声明(oracle.proof / required_layers)的执行层必须真的跑过;
     # 声明了 DB/API 却没执行,只能算证据不足,不能靠"实际执行的层"自证清白。
@@ -194,7 +228,8 @@ def evaluate_suite_acceptance(summary: dict, *, min_quality: float = 90.0,
             f"请求了 {cross_requested} 层跨层校验,实际只执行 {cross_executed} 层")
 
     if not quality_present:
-        inconclusive_reasons.append("缺少运行质量分,无法判断本次运行是否可交付")
+        if cases > 0 or not seq_items:
+            inconclusive_reasons.append("缺少运行质量分,无法判断本次运行是否可交付")
     elif _float(score) < min_quality:
         fail_reasons.append(f"运行质量分 {_float(score):.1f} < 阈值 {min_quality:g}")
 
