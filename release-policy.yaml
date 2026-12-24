@@ -21,7 +21,8 @@ thresholds:
     release: 0.0
     merge: 0.10
   min_score: 75
-  min_maturity: M3
+  min_maturity: M3                # 消费的是人工给定的成熟度等级；risk_score 不覆盖人工 level
+                                  # （risk_score 只输出建议 risk_priority P0–P3，见 core/risk_score.py）
   min_preparation: 1.0
   min_oracle: 1.0
   max_degraded_assets: 0

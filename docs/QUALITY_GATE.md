@@ -119,3 +119,13 @@ python crosscheck_cli.py review-gate --base-ref main
 ```
 
 `rules_source` 为 `absent` 表示基线分支尚无 `REVIEW.md`（如本文件刚在改动分支新建、还未合并到 main）——这是正确行为，合并后即生效。
+
+## 发布放行门禁（release-gate）
+
+`release-gate` 把 `quality-gate`（显式 `mode=observe`，阈值取 `release-policy.yaml` 的 `release` 作用域：`inconclusive_max.release`）、`release-evidence.yaml`（manifest 哈希校验）、`review-gate`（基线分支 `REVIEW.md`）与外部验收（`external-acceptance.yaml`，policy 由 `release-policy.yaml` 注入）组装成一次发布放行判定，输出 `release_gate.json/md` 与验证戳/报告哈希（复用 `quality_gate` 的验证戳与 `manifest.canonical_hash`，不另起体系）。
+
+```powershell
+python crosscheck_cli.py release-gate --suite workspace/suites/<suite-id> --workspace workspace
+```
+
+策略从**基线分支**读取（改动分支里的 `release-policy.yaml` 不参与判定）；`gate.mode=observe` 只记录 `would_block` 不阻断，`enforce` 有硬维度阻塞时退出码 `2`。维度、阻塞项映射、fail-closed 规则与 MVP 局限详见 `docs/RELEASE_GATE.md`。
