@@ -32,6 +32,7 @@ from core.oracle_kinds import (HTTP_RE, JUDGEABLE_OPERATORS, clean_api_path,
                                is_destructive_api, is_readonly_api, quotes)
 from core.provenance import build_provenance
 from core.ui_state_patterns import ui_state_oracles
+from core.vocabulary import PRESENCE_LIST, load_vocabulary
 
 # ── 动作词表(与 core.case_execution.STEP_ACTION_MAP 对齐)────────────────
 STEP_VERBS = {
@@ -114,6 +115,7 @@ class PageProfile:
         self.data = data or {}
         self.base_dir = base_dir
         self._ledger: dict[str, Any] | None = None
+        self._vocabulary: set[str] | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> "PageProfile":
@@ -168,8 +170,37 @@ class PageProfile:
             pool.update(str(item) for item in values or [])
         return pool
 
+    def vocabulary_files(self) -> list[Path]:
+        """profile 声明的词表文件(相对 profile 目录解析);缺失按空词表处理。"""
+        refs = self.data.get("vocabulary_files") or []
+        if isinstance(refs, str):
+            refs = [refs]
+        paths: list[Path] = []
+        for ref in refs if isinstance(refs, list) else []:
+            if not str(ref or "").strip():
+                continue
+            path = Path(str(ref))
+            if not path.is_absolute() and self.base_dir is not None:
+                path = self.base_dir / path
+            paths.append(path)
+        return paths
+
+    def vocabulary_texts(self) -> set[str]:
+        """已登记词表文案:内联 ``vocabulary`` + ``vocabulary_files``(证据学习产物)。"""
+        if self._vocabulary is None:
+            texts: set[str] = set()
+            for item in self.data.get("vocabulary") or []:
+                text = str(item.get("text") if isinstance(item, dict) else item or "").strip()
+                if text:
+                    texts.add(text)
+            for path in self.vocabulary_files():
+                texts.update(load_vocabulary(path))
+            self._vocabulary = texts
+        return set(self._vocabulary)
+
     def known_texts(self) -> set[str]:
-        return {str(item) for item in self.data.get("known_texts") or []}
+        """页模型登记的已知文案 ∪ 已学习词表;存在性列表只对这里面的 token 下断言。"""
+        return {str(item) for item in self.data.get("known_texts") or []} | self.vocabulary_texts()
 
     def tab_labels(self) -> list[str]:
         return [str(item) for item in self.data.get("tabs") or []]
@@ -942,7 +973,7 @@ def _pattern_oracles(profile: PageProfile, line: str) -> tuple[list[dict[str, An
                              operator="equals", source=line, subject=str(value), strength="L2")
         elif kind == "url_contains":
             oracle = _oracle("url_contains", value=profile.normalize_path(str(value)),
-                             expected=True, operator="contains", source=line,
+                             expected=True, operator="equals", source=line,
                              subject="当前 URL", strength="L2")
         elif kind == "dialog_open":
             oracle = _oracle("dialog_open", value="dialog",
@@ -962,6 +993,24 @@ def _pattern_oracles(profile: PageProfile, line: str) -> tuple[list[dict[str, An
     remainder = line
     for source in sources:
         remainder = remainder.replace(source, "", 1)
+    # "弹框已打开并显示 X":弹框开合已覆盖;后面挂的展示短语 X 若已在页模型/词表
+    # 登记,补严格 visibility 关闭这一行;X 未登记时仍留部分覆盖交人工(不猜)。
+    if remainder and any(o.get("kind") == "dialog_open" for o in oracles):
+        show = re.search(r"(?:并且|并同时|同时|并|且)?\s*(?:显示|展示|出现|可见|包含)\s*[:：]?\s*(.+)$",
+                         remainder)
+        if show:
+            tokens = [t.strip() for t in re.split(r"\s*[、,，/]\s*", show.group(1)) if t.strip()]
+            known = profile.known_texts() | profile.controls("") | profile.row_actions()
+            leftover = _REMAINDER_PUNCT.sub("", remainder[:show.start()])
+            leftover = re.sub(r"^(?:并且|并同时|同时|并|且|然后|随后|之后|后|再)+$", "", leftover)
+            if tokens and not leftover and all(t in known for t in tokens):
+                for token in dict.fromkeys(tokens):
+                    if any(o.get("kind") == "visibility" and o.get("expected") is True
+                           and (o.get("exec") or {}).get("value") == token for o in oracles):
+                        continue
+                    oracles.append(_oracle("visibility", value=token, expected=True,
+                                           operator="equals", source=line, subject=token))
+                remainder = ""
     partial = bool(_REMAINDER_PUNCT.sub("", remainder))
     issues: list[Issue] = []
     if partial:
@@ -1026,8 +1075,10 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str, *,
             issues.append(Issue("INTERFACE_LEVEL", "该预期属于接口层,已路由到 API 断言", line))
         url_match = re.search(r"(?:跳转到|地址为|URL\s*[:：]?)\s*[「“]?(/[^\s，。；”]+)", line)
         if url_match:
-            line_oracles.append(_oracle("url_contains", value=url_match.group(1).rstrip("）」"), expected=True,
-                                        operator="contains", source=line, subject="当前 URL", strength="L2"))
+            line_oracles.append(_oracle("url_contains",
+                                        value=profile.normalize_path(url_match.group(1).rstrip("）」")),
+                                        expected=True, operator="equals", source=line,
+                                        subject="当前 URL", strength="L2"))
         status_match = re.search(r"状态(?:变为|更新为|切换为|为)\s*([A-Z_]{4,})", line)
         if status_match:
             code = status_match.group(1)
@@ -1121,8 +1172,10 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str, *,
                                         subject="表格列", fields=column_hit))
         prompt = re.search(r"(?:提示|报错|弹出)\s*[「“\"]([^」”\"]{1,60})[」”\"]", line)
         if prompt:
+            # 提示文案按"整段文本节点相等"判定(ui_exec.validation_message),算子记 equals
+            # 才进 STRICT_OPERATORS:可门禁、可判绿,同时不把子串恰好出现当成通过。
             line_oracles.append(_oracle("validation_message", value=prompt.group(1), expected=True,
-                                        operator="contains", source=line,
+                                        operator="equals", source=line,
                                         subject=prompt.group(1), strength="L1"))
         # 通用 UI 状态句式(共享 ui_state_patterns;与自然语言入参解析器同一套规则):
         # 页签选中态 / 表格行数下限 / 输入框为空 / 地址包含 / 空态文案 / 弹框开合。
@@ -1138,11 +1191,7 @@ def _compile_oracles(profile: PageProfile, expected_text: str, url: str, *,
         # 无引号的"页面显示 A、B"存在性列表:token 命中页模型登记(列名/控件/文案)才做
         # equals 可见性断言;混入未登记 token 时只对已知部分做受限断言,整行仍进 open_questions。
         if not line_oracles:
-            presence = re.search(
-                r"(?:页面|弹框|弹窗|对话框|表头|表格|列表|区域|编辑页|详情页)\s*(?:中|里|页)?\s*"
-                r"(?:显示|展示|出现|包含)\s*[:：]?\s*"
-                r"([^\s，。；:：「」“”\"'（）()]+(?:\s*[、,，]\s*[^\s，。；:：「」“”\"'（）()]+)+)\s*$",
-                line)
+            presence = PRESENCE_LIST.search(line)
             if presence:
                 tokens = [t.strip() for t in re.split(r"\s*[、,，]\s*", presence.group(1))
                           if t.strip()]

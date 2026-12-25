@@ -21,12 +21,14 @@ KIND_MAP: dict[str, tuple[str, str, str]] = {
     "selected_row_count": ("equals", "ui", "L1"),
     "text_contains": ("contains", "ui", "L2"),
     "text_matches": ("matches", "ui", "L2"),
-    "url_contains": ("contains", "ui", "L2"),
+    # url_contains / validation_message 的评估本身是严格的(路径/查询参数精确比对、
+    # 提示文案整节点相等),算子记 equals 才能进 STRICT_OPERATORS → 可门禁、可判绿。
+    "url_contains": ("equals", "ui", "L2"),
     "readonly": ("equals", "ui", "L2"),
     "enabled": ("equals", "ui", "L2"),
     "status_groups": ("exists", "ui", "L1"),
     "filter_controls": ("exists", "ui", "L1"),
-    "validation_message": ("contains", "ui", "L1"),
+    "validation_message": ("equals", "ui", "L1"),
 }
 
 # 「GET /api/orders」形式的接口级断言(跨 case_compile / casegen 共用)。

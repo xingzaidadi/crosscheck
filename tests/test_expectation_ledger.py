@@ -145,7 +145,7 @@ def test_report_case_surfaces_unresolved_expectations_without_changing_gate_cove
 
 
 def test_prompt_line_now_has_executable_validation_message():
-    """能力闭环示例:台账里最大的缺口(校验提示)已被补成可执行弱断言。"""
+    """能力闭环示例:校验提示已严格化为 equals(整段文案相等),台账记 strict。"""
     from types import SimpleNamespace
 
     from core.case_compile import compile_case
@@ -159,11 +159,11 @@ def test_prompt_line_now_has_executable_validation_message():
     message = next(o for o in case["oracles"]
                    if (o.get("exec") or {}).get("kind") == "validation_message")
     assert message["exec"]["value"] == "请先选择数据"
-    assert message["operator"] == "contains" and message["strength"] == "L1"
+    assert message["operator"] == "equals" and message["strength"] == "L1"
 
     ledger = build_expectation_ledger(case)
     row = next(item for item in ledger["rows"] if "请先选择数据" in item["line"])
-    assert row["status"] == "weak"
+    assert row["status"] == "strict"
     assert row["kinds"] == ["validation_message"]
 
 
@@ -182,13 +182,13 @@ def test_compile_report_counts_every_expectation(tmp_path: Path):
     expectations = report["expectations"]
     assert expectations["total"] == 2
     assert expectations["covered"] == 2
-    assert expectations["judgeable"] == 1      # 提示语是弱断言;状态是跨层 typed
+    assert expectations["judgeable"] == 2      # 提示语已严格化为 equals;状态是跨层 typed
     assert expectations["unresolved"] == 0
     assert expectations["coverage"] == 1.0
     assert report["cases"][0]["expectation_total"] == 2
     assert report["cases"][0]["expectation_unresolved"] == 0
     demand = {item["class"]: item for item in expectations["capability_demand"]}
-    assert demand["validation_prompt"]["count"] == 1
+    assert "validation_prompt" not in demand  # 提示语已是严格断言,不再计入能力缺口
 
 
 def test_report_renders_expectation_ledger_and_capability_demand(tmp_path: Path):

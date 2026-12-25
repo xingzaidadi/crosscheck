@@ -30,8 +30,13 @@ sys.path.insert(0, str(ROOT))
 from core.case_auditor import audit_cases  # noqa: E402
 from core.case_feedback import apply_feedback  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
-from core.casegen import PageProfile, generate_all, report, write_outputs  # noqa: E402
+from core.casegen import PageProfile, _lines, generate_all, report, write_outputs  # noqa: E402
 from core.provenance import git_commit  # noqa: E402
+from core.vocabulary import (  # noqa: E402
+    learn_from_run as learn_vocabulary_from_run,
+    load_vocabulary,
+    update_vocabulary_file,
+)
 from core.write_policy import normalize_write_args  # noqa: E402
 
 
@@ -126,6 +131,23 @@ def run(args: Namespace, *, runner: Callable[[Namespace], dict[str, Any]] | None
                      "fail": 0, "pass_rate": None, "executed_case_ids": [],
                      "reason": "没有 status=executable 的用例,跳过执行"}
 
+    # 5) 词表学习(只认本次 run 落盘的渲染证据):预期里未登记的页面文案 term 若在
+    #    after.html 里有"整段文本节点严格相等"的命中,幂等写进 profile 声明的词表文件;
+    #    下次重新生成自动闭合为严格 visibility。本次 cases 不重写(与 execution/feedback 对齐)。
+    vocabulary_info: dict[str, Any] | None = None
+    vocab_files = profile.vocabulary_files()
+    report_dir = execution.get("report_dir") if isinstance(execution, dict) else None
+    if vocab_files and report_dir and Path(report_dir).is_dir():
+        lines_by_case = {item.case["case_id"]: _lines(
+            str((item.case.get("source") or {}).get("expected") or "")) for item in results}
+        learned = learn_vocabulary_from_run(lines_by_case, profile.known_texts(), report_dir)
+        info = update_vocabulary_file(vocab_files[0], learned)
+        vocabulary_info = {"file": info["file"], "learned": sorted(learned),
+                           "added": sorted(info["added"]), "total": info["total"]}
+    elif vocab_files:
+        vocabulary_info = {"file": str(vocab_files[0]), "learned": [], "added": [],
+                           "total": len(load_vocabulary(vocab_files[0]))}
+
     payload: dict[str, Any] = {
         "schema_version": 1,
         "run_id": run_id,
@@ -143,6 +165,7 @@ def run(args: Namespace, *, runner: Callable[[Namespace], dict[str, Any]] | None
         "audit": {"total": audit["total"], "ready": audit["ready"]},
         "execution": execution,
         "feedback": feedback,
+        "vocabulary": vocabulary_info,
         "artifacts": {
             "cases": str(cases_dir),
             "casegen_report": str(out / "casegen-report.json"),
@@ -180,6 +203,9 @@ def main() -> int:
         "feedback": ({key: payload["feedback"].get(key) for key in
                       ("issues_added", "updated_cases", "by_code")}
                      if payload["feedback"] else None),
+        "vocabulary": ({key: payload["vocabulary"].get(key) for key in
+                        ("learned", "added", "total", "file")}
+                       if payload["vocabulary"] else None),
     }, ensure_ascii=False, indent=2))
     return 0
 

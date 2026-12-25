@@ -32,9 +32,11 @@ def _is_ui_oracle(item: dict) -> bool:
 # 弱断言:只能说明"页面某处出现了这串字/这个控件",不能证明业务结果。
 # 它们可以作证据,但默认不能单独把一条用例判绿——与 case_v2.STRICT_OPERATORS
 # 的口径保持一致(contains/exists 不在严格算子内)。
+# 注:url_contains / validation_message 的评估已严格化(路径段边界+查询参数严格比对、
+# 提示文案整节点相等),编译算子为 equals,不再属于弱断言。
 WEAK_UI_KINDS = {
-    "visibility", "text_contains", "text_matches", "url_contains",
-    "status_groups", "filter_controls", "validation_message",
+    "visibility", "text_contains", "text_matches",
+    "status_groups", "filter_controls",
 }
 
 

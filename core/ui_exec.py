@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import Any
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from core.observability import observe_swallowed
 from core.ui_test_intake import _SEMANTICS
@@ -63,6 +64,104 @@ def _visible_text_matches(page, value: Any, *, exact: bool = True) -> bool | Non
     except Exception:  # noqa: BLE001  判定失败按"没能量测"处理,不冒充失败
         return None
     return None if result is None else bool(result)
+
+
+_EXACT_TEXT_COUNT_JS = """
+([target]) => {
+  const norm = (s) => (s || '').normalize('NFKC')
+    .replace(/[\\s\\u200b\\u200c\\u200d\\ufeff]+/g, '');
+  const t = norm(target);
+  if (!t) return null;
+  const shown = (el) => {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node, count = 0;
+  while ((node = walker.nextNode())) {
+    if (norm(node.textContent) === t && shown(node.parentElement)) {
+      count += 1;
+      if (count >= 5) break;
+    }
+  }
+  return count;
+}
+"""
+
+
+def _count_exact_text_nodes(page, value: Any, *, limit: int = 5) -> int | None:
+    """页面上归一后整段 == 目标的可见文本节点数(上限 limit);量测失败返回 None。"""
+    target = str(value or "")
+    if not _norm_text(target):
+        return None
+    try:
+        result = page.evaluate(_EXACT_TEXT_COUNT_JS, [target])
+    except Exception:  # noqa: BLE001  量测失败按"没量测"处理,不冒充失败/通过
+        return None
+    if result is None:
+        return None
+    return min(int(result), limit)
+
+
+def _url_path_matches(actual_path: str, expected_path: str) -> bool:
+    actual_norm = re.sub(r"/{2,}", "/", unicodedata.normalize("NFKC", unquote(str(actual_path or ""))))
+    expected_norm = re.sub(r"/{2,}", "/", unicodedata.normalize("NFKC", unquote(str(expected_path or ""))))
+    if len(actual_norm) > 1:
+        actual_norm = actual_norm.rstrip("/")
+    if len(expected_norm) > 1:
+        expected_norm = expected_norm.rstrip("/")
+    if not expected_norm or expected_norm == "/":
+        return True
+    # 只允许"段边界"命中:/handling/detail 命中 /handling/detail 与 /handling/detail/123,
+    # 不命中 /handling/details 或 /x/handling/detail。
+    return actual_norm == expected_norm or actual_norm.startswith(expected_norm + "/")
+
+
+def _url_query_matches(actual_query: str, expected_query: str) -> bool:
+    if not expected_query:
+        return True  # 期望没写查询参数:不约束实际页面多带的参数
+    actual_pairs = parse_qsl(str(actual_query or ""), keep_blank_values=True)
+    expected_pairs = parse_qsl(str(expected_query or ""), keep_blank_values=True)
+    for key, value in expected_pairs:
+        candidates = [item for actual_key, item in actual_pairs if actual_key == key]
+        if not candidates:
+            return False
+        expected_value = unicodedata.normalize("NFKC", str(value or ""))
+        if not expected_value:
+            continue  # `?code=` 只要求参数存在,不约束取值
+        if not any(unicodedata.normalize("NFKC", str(item or "")) == expected_value
+                   for item in candidates):
+            return False
+    return True
+
+
+def url_matches(actual: Any, expected: Any) -> bool | None:
+    """``url_contains`` 的严格判定:期望为空返回 None(无从判定)。
+
+    - 绝对 URL(含 ``://``):scheme、host 必须相等;path 按段边界精确匹配;
+      query 逐 key 比对(空值只要求 key 存在,非空值必须严格相等);
+    - 相对路径:只比 path(段边界)+ query;
+    - 特殊 scheme(如 ``about:``):按 scheme 前缀比较。
+    """
+    expected_text = str(expected or "").strip()
+    if not expected_text:
+        return None
+    actual_text = str(actual or "").strip()
+    if not actual_text:
+        return False
+    if "://" not in expected_text and re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", expected_text):
+        return actual_text.lower().startswith(expected_text.lower())
+    exp = urlsplit(expected_text)
+    act = urlsplit(actual_text)
+    if "://" in expected_text:
+        if act.scheme.lower() != exp.scheme.lower() or act.netloc.lower() != exp.netloc.lower():
+            return False
+    if not _url_path_matches(act.path, exp.path):
+        return False
+    return _url_query_matches(act.query, exp.query)
 
 
 _TOTAL_COUNT_RE = re.compile(r"共\s*([0-9][0-9,，]*)")
@@ -348,8 +447,11 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         actual = None
         ok = None
     elif oracle["kind"] == "url_contains":
+        # 严格语义:路径按段边界精确比对、查询参数逐 key 比对(不再用 `in` 子串,
+        # 否则 `/orders` 会被 `/x/orders?next=/orders` 这类地址误命中)。
         actual = page.url
-        ok = oracle["value"] in actual
+        matched = url_matches(actual, oracle.get("value"))
+        ok = None if matched is None else bool(matched)
     elif oracle["kind"] == "readonly":
         detail = page.locator("[role=dialog], .hi-v5-drawer, .hi-v5-modal, .hi-v5-drawer-content").last
         scope = detail if detail.count() else page.locator("body")
@@ -554,14 +656,16 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
         actual = control.is_enabled() if control.count() else None
         ok = actual is bool(oracle.get("expected", True))
     elif oracle["kind"] == "validation_message":
-        # 校验提示是弱证据:先查消息/告警容器,再退回可见文本元素。
-        # 找不到期望文案时判 False(文案确实没出现),不是 INCONCLUSIVE;
-        # 但因为它不是严格算子,永远不能单独让用例变绿。
+        # 严格语义:只认"消息容器整段文本归一后 == 期望文案"或"某个可见文本节点
+        # 整段 == 期望文案"。旧实现用 `expected in text` / exact=False 子串匹配,
+        # 页面任意长句里恰好含着这几个字就假通过;现在必须整段相等。
+        # 空期望 / 量测不了 → ok=None(INCONCLUSIVE);容器与整节点都没命中 → False。
         expected = str(oracle.get("value") or "").strip()
         if not expected:
             actual = None
             ok = None
         else:
+            expected_norm = _norm_text(expected)
             container_hits = []
             try:
                 containers = page.locator(
@@ -569,21 +673,18 @@ def _evaluate_oracle(page, oracle: dict[str, Any]) -> dict[str, Any]:
                     "[class*='toast' i], [class*='notification' i], "
                     "[class*='error' i], .hi-v5-message, .hi-v5-notification")
                 for text in containers.all_inner_texts()[:20]:
-                    if expected in text:
+                    if _norm_text(text) == expected_norm:
                         container_hits.append(text.strip()[:200])
-            except Exception:  # noqa: BLE001  容器探测失败不影响下面的可见文本兜底
+            except Exception:  # noqa: BLE001  容器探测失败不影响下面的文本节点兜底
                 container_hits = []
-            visible_matches = 0
-            try:
-                locator = page.get_by_text(expected, exact=False)
-                for index in range(min(locator.count(), 5)):
-                    if locator.nth(index).is_visible():
-                        visible_matches += 1
-            except Exception:  # noqa: BLE001
-                visible_matches = 0
+            visible_matches = _count_exact_text_nodes(page, expected)
+            if visible_matches is None and not container_hits:
+                # 文本节点计数脚本失败且容器也没命中 → 没量测到,不冒充失败
+                ok = None
+            else:
+                ok = bool(container_hits or (visible_matches or 0) > 0)
             actual = {"container_hits": container_hits[:3],
-                      "visible_matches": visible_matches}
-            ok = bool(container_hits or visible_matches)
+                      "visible_matches": int(visible_matches or 0)}
     elif oracle["kind"] == "text_matches":
         body = page.locator("body").inner_text()
         pattern = str(oracle.get("value") or "")

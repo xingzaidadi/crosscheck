@@ -41,14 +41,15 @@ def test_casegen_report_exposes_strict_ratio(tmp_path):
     rows = {row["case_id"]: row for row in summary["cases"]}
     assert rows["TC01"]["oracles"] == 1 and rows["TC01"]["strict_oracles"] == 1
     assert rows["TC01"]["strict_ratio"] == 1.0
-    assert rows["TC02"]["oracles"] == 1 and rows["TC02"]["strict_oracles"] == 0
-    assert rows["TC02"]["strict_ratio"] == 0.0
-    assert rows["TC03"]["oracles"] == 2 and rows["TC03"]["strict_oracles"] == 1
-    assert rows["TC03"]["strict_ratio"] == 0.5
+    # validation_message 已严格化(equals),提示语断言与总数断言一样计入严格oracle。
+    assert rows["TC02"]["oracles"] == 1 and rows["TC02"]["strict_oracles"] == 1
+    assert rows["TC02"]["strict_ratio"] == 1.0
+    assert rows["TC03"]["oracles"] == 2 and rows["TC03"]["strict_oracles"] == 2
+    assert rows["TC03"]["strict_ratio"] == 1.0
     assert summary["oracles_total"] == 4
-    assert summary["strict_oracles_total"] == 2
-    assert summary["strict_ratio"] == 0.5
-    assert summary["cases_with_strict_oracles"] == 2
+    assert summary["strict_oracles_total"] == 4
+    assert summary["strict_ratio"] == 1.0
+    assert summary["cases_with_strict_oracles"] == 3
 
 
 def test_oracle_autogen_attaches_candidates_to_open_questions(tmp_path):

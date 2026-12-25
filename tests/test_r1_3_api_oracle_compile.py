@@ -621,25 +621,26 @@ def test_workspace_api_cases_become_executable_and_core_stays_business_free(tmp_
     assert by_id["TC59-API"].case["write_risk"] is True
 
     rep = casegen_report(results)
-    assert rep["by_status"].get("executable") == 15
+    # url_contains / validation_message 严格化后,这 4 个原本只有弱断言的 UI 用例推理成 executable
+    assert rep["by_status"].get("executable") == 19
     assert rep["by_status"].get("needs_api") == 9
     assert rep["by_issue"].get("CONTRACT_INVALID", 0) == 0
     assert rep["by_status"].get("blocked_by_data", 0) < 19
     assert rep["oracles_total"] == 86
-    assert rep["strict_oracles_total"] == 56
-    assert rep["strict_ratio"] == round(56 / 86, 4)
+    assert rep["strict_oracles_total"] == 76
+    assert rep["strict_ratio"] == round(76 / 86, 4)
     assert rep["ui_oracles_total"] == 60
-    assert rep["ui_strict_oracles_total"] == 40
-    assert rep["ui_strict_ratio"] == round(40 / 60, 4)
+    assert rep["ui_strict_oracles_total"] == 60
+    assert rep["ui_strict_ratio"] == 1.0
 
     specs = {spec["id"]: spec for spec in golden_regression.load_specs(ROOT / "workspace", root=ROOT)}
     cost = golden_regression.evaluate_set(specs["cost-baseline"], root=ROOT,
                                           out_dir=tmp_path / "golden-out")
     gen = cost["casegen"]
-    assert gen["ui_strict_oracles_total"] == 40
+    assert gen["ui_strict_oracles_total"] == 60
     assert gen["ui_oracles_total"] == 60
-    assert gen["ui_strict_ratio"] == round(40 / 60, 4)
-    assert gen["strict_oracles_total"] == 56
+    assert gen["ui_strict_ratio"] == 1.0
+    assert gen["strict_oracles_total"] == 76
 
     core_text = "\n".join((ROOT / "core" / name).read_text(encoding="utf-8")
                           for name in ("casegen.py", "oracle_kinds.py", "api_execution.py",

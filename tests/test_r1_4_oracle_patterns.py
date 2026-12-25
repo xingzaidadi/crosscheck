@@ -100,15 +100,15 @@ def test_field_value_empty_oracle(tmp_path):
     assert gen.status == "executable", [issue.code for issue in gen.issues]
 
 
-def test_url_contains_uses_path_alias_and_stays_weak(tmp_path):
+def test_url_contains_uses_path_alias_and_is_strict(tmp_path):
     gen = _gen(tmp_path, expected="地址包含 /cost/baseline/create?code=")
     urls = _oracles(gen, "url_contains")
     assert len(urls) == 1
     assert urls[0]["exec"]["value"] == "/purchase/cost/baseline/create?code="
-    assert urls[0]["operator"] == "contains"
-    # url_contains 是 contains(弱断言),单独存在不能把用例推成 executable
-    assert gen.status == "needs_review"
-    assert "NO_JUDGEABLE_ORACLE" in _codes(gen)
+    # 评估已严格化(路径段边界+查询参数逐 key 比对),算子记 equals,可单独推成 executable
+    assert urls[0]["operator"] == "equals"
+    assert gen.status == "executable"
+    assert "NO_JUDGEABLE_ORACLE" not in _codes(gen)
 
 
 def test_empty_state_visibility_oracle(tmp_path):
