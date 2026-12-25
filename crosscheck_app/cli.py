@@ -274,6 +274,29 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_review.add_argument("--note", default="")
     case_review.add_argument("--output", help="复核报告输出路径")
 
+    case_export = sub.add_parser("case-export", help="v2 用例导出为 Markdown / xlsx 人工复核稿")
+    case_export.add_argument("--cases", required=True, help="v2 用例目录或文件")
+    case_export.add_argument("--out", default="workspace/exports", help="输出目录(默认 workspace/exports)")
+    case_export.add_argument("--format", choices=["md", "xlsx", "both"], default="md",
+                             help="导出格式(默认 md)")
+    case_export.add_argument("--stem", default="cases", help="输出文件名主干(默认 cases)")
+    case_export.add_argument("--sheet-name", dest="sheet_name", default="cases_review",
+                             help="xlsx 工作表名(默认 cases_review)")
+
+    requirement_intake = sub.add_parser(
+        "requirement-intake", help="PRD/需求文本 → 条目、未决问题、用例草稿与覆盖报告")
+    requirement_intake.add_argument("--prd", required=True, help="PRD/需求文本文件(.md/.txt)")
+    requirement_intake.add_argument("--source", default="prd", help="来源标识(默认 prd)")
+    requirement_intake.add_argument("--module", default="", help="模块名(写入条目)")
+    requirement_intake.add_argument("--candidates",
+                                    help="外部候选 JSON(list 或 {\"candidates\": [...]})")
+    requirement_intake.add_argument("--cases", help="已有 v2 用例文件/目录(缺省用本次草稿)")
+    requirement_intake.add_argument("--cases-out", dest="cases_out",
+                                    help="用例草稿输出路径(.yaml/.json)")
+    requirement_intake.add_argument("--out",
+                                    help="输出目录(intake.json/coverage.json/coverage.md/drafts.yaml)")
+    requirement_intake.add_argument("--json", action="store_true", help="在 stdout 打印完整结果 JSON")
+
     ai_casegen = sub.add_parser("ai-casegen", help="AI 起草用例(带护栏,只产出待人工确认的草案)")
     ai_casegen.add_argument("--cases", required=True)
     ai_casegen.add_argument("--profile", required=True)
@@ -468,6 +491,18 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     release_gate.add_argument("--audit", default=None)
     release_gate.add_argument("--no-audit", action="store_true")
     release_gate.add_argument("--verify-audit", default=None)
+    release_signoff = sub.add_parser(
+        "release-signoff", help="conditional 维度签认：写 release-evidence.yaml 并重算 manifest_hash")
+    release_signoff.add_argument("--manifest", required=True, help="release-evidence.yaml 路径")
+    release_signoff.add_argument("--dimension", required=True, help="conditional 维度名（如 uat）")
+    release_signoff.add_argument("--status", choices=["approved", "pass", "passed", "signed"],
+                                 default="signed", help="签认状态（默认 signed）")
+    release_signoff.add_argument("--evidence", required=True, help="证据引用（非空）")
+    release_signoff.add_argument("--signed-by", dest="signed_by", required=True,
+                                 help="签认人（具体人类负责人；AI 名称会被拒绝）")
+    release_signoff.add_argument("--note", default="")
+    release_signoff.add_argument("--signed-at", dest="signed_at", default="")
+    release_signoff.add_argument("--dry-run", action="store_true", help="只计算不写回文件")
     rule_mine = sub.add_parser("rule-mine", help="从运行证据提炼 REVIEW.md 规则候选（默认只提议）")
     rule_mine.add_argument("--runs", required=True)
     rule_mine.add_argument("--handoffs")
@@ -731,6 +766,13 @@ def dispatch(args: argparse.Namespace) -> int:
         for case_id in args.reject:
             values.extend(["--reject", str(case_id)])
         return _run("scripts/case_review.py", values)
+    if args.command == "case-export":
+        return _run("scripts/case_export.py",
+                    _forward(args, ["cases", "out", "format", "stem", "sheet_name"]))
+    if args.command == "requirement-intake":
+        return _run("scripts/requirement_intake.py",
+                    _forward(args, ["prd", "source", "module", "candidates", "cases",
+                                    "cases_out", "out", "json"]))
     if args.command == "ai-casegen":
         return _run("scripts/ai_casegen.py",
                     _forward(args, ["cases", "profile", "out", "only", "llm", "model", "quiet"]))
@@ -820,6 +862,10 @@ def dispatch(args: argparse.Namespace) -> int:
                    "external", "waivers", "current_version", "run_report", "asset_report",
                    "reviewed_by", "output", "markdown", "audit", "no_audit",
                    "verify_audit"]))
+    if args.command == "release-signoff":
+        return _run("scripts/release_signoff.py", _forward(
+            args, ["manifest", "dimension", "status", "evidence", "signed_by", "note",
+                   "signed_at", "dry_run"]))
     if args.command == "rule-mine":
         return _run("scripts/rule_mine.py", _forward(args, ["runs", "handoffs", "review",
                                                             "min_occurrences", "output", "apply"]))

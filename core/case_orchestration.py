@@ -220,6 +220,12 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
         run_evidence["trace"] = next(
             (str(path) for path in run_evidence.get("data") or []
              if str(path).endswith("trace.json")), "")
+    # 故障层归因:与 to_report_case 同口径,仅失败/证据不足/环境错误时给出。
+    fault_layer = None
+    if verdict in {"FAIL", "INCONCLUSIVE", "ENV_ERROR"}:
+        from core.case_execution import fault_layer_evidence
+        from core.fault_layer_classifier import classify_failure
+        fault_layer = classify_failure(fault_layer_evidence(result))
     return {
         "case_id": item.case_id,
         "title": item.title,
@@ -265,6 +271,11 @@ def plan_report_case(item: CasePlan, raw: RawCase, result: dict[str, Any], *,
         "requirements": list(getattr(raw, "requirements", []) or []),
         # 写用例清理核对(执行前/后残留计数);只读用例为 None。
         "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
+        # 故障层归因(主故障层/证据链/置信度);非失败结论时为 None。
+        "fault_layer": fault_layer,
+        # 步骤检查点(与 --compiled 行同构);散文链路步骤无 checkpoint 时为 None。
+        "step_checkpoints": (dict(result["step_checkpoints"])
+                             if isinstance(result.get("step_checkpoints"), dict) else None),
         # 用例声明的执行层(计划里的 required_layers):与 layers 实际执行对账。
         "required_layers": list(item.required_layers or ["ui"]),
         # 跨层判定(UI/API/DB 各自的 PASSED/FAILED/NEEDS_CONFIG 与明细)原样带进报告,

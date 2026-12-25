@@ -348,6 +348,7 @@ class AgentRuntime:
             reached_nav_keys: set[str] = set()
             nav_progress_made = False
             file_context: dict[str, str] = {}
+            pending_checkpoint_step: Any = None
             for index in range(1, self.max_steps + 1):
                 if not planner.state.pending_actions:
                     break
@@ -360,6 +361,11 @@ class AgentRuntime:
                     result.error = decision.reason
                     break
                 action = _resolve_action_paths(decision.action, file_context)
+                # step checkpoint 标记:动作来自带 checkpoint 的 v2 步骤时,把原始
+                # 步骤下标随观察一起落盘,报告侧按步取 page_health/url/dialog 证据。
+                checkpoint_step = action.get("step_index")
+                if checkpoint_step is None and isinstance(decision.desired_action, dict):
+                    checkpoint_step = decision.desired_action.get("step_index")
                 if self.collector is not None:
                     self.collector.begin_step(f"step-{index}", action)
                 # 缺陷2a:导航意图动作必须有"到达目标"的后置条件。点击只能证明"点了",
@@ -462,6 +468,9 @@ class AgentRuntime:
                     source=result.planner_decisions[-1].get("source", ""),
                 ))
                 if action.get("action") == "observe" and not planner.state.pending_actions:
+                    # 仅观察的最后一步不会走到下方重观察:把 checkpoint 标记留给结尾的
+                    # final observation(它此刻就是该步之后的页面状态)。
+                    pending_checkpoint_step = checkpoint_step
                     break
                 pause(page, WAIT.tick)
                 pages = page.context.pages
@@ -476,6 +485,8 @@ class AgentRuntime:
                 page.screenshot(path=str(step_screenshot), full_page=True)
                 result.evidence.append(str(step_screenshot))
                 current_observation["screenshot"] = str(step_screenshot)
+                if checkpoint_step is not None:
+                    current_observation["checkpoint_step"] = checkpoint_step
                 result.observations.append(current_observation)
             # Always capture a final state, including BLOCKED/FAILED runs.  A
             # stopped action must not suppress the evidence needed to explain
@@ -484,6 +495,8 @@ class AgentRuntime:
                 pause(page, WAIT.micro)
                 wait_for_network_quiet(page, activity)
                 current_observation = observe(page)
+                if pending_checkpoint_step is not None:
+                    current_observation["checkpoint_step"] = pending_checkpoint_step
                 result.observations.append(current_observation)
                 result.page_maps.append(semantic_map(current_observation))
             except Exception as exc:

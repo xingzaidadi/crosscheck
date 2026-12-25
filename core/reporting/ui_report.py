@@ -173,6 +173,61 @@ def _cleanup_layer(item: dict) -> list[dict]:
     }]
 
 
+def _fault_layer_layer(item: dict) -> list[dict]:
+    """故障层归因:失败/证据不足的执行,按固定权重给出主故障层与证据链。"""
+    fault = item.get("fault_layer")
+    if not isinstance(fault, dict) or not fault:
+        return []
+    primary = str(fault.get("primary_layer") or "unknown")
+    confidence = fault.get("confidence")
+    chain = [entry for entry in fault.get("chain") or [] if isinstance(entry, dict)]
+    return [{
+        "name": "故障层归因",
+        "ok": None,
+        "status": primary.upper(),
+        "badge": f"主故障层 {primary} · 置信度 {confidence}",
+        "expected": "由执行证据（动作/控制台/页面异常/失败请求/接口差异/层结论/视觉）按固定权重判定主故障层",
+        "actual": str(fault.get("summary") or ""),
+        "cols": ["证据信号", "故障层", "权重", "说明"],
+        "rows": [[entry.get("signal"), entry.get("layer"), entry.get("weight"),
+                  str(entry.get("detail") or "")[:200]] for entry in chain[:20]],
+    }]
+
+
+def _step_checkpoint_layer(item: dict) -> list[dict]:
+    """每步 checkpoint:声明了 checkpoint 的用例才渲染。"""
+    summary = item.get("step_checkpoints")
+    if not isinstance(summary, dict) or not summary:
+        return []
+    status = str(summary.get("status") or "")
+    ok = True if status == "PASSED" else False if status == "FAILED" else None
+    rows = []
+    for step in summary.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        checks = [check for check in step.get("checks") or [] if isinstance(check, dict)]
+        details = "；".join(
+            f"{check.get('kind') or check.get('id') or ''}:{check.get('status')}"
+            + (f"（{check.get('detail')}）" if check.get("detail") else "")
+            for check in checks)
+        rows.append([step.get("step_index"), step.get("action") or "", step.get("status") or "",
+                     str(details)[:300]])
+    actual = f"{status} · 评估 {summary.get('evaluated', 0)} 步"
+    if summary.get("failed"):
+        actual += f" · 未通过 step {summary.get('failed')}"
+    if summary.get("inconclusive"):
+        actual += f" · 证据不足 step {summary.get('inconclusive')}"
+    return [{
+        "name": "步骤检查点",
+        "ok": ok,
+        "status": status,
+        "expected": "每个声明 checkpoint 的步骤:oracle 子集与 page_health/url/dialog 检查通过",
+        "actual": actual,
+        "cols": ["step", "动作", "结果", "检查明细"],
+        "rows": rows,
+    }]
+
+
 _COVERAGE_LABELS = (("pages", "页面"), ("api", "接口"), ("db", "数据库"),
                     ("rules", "规则"), ("requirements", "PRD 条目"))
 _ATTRIBUTION_LABELS = (("locator", "定位失效"), ("assertion", "断言失败"),
@@ -417,6 +472,8 @@ def render_summary(run_dir: str | Path) -> Path:
                     *_pass_policy_layer(acceptance),
                     *_cross_layer_rows(item),
                     *_cleanup_layer(item),
+                    *_step_checkpoint_layer(item),
+                    *_fault_layer_layer(item),
                 ],
                 "evidence": evidence,
                 "ui_diagnostics": diagnostics,

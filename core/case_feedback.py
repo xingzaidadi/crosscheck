@@ -81,6 +81,34 @@ def _action_failure_issue(action: dict, run_id: str) -> dict:
     return _issue(_CODE_BY_KIND[kind], message, "", run_id, detail)
 
 
+def _fault_layer_of(row: dict) -> dict | None:
+    """该行的故障层归因三元组:优先报告已写入的 fault_layer,否则按执行证据懒算。"""
+    fault = row.get("fault_layer")
+    if not isinstance(fault, dict) or not fault.get("primary_layer"):
+        from .case_execution import fault_layer_evidence
+        from .fault_layer_classifier import classify_failure
+        fault = classify_failure(fault_layer_evidence(row))
+    if not isinstance(fault, dict) or not fault.get("primary_layer"):
+        return None
+    return {"primary_layer": fault.get("primary_layer"),
+            "confidence": fault.get("confidence"),
+            "summary": fault.get("summary")}
+
+
+def _attach_fault_layer(issues: list[dict], row: dict) -> list[dict]:
+    """给每条归因 issue 的 detail 挂上故障层三元组(主层/置信度/摘要)。"""
+    if not issues:
+        return issues
+    triple = _fault_layer_of(row)
+    if triple is None:
+        return issues
+    for issue in issues:
+        detail = issue.get("detail")
+        if isinstance(detail, dict):
+            detail.setdefault("fault_layer", dict(triple))
+    return issues
+
+
 def feedback_issues(row: dict, run_id: str) -> list[dict]:
     """一条失败报告行 → 回填到用例 issues 的归因条目(step/selector/assertion)。"""
     if not _is_failure(row):
@@ -124,7 +152,7 @@ def feedback_issues(row: dict, run_id: str) -> list[dict]:
         if action.get("ok") is False:
             issues.append(_action_failure_issue(action, run_id))
     if issues:
-        return issues
+        return _attach_fault_layer(issues, row)
 
     # 没有任何结构化失败细节:退回 reason / execution.error 文本归因
     reason = str(row.get("reason") or execution.get("error") or "")
@@ -137,7 +165,8 @@ def feedback_issues(row: dict, run_id: str) -> list[dict]:
     message = f"[{run_id}] 执行失败({bucket or 'other'}): {_short(fallback)}"
     detail = {"kind": kind, "bucket": bucket or "other", "error": _short(reason, 300),
               "status": row.get("status"), "verdict": row.get("verdict")}
-    return [_issue(_CODE_BY_KIND[kind], message, "", run_id, detail)]
+    return _attach_fault_layer(
+        [_issue(_CODE_BY_KIND[kind], message, "", run_id, detail)], row)
 
 
 def _case_files(cases_path: Path) -> list[Path]:

@@ -23,8 +23,10 @@ from core.expectation_ledger import (
     aggregate_expectation_ledgers,
     build_expectation_ledger,
 )
+from core.fault_layer_classifier import classify_failure
 from core.manual_confirmations import resolve_manual
 from core.query_steps import normalize_query_steps
+from core.step_checkpoint import evaluate_checkpoints, has_checkpoints
 
 # Compiled step action -> executor action. ``page`` is navigation, handled by
 # the plan URL, so it is not replayed as an action.
@@ -108,18 +110,26 @@ def steps_to_actions(steps: list[dict] | None) -> list[dict]:
     field or value and the executor would report it as unresolved (ok=None),
     which would fail the whole run. It means "leave the page as loaded", so it
     becomes an observation instead of a fake page mutation.
+
+    A step that declares a ``checkpoint`` keeps its original index in
+    ``step_index`` so the runtime can tag the post-action observation with it
+    (per-step checkpoint evidence for the report).
     """
     actions: list[dict] = []
-    for step in normalize_query_steps(steps):
+    for index, step in enumerate(normalize_query_steps(steps)):
         if not isinstance(step, dict):
             continue
         kind = str(step.get("action") or "")
         if kind == "prepare_filter":
-            actions.append({"action": "observe", "target": "current_page"})
+            action: dict | None = {"action": "observe", "target": "current_page"}
+        else:
+            builder = STEP_ACTION_MAP.get(kind)
+            action = builder(step) if builder is not None else None
+        if action is None:
             continue
-        builder = STEP_ACTION_MAP.get(kind)
-        if builder is not None:
-            actions.append(builder(step))
+        if "checkpoint" in step:
+            action["step_index"] = index
+        actions.append(action)
     return actions
 
 
@@ -341,6 +351,255 @@ def traceability_ids(case: dict) -> dict[str, list[str]]:
     return ids
 
 
+# ───────────────────────── 故障层归因(P2-2) ─────────────────────────
+
+
+def fault_layer_evidence(result: dict) -> dict:
+    """一次性执行结果 → 故障层分类器输入(字段都可缺失,缺失视为无信号)。
+
+    新链路结果(agent 报告)带嵌套的 ``execution``;报告行(row)把断言/层结论摊平,
+    两种形态都认。这里只做证据搬运,判定规则全部留在 ``core.fault_layer_classifier``。
+    """
+    if not isinstance(result, dict):
+        return {}
+    execution = result.get("execution") if isinstance(result.get("execution"), dict) else result
+    evidence: dict[str, Any] = {}
+    actions = execution.get("actions")
+    if not isinstance(actions, list):
+        actions = execution.get("actions_replayed") or []
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        ok = action.get("ok")
+        error = str(action.get("error") or "")
+        if ok is False or (ok is None and error):
+            evidence["action"] = {
+                "ok": False, "error": error,
+                "target": str(action.get("target") or action.get("action") or ""),
+            }
+            break
+    quality = execution.get("quality") if isinstance(execution.get("quality"), dict) else None
+    if quality is None and isinstance(result.get("quality"), dict):
+        quality = result["quality"]
+    if isinstance(quality, dict):
+        if quality.get("console_errors"):
+            evidence["console"] = list(quality["console_errors"])
+        if quality.get("page_errors"):
+            evidence["pageerrors"] = list(quality["page_errors"])
+        if quality.get("failed_requests"):
+            evidence["failed_requests"] = list(quality["failed_requests"])
+    layers = result.get("layers") if isinstance(result.get("layers"), dict) else {}
+    layer_status: dict[str, str] = {}
+    for name, value in layers.items():
+        if str(name) == "ui":
+            continue
+        status = value.get("status") if isinstance(value, dict) else value
+        if isinstance(status, str) and status.strip():
+            layer_status[str(name)] = status.strip()
+    other_failed = any(str(status).upper() in {"FAILED", "FAIL"}
+                       for status in layer_status.values())
+    ui_layer = layers.get("ui") if isinstance(layers.get("ui"), dict) else {}
+    ui_status = str(execution.get("status") or ui_layer.get("status") or "").strip()
+    # 技术执行结论 ENV_ERROR 归环境层;跨层失败会把 execution.status 一并改成 FAILED,
+    # 这时不能再把 UI 层记成失败,否则 api/db 的失败会被错算一层给 ui。
+    if ui_status.upper() == "ENV_ERROR":
+        layer_status["env"] = "FAILED"
+    elif ui_status.upper() == "FAILED" and not other_failed:
+        layer_status["ui"] = "FAILED"
+    if layer_status:
+        evidence["layers"] = layer_status
+    diffs: list[dict[str, Any]] = []
+    for name in ("api", "db", "event"):
+        layer = layers.get(name)
+        if not isinstance(layer, dict):
+            continue
+        for row in layer.get("results") or []:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("status") or "").upper() not in {"FAILED", "FAIL"}:
+                continue
+            diffs.append({
+                "path": str(row.get("id") or row.get("kind") or name),
+                "expect": row.get("expected"),
+                "actual": (row.get("actual") if row.get("actual") is not None
+                           else row.get("message")),
+            })
+    acceptance = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
+    for row in acceptance.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        proof = str(row.get("proof") or "").lower()
+        if proof not in {"api", "db"}:
+            continue
+        failed = (row.get("passed") is False
+                  or str(row.get("status") or "").upper() in {"FAILED", "FAIL"})
+        if failed:
+            diffs.append({
+                "path": str(row.get("id") or row.get("v2_id") or row.get("kind") or proof),
+                "expect": row.get("expected"), "actual": row.get("actual"),
+            })
+    if diffs:
+        evidence["api_diff"] = diffs[:20]
+    capabilities = (result.get("capabilities")
+                    if isinstance(result.get("capabilities"), dict) else {})
+    visual = (capabilities.get("visual")
+              if isinstance(capabilities.get("visual"), dict) else {})
+    if str(visual.get("status") or "").upper() == "FAILED":
+        visual_diff: dict[str, Any] = {"passed": False}
+        for key in ("score", "ratio", "threshold"):
+            if visual.get(key) is not None:
+                visual_diff[key] = visual[key]
+        evidence["visual_diff"] = visual_diff
+    return evidence
+
+
+_FAULT_LAYER_VERDICTS = {"FAIL", "INCONCLUSIVE", "ENV_ERROR"}
+
+
+# ───────────────────────── 每步 checkpoint 接线(P1-4) ─────────────────────────
+
+
+def _split_path(path: str) -> list[str]:
+    """与 core.oracle.dig 一致的路径拆分规则。"""
+    return [part for part in str(path).replace("[", ".").replace("]", "").split(".") if part]
+
+
+def _set_path(evidence: dict, path: str, value: Any) -> None:
+    parts = _split_path(path)
+    if not parts:
+        return
+    cursor = evidence
+    for part in parts[:-1]:
+        nxt = cursor.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cursor[part] = nxt
+        cursor = nxt
+    cursor[parts[-1]] = value
+
+
+def _ui_evidence_from_observation(observation: dict) -> dict:
+    """一次页面观察 → step checkpoint 的 ui 证据(page_health / url / dialog)。"""
+    ui: dict[str, Any] = {}
+    url = str(observation.get("url") or "")
+    if url:
+        ui["url"] = url
+    body_text = str(observation.get("body_text") or "")
+    if body_text.strip():
+        from core.ui_exec import _PAGE_ERROR_RE
+        ui["page_health"] = {"url": url, "body_length": len(body_text.strip()),
+                             "has_error": bool(_PAGE_ERROR_RE.search(body_text))}
+    dialogs = observation.get("dialogs")
+    if isinstance(dialogs, int) and not isinstance(dialogs, bool):
+        ui["dialog"] = {"open": dialogs > 0, "count": dialogs}
+    return ui
+
+
+def checkpoint_step_evidence(case: dict, result: dict) -> dict[int, dict]:
+    """按声明了 checkpoint 的 step 下标,从执行结果重建 checkpoint 证据。
+
+    - oracle 实际值来自本次执行的断言结果(按 oracle id → subject 回填);
+    - page_health / url / dialog 取该步执行后被打上 ``checkpoint_step`` 标记的
+      观察(运行时在动作成功后写入);没跑到/没标记的步骤不拿别步的观察硬凑,
+      缺失证据按 step_checkpoint 的规则判 INCONCLUSIVE。
+    """
+    execution = result.get("execution") if isinstance(result.get("execution"), dict) else result
+    acceptance = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
+    layers = result.get("layers") if isinstance(result.get("layers"), dict) else {}
+    subject_by_id = {
+        str(oracle.get("id")): str(oracle.get("subject"))
+        for oracle in case.get("oracles") or []
+        if isinstance(oracle, dict) and oracle.get("id") and oracle.get("subject")
+    }
+    actual_by_id: dict[str, Any] = {}
+    rows: list[dict] = []
+    rows.extend(row for row in execution.get("assertions") or [] if isinstance(row, dict))
+    for layer in layers.values():
+        if isinstance(layer, dict):
+            rows.extend(row for row in layer.get("results") or [] if isinstance(row, dict))
+    rows.extend(row for row in acceptance.get("results") or [] if isinstance(row, dict))
+    for row in rows:
+        oid = str(row.get("v2_id") or row.get("id") or "")
+        if oid in subject_by_id and "actual" in row and row.get("actual") is not None:
+            actual_by_id[oid] = row["actual"]
+    ui_by_step: dict[int, dict] = {}
+    for observation in execution.get("observations") or []:
+        if not isinstance(observation, dict):
+            continue
+        step_index = observation.get("checkpoint_step")
+        if isinstance(step_index, int) and not isinstance(step_index, bool):
+            ui_by_step.setdefault(step_index, _ui_evidence_from_observation(observation))
+    evidence_by_step: dict[int, dict] = {}
+    for index, step in enumerate(case.get("steps") or []):
+        if not isinstance(step, dict) or "checkpoint" not in step:
+            continue
+        evidence: dict[str, Any] = {}
+        for oid, actual in actual_by_id.items():
+            _set_path(evidence, subject_by_id[oid], actual)
+        ui = ui_by_step.get(index) or {}
+        if ui and isinstance(evidence.get("ui"), (dict, type(None))):
+            merged = dict(evidence.get("ui") or {})
+            for key, value in ui.items():
+                merged.setdefault(key, value)
+            evidence["ui"] = merged
+        evidence_by_step[index] = evidence
+    return evidence_by_step
+
+
+def _case_without_checkpoint_wait(case: dict) -> dict:
+    """事后评估用:证据静态不变,清零 wait.timeout_s,避免 poll 空等到超时。"""
+    steps: list[dict] = []
+    for step in case.get("steps") or []:
+        if isinstance(step, dict) and isinstance(step.get("checkpoint"), dict) \
+                and isinstance(step["checkpoint"].get("wait"), dict):
+            wait = {**step["checkpoint"]["wait"], "timeout_s": 0}
+            step = {**step, "checkpoint": {**step["checkpoint"], "wait": wait}}
+        steps.append(step)
+    return {**case, "steps": steps}
+
+
+def attach_step_checkpoints(case: dict, result: dict) -> dict | None:
+    """新链路:按 case 里每个 step 的 checkpoint 评估,返回汇总(不修改传入的 result)。
+
+    用例没有任何 checkpoint 时返回 None(旧行为不变)。调用方已预先评估过
+    (``result["step_checkpoints"]``)则直接复用。
+    """
+    if not has_checkpoints(case):
+        return None
+    existing = result.get("step_checkpoints")
+    if isinstance(existing, dict):
+        return existing
+    evidence_by_step = checkpoint_step_evidence(case, result)
+    oracles = case.get("oracles") or []
+    evaluated: list[dict] = []
+    for index, step in enumerate(case.get("steps") or []):
+        if not isinstance(step, dict) or "checkpoint" not in step:
+            continue
+        single = _case_without_checkpoint_wait({"steps": [step], "oracles": oracles})
+        summary = evaluate_checkpoints(single, evidence_supplier=evidence_by_step.get(index, {}))
+        for item in summary.get("steps") or []:
+            evaluated.append({**item, "step_index": index})
+    failed = [item["step_index"] for item in evaluated if item["status"] == "FAILED"]
+    inconclusive = [item["step_index"] for item in evaluated if item["status"] == "INCONCLUSIVE"]
+    if not evaluated:
+        status = "SKIPPED"
+    elif failed:
+        status = "FAILED"
+    elif inconclusive:
+        status = "INCONCLUSIVE"
+    else:
+        status = "PASSED"
+    return {
+        "schema_version": 1,
+        "evaluated": len(evaluated),
+        "status": status,
+        "passed": status in {"PASSED", "SKIPPED"},
+        "failed": failed,
+        "inconclusive": inconclusive,
+        "steps": evaluated,
+    }
+
+
 def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
                    confirmations: dict | None = None,
                    evidence: dict | None = None) -> dict:
@@ -378,6 +637,23 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         failed_lines = [row["line"] for row in manual["rows"] if row["status"] == "FAILED"]
         gate = {**gate, "verdict": "FAIL",
                 "reason": "人工确认失败: " + "；".join(failed_lines)}
+    # 每步 checkpoint:新链路不再只有 run_batch 能评估;FAILED 直接推翻业务结论,
+    # 证据不足且原本为 PASS/PARTIAL_PASS 时降为 INCONCLUSIVE(缺失证据绝不当 PASS)。
+    step_checkpoints = attach_step_checkpoints(case, result)
+    if step_checkpoints is not None:
+        if step_checkpoints.get("status") == "FAILED":
+            gate = {**gate, "verdict": "FAIL",
+                    "reason": "步骤检查点未通过: step " + ", ".join(
+                        str(index) for index in step_checkpoints.get("failed") or [])}
+        elif (step_checkpoints.get("status") == "INCONCLUSIVE"
+              and str(gate.get("verdict") or "") in {"PASS", "PARTIAL_PASS"}):
+            gate = {**gate, "verdict": "INCONCLUSIVE",
+                    "reason": "步骤检查点证据不足: step " + ", ".join(
+                        str(index) for index in step_checkpoints.get("inconclusive") or [])}
+    # 故障层归因:只有真的失败/证据不足/环境错误才归因;PASS 与 DEFERRED/BLOCKED 不硬贴标签。
+    fault_layer = None
+    if str(gate.get("verdict") or "") in _FAULT_LAYER_VERDICTS:
+        fault_layer = classify_failure(fault_layer_evidence(result))
     unresolved = [row["line"] for row in ledger["rows"]
                   if row["status"] in {"manual", "unmatched"}
                   and row["line"] not in confirmed_lines]
@@ -428,6 +704,10 @@ def to_report_case(case: dict, result: dict, *, trace_rel: str = "",
         "manual_confirmations": manual,
         "evidence": run_evidence,
         "cleanup": dict(result["cleanup"]) if isinstance(result.get("cleanup"), dict) else None,
+        # 每步 checkpoint 评估汇总(仅声明了 checkpoint 的用例才有;否则 None)。
+        "step_checkpoints": step_checkpoints,
+        # 故障层归因(主故障层/证据链/置信度);非失败结论时为 None。
+        "fault_layer": fault_layer,
         # PRD 条目追溯:需求/规则/风险 ID 随报告走,run_quality 据此统计条目覆盖。
         "requirements": traceability_ids(case)["requirements"],
         # 用例声明的执行层(oracle.proof 推导):与 layers 实际执行对账。
