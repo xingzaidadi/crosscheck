@@ -65,13 +65,24 @@ OBSERVE_JS = r"""
   // 弹框控件优先:背景页控件很多时,固定截断 200 会把弹框里的"确定/取消/筛选"
   // 全部截掉,规划器只能看见背景同名按钮 → 误点背景或 BLOCKED。纯通用排序,
   // 与业务无关:可见弹框内的元素排前面,其余保持文档序(stable sort)。
+  // 分页控件同理:长列表(20 行表格≥100 个按钮/role 元素)会把文档末尾的分页
+  // 上一页/下一页按钮挤出 200 的上限 → 规划器看不到"下一页"只能 BLOCKED。
+  // 分页容器内的控件排在弹框之后、其余控件之前(弹框打开时仍以弹框为先)。
   const dialogRoots = queryDeep('[role="dialog"],dialog,.modal,.drawer').filter(visible);
+  const paginationRoots = queryDeep(
+    '[role="pagination"],[class*="pagination" i],[class*="pager" i],[class*="paging" i],' +
+    '[aria-label*="pagination" i],[aria-label*="分页"]').filter(visible);
   const inDialog = (e) => dialogRoots.some(root => root === e || root.contains(e));
+  const inPagination = (e) => paginationRoots.some(root => root === e || root.contains(e));
   const prioritizeDialog = (list) => list
     .map((e, order) => ({e, order, d: inDialog(e) ? 1 : 0}))
     .sort((a, b) => (b.d - a.d) || (a.order - b.order))
     .map(item => item.e);
-  const controls = prioritizeDialog(
+  const prioritizeControls = (list) => list
+    .map((e, order) => ({e, order, d: inDialog(e) ? 2 : (inPagination(e) ? 1 : 0)}))
+    .sort((a, b) => (b.d - a.d) || (a.order - b.order))
+    .map(item => item.e);
+  const controls = prioritizeControls(
       queryDeep('button,a,input,textarea,select,[role],[contenteditable="true"],summary,[tabindex]')
         .filter(visible))
     .slice(0, 200).map((e, index) => {

@@ -233,6 +233,27 @@ def test_recovery_candidates_include_pagination_only_for_pagination_labels(pagin
     assert not any("pagination" in name for name in plain_strategies), plain_strategies
 
 
+def test_observer_keeps_pagination_controls_under_control_cap():
+    """R3.1 真机实测:20 行表格+侧栏后可见控件 >200 个,文档末尾的分页按钮被
+    slice(0,200) 截掉 → 规划器看不到「下一页」。分页控件必须优先保留在观察结果里。"""
+    from core.ui_agent.observer import observe
+
+    filler = "\n".join(
+        f'<tr role="row"><td><button type="button" role="button">查看</button>'
+        f'<span role="button" tabindex="0">行{i}</span></td></tr>' for i in range(120)
+    )
+    html = f'<table role="grid"><tbody>{filler}</tbody></table>{PAGINATION_HTML}'
+    pw, browser, page = _page_content(html)
+    try:
+        observation = observe(page)
+        names = [item["name"] for item in semantic_map(observation)["controls"]]
+        assert "下一页" in names, (len(names), names[-10:])
+        assert "上一页" in names, (len(names), names[-10:])
+    finally:
+        browser.close()
+        pw.stop()
+
+
 def test_recovery_can_reach_pagination_candidate_within_attempt_budget(pagination_page):
     """通用 7 个候选全部落空时,分页候选仍须落在 attempts*3 的预算内被尝试。"""
     candidates = locator_candidates(pagination_page, "下一页")
