@@ -98,6 +98,32 @@ waiver:
 
 该片段必填字段与 `release-policy.yaml` 的 `waiver.requires`（`owner`、`reason`、`expires_version`）保持一致。
 
+### 5.1.1 机器可读文件与自动生效
+
+`release-gate` 读取的是 suite 目录下的 `release-waivers.yaml`（可用 `--waivers` 指定），结构与上节模板一一对应：
+
+```yaml
+current_version: "2026.12"        # 当前发布版本；--current-version 优先
+waivers:                          # append-only：只追加新记录，不改写旧记录
+  - waiver_id: "WV-YYYYMMDD-001"
+    owner: ""
+    reason: ""
+    expires_version: ""
+    granted_version: ""           # 可选；跨发布版本必须重新申请
+    scope: conditional
+    failed_dimensions: []
+    created_at: ""
+    original_verification_stamp: {}
+    signers:
+      - {role: test_architecture_owner, name: "", signed_at: ""}
+      - {role: release_manager, name: "", signed_at: ""}
+```
+
+- 仅 `conditional_dimensions` 可被 waiver，硬维度绝不生效；
+- `owner` / `reason` / `expires_version` 任一缺失、双签不齐、签署人为 AI、`current_version >= expires_version` 到期、`granted_version` 与当前版本不一致，整条 waiver 记为 rejected 不生效；
+- 生效只体现在报告追加的 `waived` 注解、`waived_dimensions` 与审计记录里；`original_verification_stamp` 与报告的 `quality_gate._verification_stamp` 原值不得改写；
+- 每次 `release-gate` 运行向 `release_gate_audit.jsonl` 追加一条哈希链审计记录（`seq` + `prev_hash` + `entry_hash`），`--verify-audit` 可校验链条完整性；审计文件只追加不改写，与 waiver 记录一并归档。
+
 ### 5.2 签名表
 
 | 角色 | 姓名 | 签署时间 | 备注 |

@@ -451,18 +451,23 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     review_gate.add_argument("--repo", default=".")
     review_gate.add_argument("--output")
     release_gate = sub.add_parser("release-gate", help="发布放行门禁 MVP：组装 quality_gate(observe)+manifest+review_gate+external_acceptance")
-    release_gate.add_argument("--suite", required=True)
+    release_gate.add_argument("--suite", default=None)
     release_gate.add_argument("--workspace", default="workspace")
     release_gate.add_argument("--repo", default=".")
     release_gate.add_argument("--base-ref", default="main")
     release_gate.add_argument("--policy", default=None)
     release_gate.add_argument("--manifest", default=None)
     release_gate.add_argument("--external", default=None)
+    release_gate.add_argument("--waivers", default=None)
+    release_gate.add_argument("--current-version", default="")
     release_gate.add_argument("--run-report")
     release_gate.add_argument("--asset-report")
     release_gate.add_argument("--reviewed-by", default="")
     release_gate.add_argument("--output")
     release_gate.add_argument("--markdown")
+    release_gate.add_argument("--audit", default=None)
+    release_gate.add_argument("--no-audit", action="store_true")
+    release_gate.add_argument("--verify-audit", default=None)
     rule_mine = sub.add_parser("rule-mine", help="从运行证据提炼 REVIEW.md 规则候选（默认只提议）")
     rule_mine.add_argument("--runs", required=True)
     rule_mine.add_argument("--handoffs")
@@ -812,8 +817,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "release-gate":
         return _run("scripts/release_gate.py", _forward(
             args, ["suite", "workspace", "repo", "base_ref", "policy", "manifest",
-                   "external", "run_report", "asset_report", "reviewed_by", "output",
-                   "markdown"]))
+                   "external", "waivers", "current_version", "run_report", "asset_report",
+                   "reviewed_by", "output", "markdown", "audit", "no_audit",
+                   "verify_audit"]))
     if args.command == "rule-mine":
         return _run("scripts/rule_mine.py", _forward(args, ["runs", "handoffs", "review",
                                                             "min_occurrences", "output", "apply"]))

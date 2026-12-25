@@ -1,0 +1,3 @@
+schema_version: 1
+suite_id: release-gate-smoke
+environment: ci

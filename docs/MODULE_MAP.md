@@ -162,8 +162,10 @@
 | `core/reconciler.py` | 核对器:接口返回 vs 数据库,当场对账。 | 类 2 |
 | `core/recorded_calls.py` | 已录制流量 → 用例实际调用过的接口(零业务、只读)。 | 函数 1 |
 | `core/registry.py` | 通用插件注册表(零业务):把框架的可插拔实现收口到**一处**,一处注册、一处查找。 | 函数 6 |
+| `core/release_audit.py` | Append-only audit trail for release-gate decisions (hash-chained JSONL). | 函数 4 |
 | `core/release_gate.py` | Release-gate MVP: aggregate existing building blocks into one release verdict. | 函数 4 |
 | `core/release_policy.py` | Release policy loader and validator (release-policy.yaml is the single source of truth). | 函数 9 |
+| `core/release_waiver.py` | Release waiver evaluation: auto-apply conditional-dimension waivers. | 函数 4 |
 | `core/remediation_generator.py` | Generate reviewable remediation tasks for blocked business test cases. | 函数 3 |
 | `core/remediation_review.py` | Review and safely promote remediation drafts into approved assets. | 函数 3 |
 | `core/report.py` | 测试报告(HTML,自包含)。把一次运行的四类证据串成一页: | 函数 1 |

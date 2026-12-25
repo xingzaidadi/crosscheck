@@ -42,6 +42,7 @@ from core.release_policy import (
     quality_gate_thresholds,
     validate_release_policy,
 )
+from core.release_waiver import WAIVER_FILENAME, evaluate_waivers
 from core.review_gate import build_review_gate
 from core.review_rules import read_base_review
 
@@ -292,7 +293,9 @@ def build_release_gate(suite_dir: str | Path, workspace: str | Path, *,
                        external_manifest: str | Path | None = None,
                        run_report: str | Path | None = None,
                        asset_report: str | Path | None = None,
-                       reviewed_by: str = "") -> dict[str, Any]:
+                       reviewed_by: str = "",
+                       waivers_path: str | Path | None = None,
+                       current_version: str = "") -> dict[str, Any]:
     suite_path = Path(suite_dir)
     workspace_path = Path(workspace)
     resolved = resolve_release_policy(repo=repo, base_ref=base_ref, policy_path=policy_path)
@@ -430,13 +433,30 @@ def build_release_gate(suite_dir: str | Path, workspace: str | Path, *,
         }
 
     hard_failed = [name for name in hard_names if dimensions[name]["status"] == "fail"]
-    conditional_pending = [name for name in conditional_names
-                           if dimensions[name]["status"] != "pass"]
+    conditional_pending_before_waiver = [name for name in conditional_names
+                                         if dimensions[name]["status"] != "pass"]
+
+    # 6) waiver 自动生效（仅 conditional；不改写原始 status，只追加 waived 注解）
+    waiver_file = Path(waivers_path) if waivers_path else suite_path / WAIVER_FILENAME
+    waiver_eval = evaluate_waivers(
+        policy, path=waiver_file, current_version=current_version,
+        dimension_status={name: dimensions[name]["status"] for name in conditional_names})
+    if waiver_eval["error"]:
+        warnings.append(f"{WAIVER_FILENAME} 不可解析，waiver 不生效: {waiver_eval['error']}")
+    waived_dimensions = list(waiver_eval["waived_dimensions"])
+    for name, info in (waiver_eval.get("waived_by") or {}).items():
+        if name in dimensions:
+            dimensions[name]["waived"] = dict(info)
+    conditional_pending = [name for name in conditional_pending_before_waiver
+                           if name not in waived_dimensions]
     if hard_failed:
+        verdict_before_waiver = "FAIL"
         verdict = "FAIL"
-    elif conditional_pending:
-        verdict = "CONDITIONAL_PASS"
+    elif conditional_pending_before_waiver:
+        verdict_before_waiver = "CONDITIONAL_PASS"
+        verdict = "CONDITIONAL_PASS" if conditional_pending else "PASS"
     else:
+        verdict_before_waiver = "PASS"
         verdict = "PASS"
 
     blockers: list[dict[str, Any]] = []
@@ -461,12 +481,16 @@ def build_release_gate(suite_dir: str | Path, workspace: str | Path, *,
         "suite_id": suite_id,
         "mode": mode,
         "verdict": verdict,
+        "verdict_before_waiver": verdict_before_waiver,
         "passed": passed,
         "enforced_block": enforced_block,
         "would_block": would_block,
         "blockers": blockers,
         "hard_failed": hard_failed,
         "conditional_pending": conditional_pending,
+        "conditional_pending_before_waiver": conditional_pending_before_waiver,
+        "waived_dimensions": waived_dimensions,
+        "waivers": waiver_eval,
         "partial_pass_count": partial_count,
         "dimensions": dimensions,
         "warnings": warnings,
@@ -508,12 +532,18 @@ def _policy_failure_report(resolved: dict[str, Any], *, reviewed_by: str,
         "suite_id": _suite_id_from_disk(suite_path),
         "mode": "enforce",
         "verdict": "FAIL",
+        "verdict_before_waiver": "FAIL",
         "passed": False,
         "enforced_block": True,
         "would_block": [],
         "blockers": [blocker],
         "hard_failed": ["evidence_integrity"],
         "conditional_pending": [],
+        "conditional_pending_before_waiver": [],
+        "waived_dimensions": [],
+        "waivers": {"present": False, "source": "", "error": "", "current_version": "",
+                    "applied": [], "rejected": [], "unused": [],
+                    "waived_dimensions": [], "waived_by": {}},
         "partial_pass_count": 0,
         "dimensions": {"evidence_integrity": {"kind": "hard", "status": "fail",
                                               "blockers": [blocker]}},
@@ -572,6 +602,28 @@ def render_markdown(report: dict[str, Any]) -> str:
     if report.get("conditional_pending"):
         lines.extend(["", "## 仍待签认证据的 conditional 维度", ""])
         lines.extend(f"- {name}" for name in report["conditional_pending"])
+    waivers = report.get("waivers") if isinstance(report.get("waivers"), dict) else {}
+    applied = waivers.get("applied") or []
+    rejected = waivers.get("rejected") or []
+    unused = waivers.get("unused") or []
+    if applied or rejected or unused or waivers.get("error"):
+        lines.extend(["", "## Waiver（仅 conditional 维度；不改写原始判定字段）", ""])
+        if waivers.get("error"):
+            lines.append(f"- waiver 文件不可用：{waivers.get('error')}")
+        before = report.get("verdict_before_waiver")
+        if before and before != report.get("verdict"):
+            lines.append(f"- 判定变化：{before} → {report.get('verdict')}")
+        for item in applied:
+            dims = ", ".join(item.get("applied_dimensions") or [])
+            lines.append(f"- 生效 **{item.get('waiver_id')}**（owner={item.get('owner')}，"
+                         f"expires_version={item.get('expires_version')}）：{dims}；"
+                         f"理由：{item.get('reason')}")
+        for item in rejected:
+            lines.append(f"- 被拒 **{item.get('waiver_id')}**："
+                         f"{'; '.join(item.get('reasons') or [])}")
+        for item in unused:
+            lines.append(f"- 未使用 **{item.get('waiver_id')}**："
+                         f"{'; '.join(item.get('reasons') or [])}")
     if report.get("warnings"):
         lines.extend(["", "## 告警", ""])
         lines.extend(f"- {warning}" for warning in report["warnings"])
