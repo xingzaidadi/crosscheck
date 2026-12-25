@@ -72,9 +72,35 @@ python scripts/release_gate.py --verify-audit workspace/suites/<suite-id>/report
 
 `quality_gate` 组件本身抛异常时不吞成通过：标 `quality_gate_unavailable` 到 `functional` / `cross_layer` / `stability` 三个维度并记入 `warnings`。
 
-conditional 维度（`gate.conditional_dimensions`）：`business_oracle_signoff`、`non_functional`、`release_engineering`、`defect_acceptance`、`compatibility_resilience_migration`、`uat`。默认 `pending`，不会硬拦截；需在 `release-evidence.yaml` 的 `dimensions.<name>` 声明 `{status: pass|passed|signed|approved, evidence: <非空>}` 才记为 `pass`（标量写法视为 `{status: <值>, evidence: "declared"}`），或者由有效 waiver 覆盖（见下节）。
+conditional 维度（`gate.conditional_dimensions`）：`business_oracle_signoff`、`non_functional`、`release_engineering`、`defect_acceptance`、`compatibility_resilience_migration`、`uat`。默认 `pending`，不会硬拦截；需在 `release-evidence.yaml` 的 `dimensions.<name>` 声明 `{status: pass|passed|signed|approved, evidence: <非空>}` 才记为 `pass`（标量写法视为 `{status: <值>, evidence: "declared"}`），或者由有效 waiver 覆盖（见下节）。推荐用签认工具写回而不是手写（见「conditional 维度签认」）。
 
 策略里声明了 `release-gate` 未支持的硬维度名时，该维度记 `dimension_not_supported` blocker（不静默放行）。
+
+## conditional 维度签认（release-signoff）
+
+不需要手写 `release-evidence.yaml` 的 `dimensions`：签认工具会校验输入、写回签认字段并自动重算 `manifest_hash`。
+
+```bash
+python crosscheck_cli.py release-signoff \
+  --manifest examples/release-gate-smoke/release-evidence.yaml \
+  --dimension uat --status signed \
+  --evidence "docs/uat/2026-12-uat-report.pdf" \
+  --signed-by "张三" --note "UAT 已由业务方确认"
+```
+
+等价脚本：`python scripts/release_signoff.py --manifest ... --dimension ... --status ... --evidence ... --signed-by ...`（`core/release_signoff.py::signoff_manifest` 为机制层）。
+
+| 参数 | 说明 |
+|---|---|
+| `--manifest` | 必填，`release-evidence.yaml` 路径（需已有 `feature_id` 与非空 `required_cases`） |
+| `--dimension` | 必填，必须属于 `gate.conditional_dimensions`；硬维度/未知维度直接拒绝（退出码 `2`） |
+| `--status` | `pass` / `passed` / `signed` / `approved`，默认 `signed`（与 `CONDITIONAL_PASS_STATUSES` 同源） |
+| `--evidence` | 必填且非空（报告路径 / SHA-256 / 链接） |
+| `--signed-by` | 必填；具体人类负责人。AI 名称被拒绝（与 waiver 同口径，`looks_like_ai`） |
+| `--note` / `--signed-at` | 可选备注 / 签认时间（ISO 8601，缺省当前 UTC） |
+| `--dry-run` | 只计算不写回文件 |
+
+写回规则：已有 `manifest_hash` 与内容不一致时拒绝签认（不在被动过的清单上背书）；写回时去掉旧 hash 并以 `core.manifest.freeze_manifest` 重算，签认后 `verify_manifest` 必须通过。签认后的条目形态 `{status, evidence, signed_by, signed_at, note?}` 被 `release-gate` 直接判定为 `dimensions.<name>.status = pass`，该维度不再出现在 `conditional_pending`。模板见 `docs/release-evidence-signoff.template.yaml`。回归：`tests/test_release_signoff.py`。
 
 ## waiver 自动生效（仅 conditional 维度）
 
@@ -143,7 +169,7 @@ Fail-closed：策略缺失、不可读、YAML 非法、`validate_release_policy`
 
 ## 当前局限
 
-- conditional 维度的「签认通过」仍通过 `release-evidence.yaml` 的 `dimensions` 声明，没有单独的签认工具；waiver 记录本身已做必填字段/双签/AI 禁签/到期与跨版本校验并写入报告与审计。
+- conditional 维度的「签认通过」用 `crosscheck release-signoff` / `scripts/release_signoff.py` 写回 `dimensions` 并重算 `manifest_hash`（只认人工负责人，AI 禁签；硬维度不可签认）；签认本身仍要求真实证据引用，`release-gate` 只校验声明字段与哈希，不判断证据内容是否充分。waiver 记录本身已做必填字段/双签/AI 禁签/到期与跨版本校验并写入报告与审计。
 - 外部验收、长稳 soak、双签仍需真实外部证据；`release-gate` 只校验证据格式与门禁规则，不代表已获得外部通过。
-- CI 中目前是 observe 阶段（冒烟夹具 + 基线 `main` 尚无 `release-policy.yaml`）；把 `release-policy.yaml` 合入 `main`、由测试架构负责人 + 发布经理双签切 `enforce` 属于人工治理动作，不在代码里自动完成。
-- 回归：`tests/test_p3_1_release_gate.py`、`tests/test_p3_3_release_gate_enforce.py`。
+- CI 中目前是 observe 阶段（冒烟夹具 + 基线 `main` 尚无 `release-policy.yaml`）；把 `release-policy.yaml` 合入 `main`、由测试架构负责人 + 发布经理双签切 `enforce` 属于人工治理动作，不在代码里自动完成。切 `enforce` 前硬维度必须真实通过（当前冒烟夹具会以退出码 `2` 阻断），否则 CI 会直接变红。
+- 回归：`tests/test_p3_1_release_gate.py`、`tests/test_p3_3_release_gate_enforce.py`、`tests/test_release_signoff.py`。

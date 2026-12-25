@@ -283,6 +283,13 @@ def test_workspace_cleanup_contracts_config_shape():
                    for token in ("${run}", "${case_id}")), contract
         # 真实表名必须是 schema.table 形式(只读探测 project_test.* 后落盘)
         assert all("." in str(table) for table in contract["allowed_tables"]), contract
+        # 可选清理方式声明(W3/W4 透传到 cleanup):类型不对会被静默忽略,这里显式锁住
+        if "db_delete" in contract:
+            assert isinstance(contract["db_delete"], bool), contract
+        if "max_rows" in contract:
+            assert (isinstance(contract["max_rows"], int)
+                    and not isinstance(contract["max_rows"], bool)
+                    and contract["max_rows"] > 0), contract
 
     profile = PageProfile.load(profile_path)
     assert profile.cleanup_contracts(), "profile 必须引用 cleanup 契约"

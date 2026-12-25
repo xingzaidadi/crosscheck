@@ -1,0 +1,44 @@
+# release-evidence.yaml 模板（含 conditional 维度签认字段，P3-2）
+#
+# 不要手写 dimensions：用签认 CLI 写回，它会校验必填项、自动重算 manifest_hash：
+#
+#   python crosscheck_cli.py release-signoff \
+#     --manifest examples/release-gate-smoke/release-evidence.yaml \
+#     --dimension uat --status signed \
+#     --evidence "docs/uat/2026-12-uat-report.pdf" \
+#     --signed-by "张三" --note "UAT 已由业务方确认"
+#
+# 规则（见 docs/RELEASE_GATE.md 与 docs/RELEASE_POLICY_GOVERNANCE.md）：
+#   - dimension 必须属于 gate.conditional_dimensions：
+#     business_oracle_signoff / non_functional / release_engineering /
+#     defect_acceptance / compatibility_resilience_migration / uat；
+#     硬维度（traceability/functional/cross_layer/stability/external/evidence_integrity）
+#     不可签认，只能由真实证据通过；
+#   - status 必须属于 {pass, passed, signed, approved}；
+#   - evidence 非空（报告路径 / SHA-256 / 链接），签认人 signed_by 必须是具体人类负责人，
+#     AI 名称会被拒绝（AI 只做 advisory_only）；
+#   - 已有 manifest_hash 与内容不一致时拒绝签认；写回时去掉旧 hash 并用
+#     core.manifest.freeze_manifest 重算，签认前后 manifest_hash 变化可审计；
+#   - --dry-run 只计算不落盘；signed_at 缺省当前 UTC（ISO 8601），可显式 --signed-at 指定。
+#
+# manifest_hash 由 release-signoff / freeze_manifest 自动生成，不要手写；
+# 缺失时 release-gate 只在内存冻结（frozen=true），不改写原文件。
+
+feature_id: "REPLACE-WITH-FEATURE-ID"
+required_cases:
+  - "REPLACE-WITH-CASE-ID"
+
+# 以下为签认器写回后的字段形态（示例，实际以 CLI 输出为准）：
+dimensions:
+  business_oracle_signoff:
+    status: signed
+    evidence: "REPLACE: 业务 Oracle 签认证据（文档/报告路径或 SHA-256）"
+    signed_by: "REPLACE: 业务负责人姓名"
+    signed_at: "2026-01-01T00:00:00Z"
+    note: "REPLACE: 可选备注"
+  non_functional:
+    status: approved
+    evidence: "REPLACE: 性能/安全/兼容性测试报告路径或 SHA-256"
+    signed_by: "REPLACE: 质量负责人姓名"
+    signed_at: "2026-01-01T00:00:00Z"
+  # 其余 conditional 维度未签认时保持 pending：可省略该键，或写 {}。
