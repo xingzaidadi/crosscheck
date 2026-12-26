@@ -1,0 +1,11 @@
+type: count_equals
+title: 数量/合计断言
+description: 目标集合(表行/列表项)按条件过滤后的条数等于期望值;默认 DB 权威。
+required: [target, expect]
+optional: [evidence, authority, corroborate, strict, provenance, source]
+defaults:
+  authority: db
+  corroborate: []
+  strict: true
+layers:
+  db: {operator: equals, evidence_required: [sql]}

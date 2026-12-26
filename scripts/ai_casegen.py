@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from core.ai_casegen import draft_case_with_ai  # noqa: E402
 from core.case_source import read_cases  # noqa: E402
 from core.casegen import PageProfile, generate_all  # noqa: E402
-from core.llm_compile import openai_compatible_llm  # noqa: E402
+from core.llm_compile import llm_from_env  # noqa: E402
 from core.provenance import git_commit  # noqa: E402
 
 
@@ -100,8 +100,9 @@ def main() -> int:
     llm = None
     model = args.model
     if args.llm:
-        llm = lambda messages: openai_compatible_llm(messages, model=args.model)  # noqa: E731
-        model = args.model or __import__("os").environ.get("VTA_LLM_MODEL", "")
+        llm = lambda messages: llm_from_env(messages, model=args.model)  # noqa: E731
+        model = (args.model or __import__("os").environ.get("VTA_LLM_MODEL", "")
+                 or __import__("os").environ.get("ANTHROPIC_MODEL", ""))
     summary = run(args.cases, args.profile, args.out, llm=llm, model=model, only=args.only)
     if not args.quiet:
         print(json.dumps({key: summary[key] for key in

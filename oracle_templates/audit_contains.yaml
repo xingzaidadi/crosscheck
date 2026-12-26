@@ -1,0 +1,11 @@
+type: audit_contains
+title: 审计日志断言
+description: 审计/操作日志中包含期望事件文案;默认仅作辅助证据(strict=false)。
+required: [source, expect]
+optional: [evidence, authority, corroborate, strict, provenance]
+defaults:
+  authority: log
+  corroborate: []
+  strict: false
+layers:
+  log: {operator: contains, evidence_required: [log]}

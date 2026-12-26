@@ -1,0 +1,12 @@
+type: relation_exists
+title: 关联关系存在断言
+description: 关联对象(子表行/引用字段)存在且满足期望;默认 DB 权威。
+required: [target]
+optional: [expect, evidence, authority, corroborate, strict, provenance, source]
+defaults:
+  authority: db
+  corroborate: []
+  strict: true
+  expect: true
+layers:
+  db: {operator: exists, evidence_required: [sql]}

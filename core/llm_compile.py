@@ -172,20 +172,121 @@ def compile_case_with_llm(raw, base_url: str, llm=None) -> tuple[dict, list[dict
     return result["case"], result["case"]["issues"], audit
 
 
-def openai_compatible_llm(messages: list[dict], *, base_url: str = "", api_key: str = "",
-                          model: str = "", timeout: float = 60) -> str:
-    """OpenAI 兼容 /chat/completions 适配器;未配置地址/模型时明确拒绝,不发请求。"""
-    base = (base_url or os.environ.get("VTA_LLM_BASE_URL", "")).strip().rstrip("/")
-    key = api_key or os.environ.get("VTA_LLM_API_KEY", "")
-    name = model or os.environ.get("VTA_LLM_MODEL", "")
-    if not base or not name:
-        raise RuntimeError("未配置 VTA_LLM_BASE_URL / VTA_LLM_MODEL,LLM 编译 pass 保持关闭")
-    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-    body = json.dumps({"model": name, "messages": messages, "temperature": 0}).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+def _parse_custom_headers(raw: str) -> dict[str, str]:
+    """ANTHROPIC_CUSTOM_HEADERS:每行 `Name: Value` → 请求头字典(空行/无冒号行忽略)。"""
+    out: dict[str, str] = {}
+    for line in str(raw or "").splitlines():
+        name, sep, value = line.partition(":")
+        name, value = name.strip(), value.strip()
+        if sep and name and value:
+            out[name] = value
+    return out
+
+
+def resolve_llm_config(env: dict | None = None, *, base_url: str = "", api_key: str = "",
+                       auth_token: str = "", model: str = "",
+                       custom_headers: dict | None = None) -> dict:
+    """统一 LLM 配置解析:显式参数 > VTA_LLM_* > ANTHROPIC_*,端点统一 /v1/messages。
+
+    优先级(方案 2.3):
+      base   : 参数 → VTA_LLM_BASE_URL → ANTHROPIC_BASE_URL
+      model  : 参数 → VTA_LLM_MODEL → ANTHROPIC_MODEL → ANTHROPIC_CUSTOM_MODEL_OPTION
+      auth   : 参数 auth_token → VTA_LLM_AUTH_TOKEN → VTA_LLM_API_KEY(旧行为,按 Bearer)
+               → ANTHROPIC_AUTH_TOKEN(Authorization: Bearer)
+               否则 参数 api_key → ANTHROPIC_API_KEY(x-api-key)
+      headers: ANTHROPIC_CUSTOM_HEADERS,再被显式 custom_headers 覆盖
+    """
+    source = os.environ if env is None else env
+
+    def _get(key: str) -> str:
+        return str(source.get(key) or "").strip()
+
+    base = (base_url or _get("VTA_LLM_BASE_URL") or _get("ANTHROPIC_BASE_URL")).strip().rstrip("/")
+    name = (model or _get("VTA_LLM_MODEL") or _get("ANTHROPIC_MODEL")
+            or _get("ANTHROPIC_CUSTOM_MODEL_OPTION"))
+    token = auth_token or _get("VTA_LLM_AUTH_TOKEN") or _get("VTA_LLM_API_KEY") \
+        or _get("ANTHROPIC_AUTH_TOKEN")
+    key = api_key or ("" if token else _get("ANTHROPIC_API_KEY"))
+    headers = _parse_custom_headers(_get("ANTHROPIC_CUSTOM_HEADERS"))
+    if custom_headers:
+        headers.update({str(k): str(v) for k, v in custom_headers.items()})
+    endpoint = ""
+    if base:
+        if base.endswith("/v1/messages"):
+            endpoint = base
+        elif base.endswith("/v1"):
+            endpoint = f"{base}/messages"
+        else:
+            endpoint = f"{base}/v1/messages"
+    return {"base_url": base, "endpoint": endpoint, "model": name,
+            "auth_token": token, "api_key": key, "custom_headers": headers,
+            "configured": bool(endpoint and name)}
+
+
+def _anthropic_payload(messages: list[dict], model: str, max_tokens: int) -> dict:
+    """把 system 消息抽到顶层 system 字段,其余按 user/assistant 原样传给 /v1/messages。"""
+    system_parts: list[str] = []
+    chat: list[dict] = []
+    for message in messages or []:
+        role = str(message.get("role") or "user")
+        content = message.get("content")
+        if role == "system":
+            if content:
+                system_parts.append(str(content))
+            continue
+        chat.append({"role": "assistant" if role == "assistant" else "user",
+                     "content": content})
+    payload: dict = {"model": model, "max_tokens": int(max_tokens), "messages": chat}
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+    return payload
+
+
+def _extract_text(payload: dict) -> str:
+    """解析 /v1/messages 响应:content[].text 拼接;兼容 choices[0].message.content。"""
+    blocks = payload.get("content")
+    if isinstance(blocks, list):
+        texts = [str(block.get("text") or "") for block in blocks
+                 if isinstance(block, dict) and block.get("type", "text") == "text"]
+        if texts:
+            return "".join(texts)
+    choices = payload.get("choices")
+    if isinstance(choices, list) and choices:
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if isinstance(message, dict):
+            return str(message.get("content") or "")
+    return ""
+
+
+def llm_from_env(messages: list[dict], *, base_url: str = "", api_key: str = "",
+                 auth_token: str = "", model: str = "", custom_headers: dict | None = None,
+                 timeout: float = 60, max_tokens: int = 1024, env: dict | None = None) -> str:
+    """统一 LLM 适配器:复用当前环境 Claude(ANTHROPIC_*),端点 /v1/messages。
+
+    未配置地址/模型时明确拒绝,不发请求(上层降级到确定性规则)。
+    """
+    config = resolve_llm_config(env, base_url=base_url, api_key=api_key,
+                                auth_token=auth_token, model=model,
+                                custom_headers=custom_headers)
+    if not config["configured"]:
+        raise RuntimeError(
+            "未配置 LLM(需要 ANTHROPIC_BASE_URL/ANTHROPIC_MODEL 或 VTA_LLM_BASE_URL/VTA_LLM_MODEL),"
+            "LLM 编译 pass 保持关闭")
+    headers = {"content-type": "application/json", "anthropic-version": "2023-06-01"}
+    if config["auth_token"]:
+        headers["Authorization"] = f"Bearer {config['auth_token']}"
+    elif config["api_key"]:
+        headers["x-api-key"] = config["api_key"]
+    headers.update(config["custom_headers"])
+    body = json.dumps(_anthropic_payload(messages, config["model"], max_tokens)).encode("utf-8")
+    request = urllib.request.Request(config["endpoint"], data=body, headers=headers, method="POST")
     with urllib.request.urlopen(request, timeout=timeout) as response:
         payload = json.loads(response.read().decode("utf-8"))
-    return payload["choices"][0]["message"]["content"]
+    return _extract_text(payload)
+
+
+def openai_compatible_llm(messages: list[dict], *, base_url: str = "", api_key: str = "",
+                          model: str = "", timeout: float = 60) -> str:
+    """兼容旧名:已按方案 2.3 统一到 /v1/messages(ANTHROPIC_* 回退)。新代码请用 llm_from_env。"""
+    return llm_from_env(messages, base_url=base_url, api_key=api_key, model=model,
+                        timeout=timeout)

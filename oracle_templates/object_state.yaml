@@ -1,0 +1,13 @@
+type: object_state
+title: 对象状态断言
+description: 目标对象(表行/接口字段/页面字段)的某字段等于期望值;默认 DB 权威、API 佐证。
+required: [target, expect]
+optional: [evidence, authority, corroborate, strict, provenance, source, api_field]
+defaults:
+  authority: db
+  corroborate: [api]
+  strict: true
+layers:
+  db: {operator: equals, evidence_required: [sql]}
+  api: {operator: equals, evidence_required: [api_call]}
+  ui: {operator: equals, evidence_required: [screenshot, dom]}

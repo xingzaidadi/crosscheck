@@ -239,7 +239,7 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     compile_case.add_argument("--source", action="append", default=[],
                               help="前端源码路径(可重复):抽出选择器绑定并写进编译步骤")
     compile_case.add_argument("--llm", action="store_true",
-                              help="启用 LLM 编译 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
+                              help="启用 LLM 编译 pass(默认复用环境 Claude:ANTHROPIC_BASE_URL/ANTHROPIC_MODEL;VTA_LLM_* 可显式覆盖)")
     compile_case.add_argument("--proposals", help="人工复核后的提案文件,离线应用")
 
     case_gen = sub.add_parser("case-gen", help="散文用例 → 工具可执行的 v2 结构化用例(PageProfile 驱动)")
@@ -303,7 +303,7 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     ai_casegen.add_argument("--out", required=True)
     ai_casegen.add_argument("--only")
     ai_casegen.add_argument("--llm", action="store_true",
-                            help="启用 LLM 起草 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
+                            help="启用 LLM 起草 pass(默认复用环境 Claude:ANTHROPIC_BASE_URL/ANTHROPIC_MODEL;VTA_LLM_* 可显式覆盖)")
     ai_casegen.add_argument("--model", default="")
     ai_casegen.add_argument("--quiet", action="store_true")
 

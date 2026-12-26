@@ -25,7 +25,7 @@ from core.expectation_ledger import (  # noqa: E402
     build_expectation_ledger,
 )
 from core.llm_compile import (  # noqa: E402
-    apply_proposals, compile_case_with_llm, openai_compatible_llm)
+    apply_proposals, compile_case_with_llm, llm_from_env)
 
 
 def run(cases_file: Path, url: str, out: Path, cases_out: Path,
@@ -140,7 +140,7 @@ def main() -> int:
     parser.add_argument("--schema", action="store_true", help="打印 v2 合同 JSON Schema 后退出")
     parser.add_argument("--validate", help="校验已编译合同(.json/.yaml)后退出")
     parser.add_argument("--llm", action="store_true",
-                        help="启用 LLM 编译 pass(读取 VTA_LLM_BASE_URL/VTA_LLM_API_KEY/VTA_LLM_MODEL)")
+                        help="启用 LLM 编译 pass(默认复用环境 Claude:ANTHROPIC_BASE_URL/ANTHROPIC_MODEL;VTA_LLM_* 可显式覆盖)")
     parser.add_argument("--proposals", help="人工复核后的提案文件,离线应用")
     parser.add_argument("--source", action="append", default=[],
                         help="前端源码路径(可重复):抽出选择器绑定并写进编译步骤")
@@ -160,7 +160,7 @@ def main() -> int:
         parser.error("--cases 与 --url 必填(除非使用 --schema / --validate)")
 
     workspace = Path(args.workspace).resolve()
-    llm = openai_compatible_llm if args.llm else None
+    llm = llm_from_env if args.llm else None
     proposals = _load_proposals(Path(args.proposals).resolve()) if args.proposals else None
     report = run(Path(args.cases).resolve(), args.url,
                  Path(args.out).resolve() if args.out else workspace / "reports" / "case-compile",

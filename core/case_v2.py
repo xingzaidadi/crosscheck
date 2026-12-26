@@ -153,6 +153,10 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
     if "steps" in case:
         errors.extend(_validate_steps(case.get("steps"), oracle_ids=seen))
     errors.extend(_validate_pass_policy(case))
+    if case.get("business_oracles") is not None:
+        from core.business_oracle import validate_business_oracles
+
+        errors.extend(validate_business_oracles(case))
     return errors
 
 

@@ -1,0 +1,14 @@
+type: eventual_consistency
+title: 最终一致性断言
+description: 异步流程在等待窗口内收敛到期望状态;超时视为业务期望未满足(FAILED)。
+required: [target, expect]
+optional: [timeout_s, interval_s, evidence, authority, corroborate, strict, provenance, source]
+defaults:
+  authority: db
+  corroborate: [api]
+  strict: true
+  timeout_s: 10
+  interval_s: 1
+layers:
+  db: {operator: equals, evidence_required: [sql]}
+  api: {operator: equals, evidence_required: [api_call]}

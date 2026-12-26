@@ -1,0 +1,12 @@
+type: amount_equals
+title: 金额/数值一致断言
+description: 两侧取值(如接口返回值与 DB 落库值)在容差内相等;默认 DB 权威、API 佐证。
+required: [left, right]
+optional: [tolerance, evidence, authority, corroborate, strict, provenance, source]
+defaults:
+  authority: db
+  corroborate: [api]
+  strict: true
+  tolerance: 0.01
+layers:
+  compare: {operator: approx_equals, evidence_required: [api_call, sql]}
