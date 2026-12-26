@@ -58,6 +58,9 @@ def review_case(case: dict[str, Any], *, decision: str, reviewer: str = "",
             "note": str(note or ""),
         })
         approval.pop("content_hash", None)
+    # 三.3 三方合并留下的过期标记:重新人工复核后清除
+    for stale_key in ("stale", "current_hash", "previous_status"):
+        approval.pop(stale_key, None)
     result["approval"] = approval
     return result
 

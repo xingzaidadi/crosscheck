@@ -22,13 +22,22 @@ import re
 from pathlib import Path
 from typing import Any
 
-# 导出表头(列顺序即 xlsx 列顺序)。前 18 列是结构化复核列;末尾 4 列是与
+from core.case_v2 import content_hash
+from core.clarification_lists import extract_items
+from core.evidence_model import evidence_required_for
+from core.suite_sequence import _step_references, sequence_step_id
+
+# 导出表头(列顺序即 xlsx 列顺序)。前段是结构化复核列;末尾 4 列是与
 # core.case_source 导入器对齐的原文字段列。
+# 三.3 补全:item_index(行内序号,合并时按它对齐)与 case 级语义/审批字段
+# (scenario_type / preconditions / evidence_required / fail_policy /
+# clarifications / approval_* / content_hash / version)每行重复填充。
 COLUMNS: tuple[str, ...] = (
     "case_id",
     "title",
     "section",
     "step_index",
+    "item_index",
     "action",
     "target",
     "value",
@@ -43,6 +52,16 @@ COLUMNS: tuple[str, ...] = (
     "open_question",
     "issue_code",
     "issue_message",
+    "scenario_type",
+    "preconditions",
+    "evidence_required",
+    "fail_policy",
+    "clarifications",
+    "approval_status",
+    "approval_reviewer",
+    "approval_hash",
+    "content_hash",
+    "version",
     # 以下列名与 core.case_source.COLUMN_MAP 对齐,导出表可被现有导入器再读入
     "risk",
     "steps",
@@ -160,6 +179,80 @@ def _issue_parts(issue: Any) -> tuple[str, str, list[Any]]:
     return "", _text(issue).strip(), [issue]
 
 
+# ── case 级语义字段(导出与三方合并共用同一口径) ─────────────────────
+
+def scenario_type_text(case: dict) -> str:
+    """场景类型:显式 scenario_type 优先,否则回退 intent.scenario。"""
+    value = _text(case.get("scenario_type")).strip()
+    if value:
+        return value
+    intent = case.get("intent")
+    if isinstance(intent, dict):
+        return _text(intent.get("scenario")).strip()
+    return ""
+
+
+def preconditions_text(case: dict) -> str:
+    """前置条件:列表逐项一行,其它按文本原样。"""
+    raw = case.get("preconditions")
+    if isinstance(raw, (list, tuple)):
+        return "\n".join(_text(item).strip() for item in raw if _text(item).strip())
+    return _text(raw).strip()
+
+
+def evidence_required_text(case: dict) -> str:
+    """必需证据:case 级 evidence.required / evidence_required + oracle 派生,去重保序。"""
+    names: list[str] = []
+
+    def _add(values: Any) -> None:
+        if isinstance(values, (list, tuple)):
+            for item in values:
+                name = _text(item).strip()
+                if name and name not in names:
+                    names.append(name)
+
+    evidence = case.get("evidence")
+    if isinstance(evidence, dict):
+        _add(evidence.get("required"))
+    _add(case.get("evidence_required"))
+    oracles = case.get("oracles")
+    if isinstance(oracles, list):
+        for oracle in oracles:
+            if isinstance(oracle, dict):
+                _add(evidence_required_for(oracle))
+    return ",".join(names)
+
+
+def fail_policy_text(case: dict) -> str:
+    return _text(case.get("fail_policy")).strip()
+
+
+def clarifications_text(case: dict) -> str:
+    """澄清清单:结构化条目导出为 JSON(合并时可回写),否则回退原文。"""
+    items = extract_items(case)
+    if items:
+        return json.dumps(items, ensure_ascii=False, sort_keys=True)
+    for key in ("clarifications", "clarification_list"):
+        raw = case.get(key)
+        if raw:
+            return _text(raw).strip()
+    return ""
+
+
+def version_text(case: dict) -> str:
+    value = _text(case.get("version")).strip()
+    if value:
+        return value
+    return _text(case.get("schema_version")).strip()
+
+
+def _case_content_hash(case: dict) -> str:
+    try:
+        return content_hash(case)
+    except (TypeError, ValueError, AttributeError):
+        return ""
+
+
 # ── flatten_case ──────────────────────────────────────────────────────
 
 def _base_row(case: dict, source: dict) -> dict[str, str]:
@@ -171,6 +264,17 @@ def _base_row(case: dict, source: dict) -> dict[str, str]:
     row["steps"] = _text(source.get("steps")).strip()
     row["expected"] = _text(source.get("expected")).strip()
     row["module"] = _text(source.get("module")).strip()
+    row["scenario_type"] = scenario_type_text(case)
+    row["preconditions"] = preconditions_text(case)
+    row["evidence_required"] = evidence_required_text(case)
+    row["fail_policy"] = fail_policy_text(case)
+    row["clarifications"] = clarifications_text(case)
+    row["version"] = version_text(case)
+    row["content_hash"] = _case_content_hash(case)
+    approval = case.get("approval") if isinstance(case.get("approval"), dict) else {}
+    row["approval_status"] = _text(approval.get("status")).strip()
+    row["approval_reviewer"] = _text(approval.get("reviewer")).strip()
+    row["approval_hash"] = _text(approval.get("content_hash")).strip()
     return row
 
 
@@ -192,6 +296,7 @@ def flatten_case(case: dict) -> list[dict[str, str]]:
         row = dict(base)
         row["section"] = _SECTION_STEP
         row["step_index"] = str(index)
+        row["item_index"] = str(index)
         if isinstance(step, dict):
             row["action"] = _text(step.get("action")).strip()
             row["target"] = _text(step.get("target")).strip()
@@ -204,9 +309,10 @@ def flatten_case(case: dict) -> list[dict[str, str]]:
         rows.append(row)
 
     oracles = case.get("oracles") if isinstance(case.get("oracles"), list) else []
-    for oracle in oracles:
+    for index, oracle in enumerate(oracles, start=1):
         row = dict(base)
         row["section"] = _SECTION_ORACLE
+        row["item_index"] = str(index)
         if isinstance(oracle, dict):
             row["oracle_id"] = _text(oracle.get("id")).strip()
             row["oracle_subject"] = _text(oracle.get("subject")).strip()
@@ -228,9 +334,10 @@ def flatten_case(case: dict) -> list[dict[str, str]]:
 
     questions = (case.get("open_questions")
                  if isinstance(case.get("open_questions"), list) else [])
-    for question in questions:
+    for index, question in enumerate(questions, start=1):
         row = dict(base)
         row["section"] = _SECTION_QUESTION
+        row["item_index"] = str(index)
         text, hints = _question_parts(question)
         row["open_question"] = text
         row["source_step_line"], row["source_expected_line"] = _match_hints(
@@ -238,9 +345,10 @@ def flatten_case(case: dict) -> list[dict[str, str]]:
         rows.append(row)
 
     issues = case.get("issues") if isinstance(case.get("issues"), list) else []
-    for issue in issues:
+    for index, issue in enumerate(issues, start=1):
         row = dict(base)
         row["section"] = _SECTION_ISSUE
+        row["item_index"] = str(index)
         code, message, hints = _issue_parts(issue)
         row["issue_code"] = code
         row["issue_message"] = message
@@ -329,6 +437,19 @@ def _render_case(case: Any) -> list[str]:
     lines = [f"## {heading}", ""]
     risk = _text(data.get("risk")).strip()
     lines.append(f"- 风险：{risk or NONE}")
+    lines.append(f"- 场景：{scenario_type_text(data) or NONE}")
+    lines.append(f"- 版本：{version_text(data) or NONE}")
+    lines.append(f"- 失败策略：{fail_policy_text(data) or NONE}")
+    lines.append(f"- 必需证据：{evidence_required_text(data) or NONE}")
+    pre_text = "；".join(
+        part.strip() for part in preconditions_text(data).splitlines() if part.strip())
+    lines.append(f"- 前置条件：{pre_text or NONE}")
+    approval = data.get("approval") if isinstance(data.get("approval"), dict) else {}
+    approval_status = _text(approval.get("status")).strip() or NONE
+    reviewer = _text(approval.get("reviewer")).strip() or NONE
+    approval_hash = _text(approval.get("content_hash")).strip() or NONE
+    lines.append(f"- 审批：{approval_status} / 复核人 {reviewer} / hash {approval_hash}")
+    lines.append(f"- 当前内容哈希：{_case_content_hash(data) or NONE}")
     intent_text = _intent_text(data)
     if intent_text:
         lines.append(f"- 意图：{intent_text}")
@@ -366,6 +487,15 @@ def _render_case(case: Any) -> list[str]:
             lines.append(f"- {text}" + (f"（来源：{ref}）" if ref else ""))
     else:
         lines.append(NONE)
+
+    lines.extend(["", "### 澄清清单", ""])
+    clar_items = extract_items(data)
+    if clar_items:
+        lines.extend(_render_table(
+            ("id", "kind", "severity", "status", "text"), clar_items,
+            ("id", "kind", "severity", "status", "text")))
+    else:
+        lines.append(clarifications_text(data) or NONE)
 
     lines.extend(["", "### 问题", ""])
     if issue_rows:
@@ -498,3 +628,163 @@ def import_exported_xlsx(path: str | Path) -> list[dict[str, str]]:
         return rows
     finally:
         wb.close()
+
+
+# ── sequence 流程文档导出 ─────────────────────────────────────────────
+
+def _case_title_index(cases: list[dict]) -> dict[str, str]:
+    """case 索引:source.case_key / case_key / case_id → title。"""
+    index: dict[str, str] = {}
+    for case in cases or []:
+        if not isinstance(case, dict):
+            continue
+        title = _text(case.get("title")).strip()
+        if not title:
+            continue
+        source = case.get("source") if isinstance(case.get("source"), dict) else {}
+        keys = [source.get("case_key"), case.get("case_key"), case.get("case_id")]
+        for key in keys:
+            name = _text(key).strip()
+            if name and name not in index:
+                index[name] = title
+    return index
+
+
+def _case_cleanup_summary(case: dict | None) -> str:
+    """cleanup 声明 → 一行摘要,如 "strategy=marker; targets=t_order.remark; marker=..."。"""
+    if not isinstance(case, dict):
+        return ""
+    cleanup = case.get("cleanup")
+    if not isinstance(cleanup, dict) or not cleanup:
+        return ""
+    parts: list[str] = []
+    for key in sorted(cleanup):
+        value = cleanup.get(key)
+        if key == "targets" and isinstance(value, (list, tuple)):
+            targets: list[str] = []
+            for target in value:
+                if isinstance(target, dict):
+                    table = _text(target.get("table")).strip()
+                    column = _text(target.get("column")).strip()
+                    if table and column:
+                        targets.append(f"{table}.{column}")
+                    elif table:
+                        targets.append(table)
+                    else:
+                        targets.append(_text(target).strip())
+                else:
+                    targets.append(_text(target).strip())
+            targets = [item for item in targets if item]
+            if targets:
+                parts.append(f"targets={', '.join(targets)}")
+            continue
+        text = _text(value).strip()
+        if text:
+            parts.append(f"{key}={text}")
+    return "; ".join(parts)
+
+
+def _render_sequence(sequence: dict, title_index: dict[str, str],
+                     case_by_key: dict[str, dict]) -> list[str]:
+    seq_id = _text(sequence.get("sequence_id")).strip() or "（未命名流程）"
+    goal = _text(sequence.get("goal")).strip()
+    fail_policy = _text(sequence.get("fail_policy")).strip() or "stop"
+    cleanup_scope = _text(sequence.get("cleanup_scope")).strip() or "sequence"
+    pre_raw = sequence.get("preconditions")
+    if isinstance(pre_raw, (list, tuple)):
+        pre_text = "；".join(_text(item).strip() for item in pre_raw if _text(item).strip())
+    else:
+        pre_text = _text(pre_raw).strip()
+
+    steps = [s for s in (sequence.get("steps") or []) if isinstance(s, dict)]
+    lines = [f"## {seq_id}", ""]
+    lines.append(f"- 目标：{goal or NONE}")
+    lines.append(f"- 失败策略：{fail_policy}")
+    lines.append(f"- 清理范围：{cleanup_scope}")
+    lines.append(f"- 前置条件：{pre_text or NONE}")
+
+    # 步骤表 + 变量使用关系
+    step_rows: list[tuple[str, str, str, str, str, str]] = []
+    variables: dict[tuple[str, str], list[str]] = {}
+    for position, step in enumerate(steps, start=1):
+        step_id = sequence_step_id(step, position - 1)
+        case_key = _text(step.get("case_key")).strip()
+        title = title_index.get(case_key, "") or NONE
+        inputs = step.get("inputs") if isinstance(step.get("inputs"), dict) else {}
+        input_text = "；".join(
+            f"{key}={_text(inputs[key]).strip()}" for key in sorted(inputs)) or NONE
+        refs: list[str] = []
+        for ref_step, output in _step_references(inputs):
+            ref = f"{ref_step}.{output}"
+            if ref not in refs:
+                refs.append(ref)
+            users = variables.setdefault((ref_step, output), [])
+            if step_id not in users:
+                users.append(step_id)
+        step_rows.append((str(position), step_id, case_key or NONE, title,
+                          input_text, ", ".join(refs) or NONE))
+
+    lines.extend(["", "### 步骤", ""])
+    if step_rows:
+        lines.append("| 序号 | step_id | case_key | 用例标题 | 输入 | 依赖步骤 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for row in step_rows:
+            lines.append("| " + " | ".join(_md_cell(cell) for cell in row) + " |")
+    else:
+        lines.append(NONE)
+
+    lines.extend(["", "### 变量", ""])
+    if variables:
+        lines.append("| 变量 | 来源步骤 | 输出名 | 使用步骤 |")
+        lines.append("| --- | --- | --- | --- |")
+        for (ref_step, output), users in variables.items():
+            var = "${seq." + f"{ref_step}.{output}" + "}"
+            cells = (var, ref_step, output, ", ".join(users))
+            lines.append("| " + " | ".join(_md_cell(cell) for cell in cells) + " |")
+    else:
+        lines.append(NONE)
+
+    lines.extend(["", "### 清理", ""])
+    lines.append(f"- 清理范围：{cleanup_scope}"
+                 f"（{'整条序列结束后统一清理' if cleanup_scope == 'sequence' else '每步按用例声明清理'}）")
+    lines.append("- 步骤清理声明：")
+    if steps:
+        for position, step in enumerate(steps, start=1):
+            step_id = sequence_step_id(step, position - 1)
+            case_key = _text(step.get("case_key")).strip()
+            summary = _case_cleanup_summary(case_by_key.get(case_key))
+            lines.append(f"  - {position}. {step_id}（{case_key or '-'}）："
+                         f"{summary or '未声明清理'}")
+    else:
+        lines.append(f"  - {NONE}")
+    lines.append("")
+    return lines
+
+
+def export_sequence_flow(sequences: list[dict], cases: list[dict],
+                         output: str | Path) -> Path:
+    """把 suite 的 sequences 导出成流程文档(步骤 / 变量 / 清理),返回写入路径。
+
+    输出确定:同一输入两次导出逐字节相同;空列表写 "（无）"。
+    """
+    path = Path(output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    items = [seq for seq in (sequences or []) if isinstance(seq, dict)]
+    case_list = [case for case in (cases or []) if isinstance(case, dict)]
+    title_index = _case_title_index(case_list)
+    case_by_key: dict[str, dict] = {}
+    for case in case_list:
+        source = case.get("source") if isinstance(case.get("source"), dict) else {}
+        for key in (source.get("case_key"), case.get("case_key"), case.get("case_id")):
+            name = _text(key).strip()
+            if name and name not in case_by_key:
+                case_by_key[name] = case
+
+    lines = ["# 业务流程（sequence）导出", "", f"- 流程数：{len(items)}", ""]
+    if not items:
+        lines.append(NONE)
+    for sequence in items:
+        lines.extend(_render_sequence(sequence, title_index, case_by_key))
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path

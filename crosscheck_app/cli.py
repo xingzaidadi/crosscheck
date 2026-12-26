@@ -274,14 +274,26 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_review.add_argument("--note", default="")
     case_review.add_argument("--output", help="复核报告输出路径")
 
-    case_export = sub.add_parser("case-export", help="v2 用例导出为 Markdown / xlsx 人工复核稿")
-    case_export.add_argument("--cases", required=True, help="v2 用例目录或文件")
+    case_export = sub.add_parser("case-export", help="v2 用例导出为 Markdown / xlsx 人工复核稿 / 流程文档")
+    case_export.add_argument("--cases", required=True,
+                             help="v2 用例目录或文件;--format flow 时为 suite 目录或 suite 文件")
     case_export.add_argument("--out", default="workspace/exports", help="输出目录(默认 workspace/exports)")
-    case_export.add_argument("--format", choices=["md", "xlsx", "both"], default="md",
+    case_export.add_argument("--format", choices=["md", "xlsx", "both", "flow"], default="md",
                              help="导出格式(默认 md)")
     case_export.add_argument("--stem", default="cases", help="输出文件名主干(默认 cases)")
     case_export.add_argument("--sheet-name", dest="sheet_name", default="cases_review",
                              help="xlsx 工作表名(默认 cases_review)")
+
+    case_merge = sub.add_parser(
+        "case-merge", help="三方语义合并:原用例 / 导出文件 / 人工修改后 → 合并结果 + 人工复核清单")
+    case_merge.add_argument("--cases", required=True, help="原用例目录或文件(.yaml/.yml/.json)")
+    case_merge.add_argument("--modified", required=True,
+                            help="人工修改后的导出表(.xlsx / .json / .yaml)")
+    case_merge.add_argument("--exported", default=None,
+                            help="导出时的人工复核表(可选;缺省以原用例当前状态为基线)")
+    case_merge.add_argument("--out", default="workspace/merge", help="输出目录(默认 workspace/merge)")
+    case_merge.add_argument("--apply", action="store_true", help="把合并结果写回原用例文件")
+    case_merge.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON 结果")
 
     case_explain = sub.add_parser("case-explain",
                                   help="解释用例判定标准与成功规则(必须过/权重/临界项/部分通过条件)")
@@ -777,6 +789,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "case-export":
         return _run("scripts/case_export.py",
                     _forward(args, ["cases", "out", "format", "stem", "sheet_name"]))
+    if args.command == "case-merge":
+        return _run("scripts/case_merge.py",
+                    _forward(args, ["cases", "modified", "exported", "out", "json", "apply"]))
     if args.command == "case-explain":
         values = ([args.case_id] if args.case_id else []) + _forward(
             args, ["cases", "author", "json", "output"])
