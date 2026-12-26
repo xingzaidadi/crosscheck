@@ -283,6 +283,14 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_export.add_argument("--sheet-name", dest="sheet_name", default="cases_review",
                              help="xlsx 工作表名(默认 cases_review)")
 
+    case_explain = sub.add_parser("case-explain",
+                                  help="解释用例判定标准与成功规则(必须过/权重/临界项/部分通过条件)")
+    case_explain.add_argument("case_id", nargs="?", default="", help="case_id(省略则解释全部用例)")
+    case_explain.add_argument("--cases", default="workspace/cases", help="用例目录或单个 YAML 文件")
+    case_explain.add_argument("--author", default="", help="未写 provenance 时的默认署名")
+    case_explain.add_argument("--json", action="store_true", help="输出完整 JSON")
+    case_explain.add_argument("--output", help="解释报告 JSON 输出路径")
+
     requirement_intake = sub.add_parser(
         "requirement-intake", help="PRD/需求文本 → 条目、未决问题、用例草稿与覆盖报告")
     requirement_intake.add_argument("--prd", required=True, help="PRD/需求文本文件(.md/.txt)")
@@ -769,6 +777,10 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "case-export":
         return _run("scripts/case_export.py",
                     _forward(args, ["cases", "out", "format", "stem", "sheet_name"]))
+    if args.command == "case-explain":
+        values = ([args.case_id] if args.case_id else []) + _forward(
+            args, ["cases", "author", "json", "output"])
+        return _run("scripts/case_explain.py", values)
     if args.command == "requirement-intake":
         return _run("scripts/requirement_intake.py",
                     _forward(args, ["prd", "source", "module", "candidates", "cases",

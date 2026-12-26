@@ -18,6 +18,7 @@ import unicodedata
 from collections import Counter
 
 from core.case_v2 import STRICT_OPERATORS
+from core.evidence_model import evidence_required_for, normalize_provenance
 
 _STEP_NUMBER = re.compile(r"^\s*(?:\d+[.、)]|[-*])\s*")
 _WS = re.compile(r"\s+")
@@ -245,6 +246,22 @@ def build_expectation_ledger(case: dict) -> dict:
             "proofs": sorted({str(o.get("proof") or "") for o in matched} - {""}),
             "kinds": sorted({_kind(o) for o in matched} - {""}),
         }
+        if matched:
+            # 一.1:预期行带上判定标准的来源(谁定、依据什么)与证据要求。
+            evidence: list[str] = []
+            for oracle in matched:
+                for item in evidence_required_for(oracle):
+                    if item not in evidence:
+                        evidence.append(item)
+            row["evidence_required"] = evidence
+            for oracle in matched:
+                raw_prov = oracle.get("provenance")
+                if isinstance(raw_prov, dict):
+                    try:
+                        row["provenance"] = normalize_provenance(raw_prov)
+                    except ValueError:
+                        row["provenance"] = None
+                    break
         if status not in {"strict", "cross_layer"}:
             row.update(classify_expectation(line))
             demand_counts[row["class"]] += 1

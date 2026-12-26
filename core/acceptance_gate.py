@@ -18,19 +18,33 @@ import re
 from core.expectation_ledger import build_expectation_ledger
 
 _POLICY_TYPES = {"all", "any", "weighted"}
+# required_evidence 允许写统一证据类型,也接受常见别名(api_response → api_call 等)。
+_EVIDENCE_ALIASES = {"api_response": "api_call", "api": "api_call",
+                     "db_row": "sql", "db_rows": "sql", "db": "sql"}
 
 
 def normalize_pass_policy(raw) -> dict | None:
     """规范化用例级 `pass_policy`。
 
     返回 None 表示用例没声明自定义成功规则,走旧默认(all)语义,输出保持逐字段兼容;
-    声明了则返回 ``{type, threshold, critical, weights}``,非法输入抛 ValueError。
+    声明了则返回 ``{type, threshold, critical, weights}``(扩展字段
+    ``min_strict_ratio`` / ``required_evidence`` / ``block_on_cleanup_fail``
+    仅在显式声明时进入输出),非法输入抛 ValueError。
+    ``mode`` 是 ``type`` 的别名(spec YAML 习惯写 ``mode: weighted``)。
     """
     if raw is None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("pass_policy 必须是对象")
-    ptype = str(raw.get("type") or "all").strip().lower()
+    mode_raw = raw.get("mode")
+    type_raw = raw.get("type")
+    mode = str(mode_raw).strip().lower() if mode_raw not in (None, "") else ""
+    if mode and mode not in _POLICY_TYPES:
+        raise ValueError(f"pass_policy.mode 必须是 all/any/weighted: {mode!r}")
+    if mode and type_raw not in (None, "") \
+            and str(type_raw).strip().lower() != mode:
+        raise ValueError(f"pass_policy.type 与 mode 冲突: {type_raw!r} != {mode!r}")
+    ptype = mode or str(type_raw or "all").strip().lower()
     if ptype not in _POLICY_TYPES:
         raise ValueError(f"pass_policy.type 必须是 all/any/weighted: {ptype!r}")
     threshold_raw = raw.get("threshold", 0.8)
@@ -60,8 +74,63 @@ def normalize_pass_policy(raw) -> dict | None:
         if weight <= 0:
             raise ValueError(f"pass_policy.weights[{oid}] 必须是正数")
         weights[str(oid)] = weight
-    return {"type": ptype, "threshold": threshold,
-            "critical": critical, "weights": weights}
+    result = {"type": ptype, "threshold": threshold,
+              "critical": critical, "weights": weights}
+    if raw.get("min_strict_ratio") is not None:
+        ratio_raw = raw.get("min_strict_ratio")
+        if isinstance(ratio_raw, bool):
+            raise ValueError("pass_policy.min_strict_ratio 必须是数字")
+        try:
+            ratio = float(ratio_raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"pass_policy.min_strict_ratio 必须是数字: {ratio_raw!r}")
+        if not (0.0 <= ratio <= 1.0):
+            raise ValueError("pass_policy.min_strict_ratio 必须在 [0, 1] 区间内")
+        result["min_strict_ratio"] = ratio
+    if raw.get("required_evidence") is not None:
+        ev_raw = raw.get("required_evidence")
+        if not isinstance(ev_raw, list):
+            raise ValueError("pass_policy.required_evidence 必须是证据类型列表")
+        required: list[str] = []
+        for item in ev_raw:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("pass_policy.required_evidence 只能包含非空字符串")
+            name = item.strip()
+            if name not in required:
+                required.append(name)
+        result["required_evidence"] = required
+    if raw.get("block_on_cleanup_fail") is not None:
+        block_raw = raw.get("block_on_cleanup_fail")
+        if not isinstance(block_raw, bool):
+            raise ValueError("pass_policy.block_on_cleanup_fail 必须是布尔值")
+        result["block_on_cleanup_fail"] = block_raw
+    return result
+
+
+def _evidence_types(result: dict) -> set[str]:
+    """从执行报告里收集证据类型(支持 evidence=[{type}] 与 evidence_types=[str])。"""
+    present: set[str] = set()
+    for item in result.get("evidence") or []:
+        if isinstance(item, dict):
+            name = str(item.get("type") or "").strip()
+        else:
+            name = str(item or "").strip()
+        if name:
+            present.add(name)
+    for item in result.get("evidence_types") or []:
+        name = str(item or "").strip()
+        if name:
+            present.add(name)
+    return present
+
+
+def _missing_evidence(required: list[str], present: set[str]) -> list[str]:
+    missing: list[str] = []
+    for name in required:
+        target = _EVIDENCE_ALIASES.get(name, name)
+        if name not in present and target not in present:
+            missing.append(name)
+    return missing
 
 
 def _cleanup_state(case: dict, result: dict) -> str:
@@ -244,11 +313,40 @@ def evaluate_acceptance(case: dict, result: dict, *,
         base["unmet_items"] = [item for item in rows if item["outcome"] != "passed"]
 
     technical = str(result.get("status") or "INCONCLUSIVE").upper()
+    required_evidence = list((policy_config or {}).get("required_evidence") or [])
+    min_strict_ratio = (policy_config or {}).get("min_strict_ratio")
+    block_on_cleanup_fail = bool((policy_config or {}).get("block_on_cleanup_fail", True))
+    cleanup_waived = False
 
     def _finish(verdict: str, reason: str, *, promoted: bool | None = None) -> dict:
+        # 扩展策略的收口校验:必需证据缺失 / 严格通过率不达标 → 不能判 PASS/PARTIAL_PASS。
+        if policy_config is not None and verdict in {"PASS", "PARTIAL_PASS"}:
+            if required_evidence:
+                missing = _missing_evidence(required_evidence, _evidence_types(result))
+                if missing:
+                    verdict = "INCONCLUSIVE"
+                    reason = f"{reason};缺少必需证据: {'、'.join(missing)}"
+                    promoted = False
+            if min_strict_ratio is not None and verdict in {"PASS", "PARTIAL_PASS"}:
+                strict_ratio = (counts["passed"] / judgeable) if judgeable else 0.0
+                if strict_ratio + 1e-9 < min_strict_ratio:
+                    max_ratio = ((counts["passed"] + counts["pending"]) / judgeable
+                                 if judgeable else 0.0)
+                    if counts["pending"] and max_ratio + 1e-9 >= min_strict_ratio:
+                        verdict = "INCONCLUSIVE"
+                        reason = (f"{reason};严格通过率 {strict_ratio:.2%} 低于要求 "
+                                  f"{min_strict_ratio:.0%},仍有 {counts['pending']} 条未执行预期")
+                    else:
+                        verdict = "FAIL"
+                        reason = (f"{reason};严格通过率 {strict_ratio:.2%} 低于要求 "
+                                  f"{min_strict_ratio:.0%}")
+                    promoted = False
         if promoted is None:
             promoted = verdict == "PASS" and technical != "PASSED"
-        return {"verdict": verdict, "promoted": promoted, "reason": reason, **base}
+        out = {"verdict": verdict, "promoted": promoted, "reason": reason, **base}
+        if cleanup_waived:
+            out["cleanup_waived"] = True
+        return out
 
     technical_verdict = _TECHNICAL_VERDICT.get(technical)
     if technical_verdict and technical_verdict != "PASS":
@@ -257,14 +355,20 @@ def evaluate_acceptance(case: dict, result: dict, *,
 
     if policy_config is not None:
         # 硬约束不随自定义规则放宽:清理失败/有残留 → FAIL;清理未核实 → INCONCLUSIVE。
+        # 显式声明 block_on_cleanup_fail=false 时,清理失败不阻断但记 cleanup_waived 审计。
         cleanup = _cleanup_state(case, result)
         if cleanup == "failed":
-            return _finish("FAIL", "写用例清理失败或仍有残留,不能交付")
-        if cleanup == "unverified":
+            if block_on_cleanup_fail:
+                return _finish("FAIL", "写用例清理失败或仍有残留,不能交付")
+            cleanup_waived = True
+        elif cleanup == "unverified":
             return _finish("INCONCLUSIVE",
                            "写用例缺少可核实的清理证据(需清理 PASSED 且残留=0)")
 
     if not total:
+        if policy_config is not None:
+            # 声明了自定义成功规则却没有任何可对账预期:无法判定,不能沿用技术结论。
+            return _finish("INCONCLUSIVE", "用例没有可对账的预期文本,自定义成功规则无法判定")
         verdict = "PASS" if technical == "PASSED" else "INCONCLUSIVE"
         reason = ("用例没有可对账的预期文本,沿用技术结论"
                   if verdict == "PASS" else "用例没有可对账的预期文本,无法判定")

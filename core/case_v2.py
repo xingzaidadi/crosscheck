@@ -160,7 +160,8 @@ def validate_v2(case: dict[str, Any]) -> list[str]:
     return errors
 
 
-_PASS_POLICY_KEYS = {"type", "threshold", "critical", "weights"}
+_PASS_POLICY_KEYS = {"type", "mode", "threshold", "critical", "weights",
+                     "min_strict_ratio", "required_evidence", "block_on_cleanup_fail"}
 
 
 def _validate_pass_policy(case: dict[str, Any]) -> list[str]:
@@ -183,15 +184,20 @@ def _validate_pass_policy(case: dict[str, Any]) -> list[str]:
         return errors
     oracle_ids = {str(item.get("id") or "") for item in case.get("oracles") or []
                   if isinstance(item, dict)}
+    # critical / weights 也可引用 business_oracle id(见 B2 模板库)。
+    known_ids = set(oracle_ids)
+    for item in case.get("business_oracles") or []:
+        if isinstance(item, dict) and item.get("id"):
+            known_ids.add(str(item["id"]))
     critical = raw.get("critical") or []
     if isinstance(critical, list):
         for cid in critical:
-            if str(cid) not in oracle_ids:
+            if str(cid) not in known_ids:
                 errors.append(f"pass_policy.critical 引用了不存在的 oracle id: {cid}")
     weights = raw.get("weights") or {}
     if isinstance(weights, dict):
         for wid in weights:
-            if str(wid) not in oracle_ids:
+            if str(wid) not in known_ids:
                 errors.append(f"pass_policy.weights 引用了不存在的 oracle id: {wid}")
     return errors
 
