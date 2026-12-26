@@ -57,7 +57,9 @@ def _env(**kw):
     """返回一个只含指定键的 env dict 供注入(不污染真实 os.environ)。"""
     base = {k: "" for k in ("LLM_PROVIDER", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
                             "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_MODEL",
-                            "ANTHROPIC_CUSTOM_MODEL_OPTION")}
+                            "ANTHROPIC_CUSTOM_MODEL_OPTION",
+                            "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL",
+                            "ANTHROPIC_CUSTOM_HEADERS")}
     base.update(kw)
     return base
 
@@ -143,6 +145,82 @@ def test_default_provider_is_anthropic_when_unset():
     assert captured["url"].endswith("/v1/messages"), "未设 provider 时默认 anthropic 形态"
 
 
+def test_anthropic_auth_token_goes_to_authorization_bearer():
+    """当前环境用 ANTHROPIC_AUTH_TOKEN(没有 ANTHROPIC_API_KEY):按 Bearer 发,不发 x-api-key。"""
+    captured = {}
+
+    def fake_transport(url, data, headers, timeout):
+        captured["headers"] = headers
+        return {"content": [{"text": "t"}]}
+
+    out = _llm.chat("p", max_tokens=10,
+                    env=_env(ANTHROPIC_BASE_URL="http://gw/anthropic",
+                             ANTHROPIC_AUTH_TOKEN="tok-abc"),
+                    transport=fake_transport)
+    assert out == "t"
+    assert captured["headers"].get("Authorization") == "Bearer tok-abc"
+    assert "x-api-key" not in captured["headers"]
+
+
+def test_anthropic_auth_token_precedes_api_key():
+    captured = {}
+
+    def fake_transport(url, data, headers, timeout):
+        captured["headers"] = headers
+        return {"content": [{"text": "t"}]}
+
+    _llm.chat("p", max_tokens=10,
+              env=_env(ANTHROPIC_BASE_URL="http://gw/anthropic",
+                       ANTHROPIC_AUTH_TOKEN="tok-abc", ANTHROPIC_API_KEY="key-123"),
+              transport=fake_transport)
+    assert captured["headers"].get("Authorization") == "Bearer tok-abc"
+    assert "x-api-key" not in captured["headers"]
+
+
+def test_anthropic_model_reads_anthropic_model_env():
+    captured = {}
+
+    def fake_transport(url, data, headers, timeout):
+        captured["data"] = data
+        return {"content": [{"text": "t"}]}
+
+    _llm.chat("p", max_tokens=10,
+              env=_env(ANTHROPIC_BASE_URL="http://gw/anthropic",
+                       ANTHROPIC_MODEL="claude-opus-4-8"),
+              transport=fake_transport)
+    assert captured["data"]["model"] == "claude-opus-4-8"
+
+
+def test_llm_model_override_wins_over_anthropic_model():
+    captured = {}
+
+    def fake_transport(url, data, headers, timeout):
+        captured["data"] = data
+        return {"content": [{"text": "t"}]}
+
+    _llm.chat("p", max_tokens=10,
+              env=_env(ANTHROPIC_BASE_URL="http://gw/anthropic",
+                       ANTHROPIC_MODEL="from-env", LLM_MODEL="from-llm-model"),
+              transport=fake_transport)
+    assert captured["data"]["model"] == "from-llm-model"
+
+
+def test_anthropic_custom_headers_are_merged():
+    captured = {}
+
+    def fake_transport(url, data, headers, timeout):
+        captured["headers"] = headers
+        return {"content": [{"text": "t"}]}
+
+    _llm.chat("p", max_tokens=10,
+              env=_env(ANTHROPIC_BASE_URL="http://gw/anthropic",
+                       ANTHROPIC_CUSTOM_HEADERS="X-Tenant: abc\nX-Trace: zzz"),
+              transport=fake_transport)
+    assert captured["headers"].get("X-Tenant") == "abc"
+    assert captured["headers"].get("X-Trace") == "zzz"
+    assert captured["headers"].get("anthropic-version")
+
+
 def main():
     if _llm is None:
         print("test_llm_provider: SKIP(workspace/plugins/_llm.py 未落盘,先跑 init_workspace)")
@@ -152,6 +230,11 @@ def main():
     test_anthropic_key_goes_to_x_api_key_header()
     test_missing_base_url_returns_none_not_crash()
     test_default_provider_is_anthropic_when_unset()
+    test_anthropic_auth_token_goes_to_authorization_bearer()
+    test_anthropic_auth_token_precedes_api_key()
+    test_anthropic_model_reads_anthropic_model_env()
+    test_llm_model_override_wins_over_anthropic_model()
+    test_anthropic_custom_headers_are_merged()
     print("test_llm_provider: ALL PASS")
 
 

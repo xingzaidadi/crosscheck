@@ -12,7 +12,10 @@ env 口子(换厂商/换 key 全在这几个变量,不动代码):
   LLM_MODEL              统一模型名覆盖(最高优先);缺省回退各形态默认
   anthropic 形态:
     ANTHROPIC_BASE_URL    网关地址(拼 /v1/messages)
-    ANTHROPIC_API_KEY     可选,置于 x-api-key 头(本地免 key 网关可空)
+    ANTHROPIC_AUTH_TOKEN  鉴权令牌,置于 Authorization: Bearer 头(优先;当前运行环境用这个)
+    ANTHROPIC_API_KEY     可选,置于 x-api-key 头(无 AUTH_TOKEN 时回退;本地免 key 网关可空)
+    ANTHROPIC_MODEL       模型名(LLM_MODEL 未设时使用)
+    ANTHROPIC_CUSTOM_HEADERS 自定义请求头,每行 `Name: Value`,合并进请求头
     ANTHROPIC_CUSTOM_MODEL_OPTION / 默认 easyrouter/claude-opus-4-8
   openai 形态:
     OPENAI_BASE_URL       网关地址(拼 /chat/completions)
@@ -44,7 +47,20 @@ def _model(env: dict, provider: str) -> str:
         return override
     if provider == "openai":
         return "gpt-4o-mini"
-    return _get(env, "ANTHROPIC_CUSTOM_MODEL_OPTION") or "easyrouter/claude-opus-4-8"
+    return (_get(env, "ANTHROPIC_MODEL")
+            or _get(env, "ANTHROPIC_CUSTOM_MODEL_OPTION")
+            or "easyrouter/claude-opus-4-8")
+
+
+def _custom_headers(env: dict) -> dict:
+    """ANTHROPIC_CUSTOM_HEADERS:每行 `Name: Value`,解析成请求头字典(空/无冒号行忽略)。"""
+    out: dict[str, str] = {}
+    for line in _get(env, "ANTHROPIC_CUSTOM_HEADERS").splitlines():
+        name, sep, value = line.partition(":")
+        name, value = name.strip(), value.strip()
+        if sep and name and value:
+            out[name] = value
+    return out
 
 
 def _urllib_transport(url: str, data: dict, headers: dict, timeout: int) -> dict | None:
@@ -96,9 +112,13 @@ def chat(prompt: str, *, max_tokens: int = 800,
         return None
     url = base + "/v1/messages"
     headers = {"content-type": "application/json", "anthropic-version": "2023-06-01"}
+    token = _get(env, "ANTHROPIC_AUTH_TOKEN")
     key = _get(env, "ANTHROPIC_API_KEY")
-    if key:
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    elif key:
         headers["x-api-key"] = key
+    headers.update(_custom_headers(env))
     payload = {"model": _model(env, provider), "max_tokens": max_tokens,
                "messages": [{"role": "user", "content": prompt}]}
     data = transport(url, payload, headers, timeout)
