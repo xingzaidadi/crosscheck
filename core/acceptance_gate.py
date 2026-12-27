@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import re
 
+from core.evidence_model import evidence_required_for
+from core.evidence_sufficiency import (assess_evidence, evidence_layers_of,
+                                       explicit_objective, infer_objective)
 from core.expectation_ledger import build_expectation_ledger
 
 _POLICY_TYPES = {"all", "any", "weighted"}
@@ -131,6 +134,44 @@ def _missing_evidence(required: list[str], present: set[str]) -> list[str]:
         if name not in present and target not in present:
             missing.append(name)
     return missing
+
+
+def _declared_evidence(case: dict) -> list[str]:
+    """用例显式声明的必需证据:case.evidence.required / case.evidence_required。"""
+    required: list[str] = []
+
+    def add(name) -> None:
+        text = str(name or "").strip()
+        if text and text not in required:
+            required.append(text)
+
+    evidence = case.get("evidence")
+    if isinstance(evidence, dict):
+        for item in evidence.get("required") or []:
+            add(item)
+    elif isinstance(evidence, list):
+        for item in evidence:
+            add(item)
+    for item in case.get("evidence_required") or []:
+        add(item)
+    return required
+
+
+def _oracle_evidence(case: dict, present: set[str]) -> list[str]:
+    """oracle 推导的必需证据(proof 证据 + oracle.evidence_required)。
+
+    仅当执行结果实际报告了证据清单时才校验,避免旧结果(无 evidence 字段)被误判。
+    """
+    if not present:
+        return []
+    required: list[str] = []
+    for oracle in case.get("oracles") or []:
+        if not isinstance(oracle, dict):
+            continue
+        for item in evidence_required_for(oracle):
+            if item not in required:
+                required.append(item)
+    return required
 
 
 def _cleanup_state(case: dict, result: dict) -> str:
@@ -272,6 +313,17 @@ def evaluate_acceptance(case: dict, result: dict, *,
     by_id, by_source = _collect_outcomes(result)
     threshold, policy = _threshold(case, min_judgeable)
     policy_config = normalize_pass_policy(case.get("pass_policy"))
+    # B5 证据充分性:只在用例显式声明证据需求或显式测试目标时启用;
+    # 未声明时输出与旧默认逐字段兼容(不新增任何键)。
+    declared_evidence = _declared_evidence(case)
+    result_evidence = _evidence_types(result)
+    required_evidence_all = list(declared_evidence)
+    for item in _oracle_evidence(case, result_evidence):
+        if item not in required_evidence_all:
+            required_evidence_all.append(item)
+    explicit_scope = explicit_objective(case)
+    evidence_gate_active = bool(required_evidence_all or explicit_scope)
+    evidence_assessment: dict | None = None
 
     rows: list[dict] = []
     counts = {"passed": 0, "failed": 0, "pending": 0}
@@ -319,6 +371,7 @@ def evaluate_acceptance(case: dict, result: dict, *,
     cleanup_waived = False
 
     def _finish(verdict: str, reason: str, *, promoted: bool | None = None) -> dict:
+        nonlocal evidence_assessment
         # 扩展策略的收口校验:必需证据缺失 / 严格通过率不达标 → 不能判 PASS/PARTIAL_PASS。
         if policy_config is not None and verdict in {"PASS", "PARTIAL_PASS"}:
             if required_evidence:
@@ -341,11 +394,40 @@ def evaluate_acceptance(case: dict, result: dict, *,
                         reason = (f"{reason};严格通过率 {strict_ratio:.2%} 低于要求 "
                                   f"{min_strict_ratio:.0%}")
                     promoted = False
+        # B5 证据充分性:缺必需证据 → INCONCLUSIVE,不判 PASS/FAIL。
+        if verdict in {"PASS", "PARTIAL_PASS"} and evidence_gate_active:
+            missing = _missing_evidence(required_evidence_all, result_evidence)
+            assessment = None
+            if explicit_scope:
+                assessment = assess_evidence(
+                    explicit_scope, evidence_layers_of(result), assertions_passed=True,
+                    residue_clean=_cleanup_state(case, result) != "failed")
+            if missing:
+                verdict = "INCONCLUSIVE"
+                reason = f"{reason};缺少必需证据: {'、'.join(missing)}"
+                promoted = False
+            elif assessment is not None and not assessment.get("sufficient"):
+                verdict = "INCONCLUSIVE"
+                reason = (f"{reason};证据不足以证明测试目标({explicit_scope}): "
+                          f"{assessment.get('reason')}")
+                promoted = False
+            if assessment is not None:
+                evidence_assessment = {"objective": explicit_scope,
+                                       "required_evidence": required_evidence_all,
+                                       "missing": missing, **assessment}
+            else:
+                evidence_assessment = {"objective": infer_objective(case),
+                                       "required_evidence": required_evidence_all,
+                                       "missing": missing,
+                                       "sufficient": not missing,
+                                       "verdict": "PASS" if not missing else "INCONCLUSIVE"}
         if promoted is None:
             promoted = verdict == "PASS" and technical != "PASSED"
         out = {"verdict": verdict, "promoted": promoted, "reason": reason, **base}
         if cleanup_waived:
             out["cleanup_waived"] = True
+        if evidence_assessment is not None:
+            out["evidence_assessment"] = evidence_assessment
         return out
 
     technical_verdict = _TECHNICAL_VERDICT.get(technical)

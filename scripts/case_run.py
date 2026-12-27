@@ -681,6 +681,15 @@ def _execute_compiled(args, workspace: Path, report_dir: Path, *,
         parallel["session_warning"] = session_warning
     summary["parallel"] = parallel
     summary["run_quality"] = score_run(summary)
+    # B5 统一 FailureReport:只针对失败/证据不足行生成,含故障层、三分类归因与置信度。
+    try:
+        from core.run_report import build_failure_reports
+        failure_reports = build_failure_reports(report_cases, run_id=report_dir.name)
+    except Exception as exc:  # noqa: BLE001  失败报告生成失败不推翻执行结果
+        failure_reports = []
+        summary["failure_reports_error"] = str(exc)
+    if failure_reports:
+        summary["failure_reports"] = failure_reports
     if path_budget["status"] != "ok":
         # 路径贴近上限但未越过:随报告留档,提醒下次把 workspace 挪短。
         summary["path_budget"] = path_budget

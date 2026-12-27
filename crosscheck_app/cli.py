@@ -295,6 +295,25 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_merge.add_argument("--apply", action="store_true", help="把合并结果写回原用例文件")
     case_merge.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON 结果")
 
+    triage = sub.add_parser(
+        "triage", help="失败归因人工复核队列:低置信度(<阈值,默认 0.7)失败自动入队")
+    triage_sub = triage.add_subparsers(dest="triage_command")
+    triage_review = triage_sub.add_parser(
+        "review", help="扫描运行报告把低置信度失败写入复核队列,或对队列项做人工裁决")
+    triage_review.add_argument("--run", default=None, help="case-run 报告目录或 summary.json")
+    triage_review.add_argument("--queue", default="workspace/triage/review_queue.json",
+                               help="复核队列 JSON 文件")
+    triage_review.add_argument("--threshold", type=float, default=0.7,
+                               help="置信度阈值,低于该值进人工复核(默认 0.7)")
+    triage_review.add_argument("--output", default=None, help="把本次结果另存为 JSON 文件")
+    triage_review.add_argument("--decide", choices=["confirmed", "reclassified", "dismissed"],
+                               default=None, help="人工裁决一条复核项")
+    triage_review.add_argument("--case-id", dest="case_id", default=None, help="裁决的用例 ID")
+    triage_review.add_argument("--bucket", default=None, help="reclassified 时给出新桶")
+    triage_review.add_argument("--reviewer", default="", help="复核人")
+    triage_review.add_argument("--note", default="", help="复核说明")
+    triage_review.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON")
+
     case_explain = sub.add_parser("case-explain",
                                   help="解释用例判定标准与成功规则(必须过/权重/临界项/部分通过条件)")
     case_explain.add_argument("case_id", nargs="?", default="", help="case_id(省略则解释全部用例)")
@@ -792,6 +811,17 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "case-merge":
         return _run("scripts/case_merge.py",
                     _forward(args, ["cases", "modified", "exported", "out", "json", "apply"]))
+    if args.command == "triage":
+        if getattr(args, "triage_command", None) == "review":
+            return _run("scripts/triage_review.py",
+                        _forward(args, ["run", "queue", "threshold", "output", "decide",
+                                        "case_id", "bucket", "reviewer", "note", "json"]))
+        print("用法: crosscheck triage review --run <报告目录|summary.json> "
+              "[--queue workspace/triage/review_queue.json] [--threshold 0.7] [--json]\n"
+              "       crosscheck triage review --queue ... --decide reclassified "
+              "--case-id <id> --bucket product_bug --reviewer <name> --note <说明>",
+              file=sys.stderr)
+        return 2
     if args.command == "case-explain":
         values = ([args.case_id] if args.case_id else []) + _forward(
             args, ["cases", "author", "json", "output"])

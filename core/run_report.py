@@ -392,3 +392,16 @@ th{{background:#f0f3f6}} td.p{{color:#1a7f37;font-weight:600}} td.f{{color:#cf22
     out = runs_root / "index.html"
     out.write_text(doc, encoding="utf-8")
     return out
+
+
+def build_failure_reports(cases: list[dict], *, run_id: str = "",
+                          confidence_threshold: float | None = None) -> list[dict]:
+    """B5 统一 FailureReport:把失败/证据不足的报告行折算成标准失败报告。
+
+    只处理失败行(FAIL/INCONCLUSIVE/ENV_ERROR/BLOCKED 或失败状态),通过行返回空;
+    含故障层、三分类归因与置信度,低置信度/缺证据的项自动标 review_required。
+    """
+    from core.failure_class import (DEFAULT_REVIEW_THRESHOLD,
+                                    build_failure_reports as _build_failure_reports)
+    threshold = DEFAULT_REVIEW_THRESHOLD if confidence_threshold is None else confidence_threshold
+    return _build_failure_reports(cases, run_id=run_id, confidence_threshold=threshold)
