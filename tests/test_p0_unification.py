@@ -87,6 +87,20 @@ def test_case_review_dispatch(monkeypatch):
     assert args[args.index("--note") + 1] == "ok"
 
 
+def test_case_review_dispatch_forwards_clarification_backfill(monkeypatch):
+    captured = _dispatch(monkeypatch, [
+        "case-review", "--cases", "d", "--clarifications", "ws/clarifications",
+        "--answer", "q1=按规则A", "--accept-clarification", "r1=alice",
+        "--accept-clarification", "r2=alice"])
+    assert captured["script"] == "scripts/case_review.py"
+    args = captured["arguments"]
+    assert args[args.index("--clarifications") + 1] == "ws/clarifications"
+    assert args[args.index("--answer") + 1] == "q1=按规则A"
+    assert args.count("--accept-clarification") == 2
+    assert args[args.index("--accept-clarification") + 1] == "r1=alice"
+    assert args[-1] == "r2=alice"
+
+
 def test_ai_casegen_dispatch(monkeypatch):
     captured = _dispatch(monkeypatch, [
         "ai-casegen", "--cases", "c.xlsx", "--profile", "p.page.yaml", "--out", "out",

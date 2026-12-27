@@ -273,6 +273,13 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_review.add_argument("--reviewer", default="", help="复核人")
     case_review.add_argument("--note", default="")
     case_review.add_argument("--output", help="复核报告输出路径")
+    case_review.add_argument("--clarifications", default=None,
+                             help="澄清清单持久化目录(二.1 回填通道)")
+    case_review.add_argument("--answer", action="append", default=[],
+                             help="回填澄清项答案,格式 id=内容(可重复)")
+    case_review.add_argument("--accept-clarification", dest="accept_clarification",
+                             action="append", default=[],
+                             help="接受澄清项风险并留署名,格式 id[=署名](可重复)")
 
     case_export = sub.add_parser("case-export", help="v2 用例导出为 Markdown / xlsx 人工复核稿 / 流程文档")
     case_export.add_argument("--cases", required=True,
@@ -816,11 +823,15 @@ def dispatch(args: argparse.Namespace) -> int:
         return _run("scripts/adversarial_gen.py",
                     _forward(args, ["contract", "constraints", "out", "cases_out"]))
     if args.command == "case-review":
-        values = _forward(args, ["cases", "reviewer", "note", "output"])
+        values = _forward(args, ["cases", "reviewer", "note", "output", "clarifications"])
         for case_id in args.accept:
             values.extend(["--accept", str(case_id)])
         for case_id in args.reject:
             values.extend(["--reject", str(case_id)])
+        for answer in args.answer:
+            values.extend(["--answer", str(answer)])
+        for item in args.accept_clarification:
+            values.extend(["--accept-clarification", str(item)])
         return _run("scripts/case_review.py", values)
     if args.command == "case-export":
         return _run("scripts/case_export.py",
