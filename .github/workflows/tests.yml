@@ -63,6 +63,10 @@ jobs:
       # P1-8 金标回归:CI 无本机 workspace(被 gitignore),只跑仓库内 compiled 金标集
       # supplier-risk;pass_rate 无已记录 summary 时保持 null,不臆造。
       - run: python scripts/golden_regression.py --workspace workspace --out golden-out --set supplier-risk
+      # Phase 0 评测集骨架(方案 v1.6 §2.4 / G6):校验 evalset/manifest.yaml 结构与
+      # 20 种元素变更模拟定义;CI 无本机 workspace(被 gitignore),workspace 引用的
+      # 业务数据缺失只记 warning 不阻断。
+      - run: python scripts/evalset.py validate --manifest evalset/manifest.yaml --workspace workspace
       - uses: actions/upload-artifact@v4
         if: always()
         with:

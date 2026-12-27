@@ -1,0 +1,66 @@
+# 评测集清单(方案 v1.6 §2.4 / G6 评测集门禁)
+# 本清单随仓库版本化;真实业务数据(PRD 文本、历史失败样本)在 workspace(业务数据外置,
+# 被 gitignore),清单用 path 引用。CI 无本机 workspace 时,workspace 引用缺失只记 warning。
+# 组成:2 份真实 PRD(≥20 条规则) + 1 份 OpenAPI + 1 份 DB schema + 50 条历史失败样本
+#      + 20 种元素变更模拟。
+schema_version: 1
+version: "0.1.0"
+updated: "2026-12-27"
+description: >-
+  Phase 0 评测集骨架:清单结构 + 门槛表先入库,PRD-1 / DB schema / 50 条历史失败样本 /
+  20 种元素变更模拟已就绪;PRD-2 与 OpenAPI 待补齐(Phase 1)。
+items:
+  - id: prd-demand-202608
+    kind: prd
+    status: ready
+    path: workspace/docs/prd_demand_202608.txt
+    min_rules: 20
+    note: >-
+      [PRD]-信息部-采购委-全球易购-需求管理及需求受理-202608(1373 行文本版);
+      规则金标集(≥20 条)见 workspace/evalset/prd_demand_rules.json(待标注)。
+  - id: prd-demand-2
+    kind: prd
+    status: pending
+    min_rules: 20
+    note: 第 2 份真实 PRD 待需求方提供(Phase 1 需求端评测用)。
+  - id: openapi-demand
+    kind: openapi
+    status: pending
+    note: >-
+      OpenAPI 待补;现有接口契约 workspace/knowledge_base/contracts/ebuy-demand.json(36 条)
+      可先作候选源。
+  - id: db-schema-ebuy-demand
+    kind: db_schema
+    status: ready
+    path: workspace/knowledge_base/schema_map/ebuy_demand.json
+    note: 采购需求管理测试库 schema 探测产物(12 张表)。
+  - id: failure-samples-50
+    kind: failure_samples
+    status: ready
+    path: workspace/evalset/failure_samples.jsonl
+    count: 50
+    note: >-
+      从 workspace 历史运行 summary 确定性抽取的 50 条历史失败样本
+      (scripts/evalset.py samples 生成);expected_bucket 留空待人工双人复核标注。
+  - id: element-changes-20
+    kind: element_change
+    status: ready
+    path: evalset/element_changes.yaml
+    count: 20
+    note: 20 种通用元素变更模拟(Phase 3 自适配/自愈演练用,不含业务数据)。
+thresholds:
+  # 需求条目抽取:召回率 / 精确率
+  extraction_recall: 0.90
+  extraction_precision: 0.90
+  # 意图生成:人工采纳率
+  intent_adoption_rate: 0.70
+  # Oracle 候选:可编译率 / 人工采纳率 / 幻觉率(source_quote 不匹配,必须为 0)
+  oracle_compile_rate: 0.80
+  oracle_adoption_rate: 0.70
+  oracle_hallucination_rate: 0.0
+  # 歧义疑问:有效疑问占比
+  question_valid_ratio: 0.70
+  # 边界/负向候选:可执行率
+  boundary_executable_rate: 0.70
+  # 归因辅助:三分类准确率
+  attribution_accuracy: 0.85

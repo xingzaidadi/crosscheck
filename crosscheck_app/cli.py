@@ -314,6 +314,23 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     triage_review.add_argument("--note", default="", help="复核说明")
     triage_review.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON")
 
+    evalset = sub.add_parser(
+        "evalset", help="评测集骨架(方案 2.4):清单校验/历史失败样本抽取/指标门禁")
+    evalset.add_argument("evalset_command", choices=["validate", "samples", "score"],
+                         help="validate 校验清单;samples 抽失败样本;score 判定指标门禁")
+    evalset.add_argument("--manifest", default=None, help="评测集清单 YAML(默认 evalset/manifest.yaml)")
+    evalset.add_argument("--workspace", default=None, help="workspace 目录(默认 workspace)")
+    evalset.add_argument("--out", default=None, help="输出文件(JSONL / JSON)")
+    evalset.add_argument("--limit", type=int, default=None, help="失败样本条数上限(默认 50)")
+    evalset.add_argument("--observations", default=None, help="score 用的观测指标 JSON")
+    evalset.add_argument("--strict", action="store_true",
+                         help="validate 时 workspace 引用缺失也判错")
+    evalset.add_argument("--require-ready", dest="require_ready", action="store_true",
+                         help="validate 时要求全部评测项 ready")
+    evalset.add_argument("--allow-partial", dest="allow_partial", action="store_true",
+                         help="score 时缺失指标不阻断门禁")
+    evalset.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON")
+
     case_explain = sub.add_parser("case-explain",
                                   help="解释用例判定标准与成功规则(必须过/权重/临界项/部分通过条件)")
     case_explain.add_argument("case_id", nargs="?", default="", help="case_id(省略则解释全部用例)")
@@ -822,6 +839,11 @@ def dispatch(args: argparse.Namespace) -> int:
               "--case-id <id> --bucket product_bug --reviewer <name> --note <说明>",
               file=sys.stderr)
         return 2
+    if args.command == "evalset":
+        return _run("scripts/evalset.py",
+                    [args.evalset_command] + _forward(
+                        args, ["manifest", "workspace", "out", "limit", "observations",
+                               "strict", "require_ready", "allow_partial", "json"]))
     if args.command == "case-explain":
         values = ([args.case_id] if args.case_id else []) + _forward(
             args, ["cases", "author", "json", "output"])

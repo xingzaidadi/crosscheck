@@ -1,0 +1,106 @@
+# 20 种通用元素变更模拟(方案 v1.6 §2.4 评测集组成)
+# 用途:Phase 3 自适配/自愈演练与回归;通用前端形态变化,不含任何业务数据。
+# category ∈ selector / structure / text / timing / framework
+schema_version: 1
+description: 20 种通用元素变更模拟
+changes:
+  - id: EC-01
+    category: selector
+    name: 选择器 class 重命名
+    description: 列表页主操作按钮的 class 名被构建哈希替换(如 btn-primary → btn-primary-a1b2c3)
+    expected: 定位回退到文案/角色/测试属性并自动修复,用例不因 class 改名失败
+  - id: EC-02
+    category: selector
+    name: 元素 id 变更
+    description: 表单输入框的 id 由固定值改为带前缀/后缀的新 id(如 demandName → demandName_v2)
+    expected: 通过 label 关联或 name 属性回退定位并自动修复
+  - id: EC-03
+    category: text
+    name: 按钮文案微调
+    description: 按钮文案增删空格或全角/半角标点(如 "提交" → "提 交" / "提交 ")
+    expected: 文案匹配做归一化(去空白/全半角)后仍可命中
+  - id: EC-04
+    category: text
+    name: 页签与列标题文案变更
+    description: 页签或表格列标题的同义改写(如 "基本信息" → "基础信息")
+    expected: 通过列索引/字段映射或别名表兜底,并产出需人工确认的差异提示
+  - id: EC-05
+    category: text
+    name: 提示从 toast 改为内联文案
+    description: 操作结果提示由顶部 toast 改为表单内联的 .form-error / .notice 文案
+    expected: 提示断言从"出现某文案"改为"文案出现在任一可见区域",不绑定容器
+  - id: EC-06
+    category: structure
+    name: 表单字段顺序调整
+    description: 表单内两个字段交换上下位置(字段名与 id 不变)
+    expected: 按 label/name 定位而非按顺序下标,用例不受影响
+  - id: EC-07
+    category: structure
+    name: 外层多包一层容器
+    description: 控件外层新增一层布局 div(如 .form-row > .ant-col > input)
+    expected: 相对定位不依赖固定层级,选择器仍可命中
+  - id: EC-08
+    category: structure
+    name: 表格改为 div 栅格布局
+    description: 列表由 table/tr/td 改为 div 栅格(保留表头文案)
+    expected: 表格行定位抽象到行/单元格语义,能按表头文案取值
+  - id: EC-09
+    category: structure
+    name: 列表新增一列
+    description: 列表在中间插入一个新列(原有列文案与顺序不变)
+    expected: 按列名而非列下标取单元格,原有用例继续通过
+  - id: EC-10
+    category: structure
+    name: 列表删除一列
+    description: 列表移除一个非关键列
+    expected: 断言只引用存在列;缺失列给出可读的定位失败证据
+  - id: EC-11
+    category: structure
+    name: 列顺序调整
+    description: 两个表格列交换位置(列名不变)
+    expected: 按列名映射单元格,不依赖列下标
+  - id: EC-12
+    category: structure
+    name: 弹窗改为抽屉
+    description: 新增/编辑由居中 Modal 改为右侧 Drawer(按钮文案与字段不变)
+    expected: 容器无关的弹窗定位(role=dialog),关闭按钮按语义定位
+  - id: EC-13
+    category: structure
+    name: 分页器位置与结构变更
+    description: 分页器由右下移到左下,总条数文案格式变化(如 "共 12 条" → "共 12 条记录")
+    expected: 分页交互按控件角色定位,总条数解析用正则容错
+  - id: EC-14
+    category: structure
+    name: 内容嵌入 iframe
+    description: 列表区域被包进同源 iframe
+    expected: 自动切换到对应 frame 定位,不因跨 frame 失败
+  - id: EC-15
+    category: structure
+    name: 控件移入 Shadow DOM
+    description: 自定义控件(如日期选择器)把内部节点移入 shadow root
+    expected: 定位穿透 open shadow root;闭合 shadow root 时给出明确诊断
+  - id: EC-16
+    category: timing
+    name: 异步加载延迟增加
+    description: 列表接口响应时间由 <1s 增加到 3–5s
+    expected: 自适应等待(网络空闲/元素可见)而不是固定 sleep 超时失败
+  - id: EC-17
+    category: timing
+    name: 列表改虚拟滚动
+    description: 长列表改为虚拟滚动,首屏只渲染可见行
+    expected: 滚动加载策略可发现目标行,不假设所有行都在 DOM 中
+  - id: EC-18
+    category: framework
+    name: 禁用态表达变更
+    description: 按钮禁用由原生 disabled 属性改为 aria-disabled="true" + 样式类
+    expected: 禁用态判定同时识别 disabled 与 aria-disabled
+  - id: EC-19
+    category: framework
+    name: 日期控件换实现
+    description: 日期输入由原生 date input 换为自定义日期面板(点击选日期)
+    expected: 组件识别到日期控件类型后走面板选择路径
+  - id: EC-20
+    category: framework
+    name: 文案国际化切换
+    description: 界面文案由中文切换为英文(如 "提交" → "Submit")
+    expected: 文案匹配支持多语言别名表;缺失别名时产出待补文案清单
