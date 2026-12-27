@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from core.discovery.page_probe import pick_data_table
+from core.observability import observe_swallowed
 
 # 通用对话框/查询类控件文案(非业务):命中者进 controls.common,其余进 controls.list
 GENERIC_CONTROLS = ("确定", "取消", "返回", "查询", "重置", "关闭", "搜索", "刷新", "展开", "收起")
@@ -169,14 +170,16 @@ def probe_page_facts(page_url: str, *, session_file: str | None = None, wait_ms:
     def on_response(resp) -> None:
         try:
             resource_type = resp.request.resource_type
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("profile_probe.on_response.resource_type", exc)
             return
         if resource_type not in {"xhr", "fetch"}:
             return
         try:
             path = urlparse(resp.url).path
             method = str(resp.request.method or "").upper()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            observe_swallowed("profile_probe.on_response.request", exc)
             return
         if not path or (method, path) in seen:
             return
@@ -195,8 +198,8 @@ def probe_page_facts(page_url: str, *, session_file: str | None = None, wait_ms:
             page.goto(page_url, wait_until="domcontentloaded", timeout=30000)
             try:
                 page.wait_for_load_state("networkidle", timeout=8000)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                observe_swallowed("profile_probe.wait_networkidle", exc)
         page.wait_for_timeout(int(wait_ms))
         facts = page.evaluate(PROBE_JS)
         if screenshot:

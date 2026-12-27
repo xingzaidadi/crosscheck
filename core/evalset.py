@@ -19,6 +19,8 @@ from typing import Any, Iterable
 
 import yaml
 
+from core.observability import observe_swallowed
+
 SCHEMA_VERSION = 1
 DEFAULT_MANIFEST = Path("evalset/manifest.yaml")
 DEFAULT_ELEMENT_CHANGES = Path("evalset/element_changes.yaml")
@@ -378,7 +380,8 @@ def scan_failure_samples(workspace: str | Path, *, limit: int = MIN_FAILURE_SAMP
     for summary_path in _iter_summary_files(root):
         try:
             payload = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            observe_swallowed("evalset.scan_failure_samples", exc)
             continue
         if not isinstance(payload, dict):
             continue
