@@ -346,19 +346,140 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     case_explain.add_argument("--json", action="store_true", help="输出完整 JSON")
     case_explain.add_argument("--output", help="解释报告 JSON 输出路径")
 
+    def _add_intake_args(target: argparse.ArgumentParser) -> None:
+        target.add_argument("--prd", required=True, help="PRD/需求文本文件(.md/.txt)")
+        target.add_argument("--source", default="prd", help="来源标识(默认 prd)")
+        target.add_argument("--module", default="", help="模块名(写入条目)")
+        target.add_argument("--candidates",
+                            help="外部候选 JSON(list 或 {\"candidates\": [...]})")
+        target.add_argument("--cases", help="已有 v2 用例文件/目录(缺省用本次草稿)")
+        target.add_argument("--cases-out", dest="cases_out",
+                            help="用例草稿输出路径(.yaml/.json)")
+        target.add_argument("--out",
+                            help="输出目录(intake.json/coverage.json/coverage.md/drafts.yaml)")
+        target.add_argument("--llm", action="store_true",
+                            help="启用受护栏的 LLM 需求抽取(未启用/未配置时降级为确定性结果)")
+        target.add_argument("--llm-config", dest="llm_config",
+                            help="LLM 配置 YAML/JSON(缺省读 VTA_LLM_* / ANTHROPIC_* 环境变量)")
+        target.add_argument("--draft", action="store_true",
+                            help="生成 requirement_model + intent_planner v2 草稿 + 覆盖门禁 + 疑问清单")
+        target.add_argument("--workspace", default=None,
+                            help="workspace 目录(默认 workspace;LLM 审计/缓存放 <workspace>/.crosscheck)")
+        target.add_argument("--store", default=None,
+                            help="clarification_loop 存储目录(默认 <workspace>/clarifications)")
+        target.add_argument("--knowledge-root", dest="knowledge_root", default=None,
+                            help="知识库根目录(默认与 store 相同)")
+        target.add_argument("--json", action="store_true", help="在 stdout 打印完整结果 JSON")
+
     requirement_intake = sub.add_parser(
         "requirement-intake", help="PRD/需求文本 → 条目、未决问题、用例草稿与覆盖报告")
-    requirement_intake.add_argument("--prd", required=True, help="PRD/需求文本文件(.md/.txt)")
-    requirement_intake.add_argument("--source", default="prd", help="来源标识(默认 prd)")
-    requirement_intake.add_argument("--module", default="", help="模块名(写入条目)")
-    requirement_intake.add_argument("--candidates",
-                                    help="外部候选 JSON(list 或 {\"candidates\": [...]})")
-    requirement_intake.add_argument("--cases", help="已有 v2 用例文件/目录(缺省用本次草稿)")
-    requirement_intake.add_argument("--cases-out", dest="cases_out",
-                                    help="用例草稿输出路径(.yaml/.json)")
-    requirement_intake.add_argument("--out",
-                                    help="输出目录(intake.json/coverage.json/coverage.md/drafts.yaml)")
-    requirement_intake.add_argument("--json", action="store_true", help="在 stdout 打印完整结果 JSON")
+    _add_intake_args(requirement_intake)
+
+    requirement = sub.add_parser(
+        "requirement", help="Phase 1 需求端:requirement intake --llm --draft(条目模型/草稿/门禁/疑问清单)")
+    requirement_sub = requirement.add_subparsers(dest="requirement_command")
+    requirement_intake_v2 = requirement_sub.add_parser(
+        "intake", help="PRD/需求文本 → 条目模型、v2 草稿、覆盖门禁、remediation、疑问清单")
+    _add_intake_args(requirement_intake_v2)
+
+    clarification = sub.add_parser(
+        "clarification", help="Phase 1 疑问清单:detect 检测 / list 列表 / export 导出 / answer 回填 / accept 接受")
+    clarification_sub = clarification.add_subparsers(dest="clarification_command")
+    clr_detect = clarification_sub.add_parser("detect", help="规则库歧义检测(+可选受限 LLM 候选)")
+    clr_detect.add_argument("--prd", default=None, help="PRD/需求文本文件(.md/.txt)")
+    clr_detect.add_argument("--model", dest="model", default=None,
+                            help="requirement_model JSON(与 --prd 二选一)")
+    clr_detect.add_argument("--module", default="", help="模块名")
+    clr_detect.add_argument("--store", default=None, help="疑问清单目录(默认 workspace/clarifications)")
+    clr_detect.add_argument("--knowledge-root", dest="knowledge_root", default=None,
+                            help="知识库根目录(默认与 store 相同)")
+    clr_detect.add_argument("--llm", action="store_true", help="附加受限 LLM 歧义候选")
+    clr_detect.add_argument("--llm-config", dest="llm_config", default=None,
+                            help="LLM 配置 YAML/JSON")
+    clr_detect.add_argument("--workspace", default=None,
+                            help="workspace 目录(LLM 审计/缓存放 <workspace>/.crosscheck)")
+    clr_detect.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON")
+    clr_list = clarification_sub.add_parser("list", help="列出疑问清单(--gate:blocking open 时退出码 2)")
+    clr_list.add_argument("--store", default=None)
+    clr_list.add_argument("--status", choices=["open", "answered", "accepted"], default=None)
+    clr_list.add_argument("--severity", choices=["blocking", "info"], default=None)
+    clr_list.add_argument("--gate", action="store_true",
+                          help="存在 blocking open 疑问时退出码 2")
+    clr_list.add_argument("--json", action="store_true")
+    clr_export = clarification_sub.add_parser("export", help="导出 md / xlsx / 飞书载荷")
+    clr_export.add_argument("--store", default=None)
+    clr_export.add_argument("--format", default="md", choices=["md", "xlsx", "feishu", "all"])
+    clr_export.add_argument("--out", default=None, help="输出文件或目录")
+    clr_export.add_argument("--json", action="store_true")
+    clr_answer = clarification_sub.add_parser("answer", help="回填答案(open → answered)")
+    clr_answer.add_argument("item_id", help="疑问 id(如 CLR-001)")
+    clr_answer.add_argument("--answer", required=True, help="回答内容")
+    clr_answer.add_argument("--by", dest="answered_by", required=True, help="回答人")
+    clr_answer.add_argument("--evidence", default="", help="证据引用")
+    clr_answer.add_argument("--store", default=None)
+    clr_answer.add_argument("--knowledge-root", dest="knowledge_root", default=None)
+    clr_answer.add_argument("--json", action="store_true")
+    clr_accept = clarification_sub.add_parser("accept", help="接受口径(answered → accepted)")
+    clr_accept.add_argument("item_id", help="疑问 id(如 CLR-001)")
+    clr_accept.add_argument("--by", dest="accepted_by", required=True, help="接受人")
+    clr_accept.add_argument("--note", default="", help="接受说明")
+    clr_accept.add_argument("--evidence", default="", help="证据引用")
+    clr_accept.add_argument("--store", default=None)
+    clr_accept.add_argument("--knowledge-root", dest="knowledge_root", default=None)
+    clr_accept.add_argument("--json", action="store_true")
+
+    scenario = sub.add_parser(
+        "scenario", help="Phase 1 场景端:plan 一键规划 / matrix 覆盖矩阵 / boundary 边界值 / select 执行集 / override 人工覆盖 / schedule 调度")
+    scenario_sub = scenario.add_subparsers(dest="scenario_command")
+    sc_plan = scenario_sub.add_parser("plan", help="一键:矩阵 + 缺口 + 执行集 + 调度(+ 可选边界用例)")
+    sc_plan.add_argument("--cases", required=True, help="用例文件或目录(yaml/json)")
+    sc_plan.add_argument("--model", dest="model", default=None, help="requirement_model JSON")
+    sc_plan.add_argument("--change-impact", dest="change_impact", default=None,
+                         help="逗号分隔的变更范围,或 JSON 文件")
+    sc_plan.add_argument("--risk-config", dest="risk_config", default=None)
+    sc_plan.add_argument("--top", type=int, default=None)
+    sc_plan.add_argument("--min-priority", dest="min_priority", default=None,
+                         choices=list(("P0", "P1", "P2", "P3")))
+    sc_plan.add_argument("--workers", type=int, default=1)
+    sc_plan.add_argument("--out", default=None, help="输出目录")
+    sc_plan.add_argument("--json", action="store_true")
+    sc_matrix = scenario_sub.add_parser("matrix", help="输出模块 × 场景类型覆盖矩阵与缺口")
+    sc_matrix.add_argument("--cases", required=True)
+    sc_matrix.add_argument("--out", default=None, help="输出 .md 或 .json")
+    sc_matrix.add_argument("--json", action="store_true")
+    sc_boundary = scenario_sub.add_parser("boundary", help="从 requirement_model 生成边界值 v2 草稿")
+    sc_boundary.add_argument("--model", dest="model", default=None)
+    sc_boundary.add_argument("--prd", default=None)
+    sc_boundary.add_argument("--module", default="")
+    sc_boundary.add_argument("--id-prefix", dest="id_prefix", default="BND")
+    sc_boundary.add_argument("--out", default=None)
+    sc_boundary.add_argument("--json", action="store_true")
+    sc_select = scenario_sub.add_parser("select", help="推荐执行集/回归范围")
+    sc_select.add_argument("--cases", required=True)
+    sc_select.add_argument("--coverage", default=None)
+    sc_select.add_argument("--change-impact", dest="change_impact", default=None)
+    sc_select.add_argument("--risk-config", dest="risk_config", default=None)
+    sc_select.add_argument("--top", type=int, default=None)
+    sc_select.add_argument("--min-priority", dest="min_priority", default=None,
+                           choices=list(("P0", "P1", "P2", "P3")))
+    sc_select.add_argument("--out", default=None)
+    sc_select.add_argument("--json", action="store_true")
+    sc_override = scenario_sub.add_parser("override", help="人工 level 覆盖(必须填理由与操作人)")
+    sc_override.add_argument("--case-id", dest="case_id", required=True)
+    sc_override.add_argument("--level", required=True, choices=list(("P0", "P1", "P2", "P3")))
+    sc_override.add_argument("--reason", required=True)
+    sc_override.add_argument("--actor", required=True)
+    sc_override.add_argument("--cases", default=None)
+    sc_override.add_argument("--out", default=None)
+    sc_override.add_argument("--audit", default=None)
+    sc_override.add_argument("--json", action="store_true")
+    sc_schedule = scenario_sub.add_parser("schedule", help="按风险排序后分批")
+    sc_schedule.add_argument("--cases", required=True)
+    sc_schedule.add_argument("--workers", type=int, default=1)
+    sc_schedule.add_argument("--coverage", default=None)
+    sc_schedule.add_argument("--change-impact", dest="change_impact", default=None)
+    sc_schedule.add_argument("--risk-config", dest="risk_config", default=None)
+    sc_schedule.add_argument("--json", action="store_true")
 
     ai_casegen = sub.add_parser("ai-casegen", help="AI 起草用例(带护栏,只产出待人工确认的草案)")
     ai_casegen.add_argument("--cases", required=True)
@@ -862,7 +983,73 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "requirement-intake":
         return _run("scripts/requirement_intake.py",
                     _forward(args, ["prd", "source", "module", "candidates", "cases",
-                                    "cases_out", "out", "json"]))
+                                    "cases_out", "out", "llm", "llm_config", "draft",
+                                    "workspace", "store", "knowledge_root", "json"]))
+    if args.command == "requirement":
+        if getattr(args, "requirement_command", None) == "intake":
+            return _run("scripts/requirement_intake.py",
+                        _forward(args, ["prd", "source", "module", "candidates", "cases",
+                                        "cases_out", "out", "llm", "llm_config", "draft",
+                                        "workspace", "store", "knowledge_root", "json"]))
+        print("用法: crosscheck requirement intake --prd <文件> [--llm] [--llm-config <yaml>] "
+              "[--draft] [--out <目录>] [--workspace workspace] [--store <目录>] [--json]",
+              file=sys.stderr)
+        return 2
+    if args.command == "clarification":
+        sub = getattr(args, "clarification_command", None)
+        if sub == "detect":
+            return _run("scripts/clarification_loop.py",
+                        ["detect"] + _forward(args, ["prd", "model", "module", "store",
+                                                     "knowledge_root", "llm", "llm_config",
+                                                     "workspace", "json"]))
+        if sub == "list":
+            return _run("scripts/clarification_loop.py",
+                        ["list"] + _forward(args, ["store", "status", "severity", "gate", "json"]))
+        if sub == "export":
+            return _run("scripts/clarification_loop.py",
+                        ["export"] + _forward(args, ["store", "format", "out", "json"]))
+        if sub == "answer":
+            return _run("scripts/clarification_loop.py",
+                        ["answer", args.item_id, "--answer", args.answer,
+                         "--by", args.answered_by]
+                        + _forward(args, ["evidence", "store", "knowledge_root", "json"]))
+        if sub == "accept":
+            return _run("scripts/clarification_loop.py",
+                        ["accept", args.item_id, "--by", args.accepted_by]
+                        + _forward(args, ["note", "evidence", "store", "knowledge_root", "json"]))
+        print("用法: crosscheck clarification detect|list|export|answer <id>|accept <id> ...",
+              file=sys.stderr)
+        return 2
+    if args.command == "scenario":
+        sub = getattr(args, "scenario_command", None)
+        if sub == "plan":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["plan"] + _forward(args, ["cases", "model", "change_impact",
+                                                   "risk_config", "top", "min_priority",
+                                                   "workers", "out", "json"]))
+        if sub == "matrix":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["matrix"] + _forward(args, ["cases", "out", "json"]))
+        if sub == "boundary":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["boundary"] + _forward(args, ["model", "prd", "module", "id_prefix",
+                                                       "out", "json"]))
+        if sub == "select":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["select"] + _forward(args, ["cases", "coverage", "change_impact",
+                                                     "risk_config", "top", "min_priority",
+                                                     "out", "json"]))
+        if sub == "override":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["override"] + _forward(args, ["case_id", "level", "reason", "actor",
+                                                       "cases", "out", "audit", "json"]))
+        if sub == "schedule":
+            return _run("scripts/scenario_taxonomy.py",
+                        ["schedule"] + _forward(args, ["cases", "workers", "coverage",
+                                                       "change_impact", "risk_config", "json"]))
+        print("用法: crosscheck scenario plan|matrix|boundary|select|override|schedule ...",
+              file=sys.stderr)
+        return 2
     if args.command == "ai-casegen":
         return _run("scripts/ai_casegen.py",
                     _forward(args, ["cases", "profile", "out", "only", "llm", "model", "quiet"]))

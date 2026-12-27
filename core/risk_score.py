@@ -37,13 +37,22 @@ _SCENARIO_WEIGHTS = {
     "idempotency": 1.35,
     "negative": 1.4,
     "permission": 1.5,
+    # Phase 1 二.2 scenario_taxonomy 扩展的 3 类(旧名 happy/idempotency 继续兼容)。
+    "eventual": 1.35,
+    "recovery": 1.4,
+    "concurrency": 1.45,
 }
 _SCENARIO_ALIASES = {
     "happy": "happy", "正常": "happy", "正向": "happy", "正例": "happy",
-    "boundary": "boundary", "边界": "boundary",
+    "positive": "happy", "正向场景": "happy",
+    "boundary": "boundary", "边界": "boundary", "临界": "boundary",
     "idempotency": "idempotency", "幂等": "idempotency",
+    "idempotent": "idempotency", "幂等性": "idempotency",
     "negative": "negative", "负向": "negative", "反例": "negative", "异常": "negative",
     "permission": "permission", "权限": "permission",
+    "concurrency": "concurrency", "并发": "concurrency",
+    "recovery": "recovery", "恢复": "recovery", "故障恢复": "recovery", "回滚": "recovery",
+    "eventual": "eventual", "最终一致": "eventual", "最终一致性": "eventual", "异步": "eventual",
 }
 
 # 复杂度:在 1.0 基础上按写操作 / 权限 / 状态流转叠加。
@@ -215,7 +224,25 @@ def normalize_priority(value: Any) -> str:
     return text if text in _RANK else ""
 
 
-def _scenario_type(tags_raw: Any, intents: list[str], text: str) -> str:
+def _explicit_scenario(case: Any) -> str:
+    """用例显式声明的场景类型(scenario_type / intent.scenario),归一为内部名。"""
+    if not isinstance(case, dict):
+        return ""
+    raw_values: list[Any] = [case.get("scenario_type")]
+    intent = case.get("intent")
+    if isinstance(intent, dict):
+        raw_values.append(intent.get("scenario"))
+    for raw in raw_values:
+        token = str(raw or "").strip().lower()
+        if token and token in _SCENARIO_ALIASES:
+            return _SCENARIO_ALIASES[token]
+    return ""
+
+
+def _scenario_type(tags_raw: Any, intents: list[str], text: str,
+                   explicit: str = "") -> str:
+    if explicit and explicit in _SCENARIO_WEIGHTS:
+        return explicit
     matched = []
     for token in _parse_tags(tags_raw):
         scenario = _SCENARIO_ALIASES.get(token)
@@ -263,7 +290,8 @@ def score_case(case: Any, *, intents: list[str] | None = None,
     if workflow:
         complexity += _COMPLEXITY_WEIGHTS["workflow"]
 
-    scenario = _scenario_type(_tags(case), intents, case_text)
+    scenario = _scenario_type(_tags(case), intents, case_text,
+                              explicit=_explicit_scenario(case))
     scenario_weight = _SCENARIO_WEIGHTS[scenario]
 
     raw_defects, defect_key = _lookup_key(defect_history, _case_id(case), module)

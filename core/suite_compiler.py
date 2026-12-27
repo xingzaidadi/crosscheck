@@ -130,7 +130,10 @@ def _resolve_knowledge_dependencies(case: dict[str, Any], context: SuiteContext)
     return dependencies
 
 
-def compile_suite(suite: dict[str, Any], cases: list[dict[str, Any]], context: SuiteContext) -> tuple[list[ExecSpec], list[dict]]:
+def compile_suite(suite: dict[str, Any], cases: list[dict[str, Any]], context: SuiteContext, *,
+                  requirement_model: dict[str, Any] | None = None,
+                  min_coverage: float = 1.0,
+                  allow_partial: bool = False) -> tuple[list[ExecSpec], list[dict]]:
     specs: list[ExecSpec] = []
     invalid: list[dict] = []
     for case in cases:
@@ -140,6 +143,19 @@ def compile_suite(suite: dict[str, Any], cases: list[dict[str, Any]], context: S
             specs.append(compile_case(case, suite, context))
         except Exception as exc:  # noqa: BLE001
             invalid.append({"case_id": case.get("case_id", ""), "error": str(exc)})
+    if requirement_model is not None:
+        from core.requirement_model import coverage_gate, coverage_traceability
+        ready_cases = [case for case in cases if case.get("status") == "ready"]
+        report = coverage_traceability(requirement_model, ready_cases)
+        gate = coverage_gate(report, min_coverage=min_coverage, allow_partial=allow_partial)
+        if not gate["passed"]:
+            detail = "; ".join(gate.get("reasons") or [])
+            invalid.append({
+                "case_id": "__coverage__",
+                "error": (f"requirement coverage gate failed: coverage={gate['coverage']} "
+                          f"< {gate['min_coverage']}; gaps={len(gate['gaps'])}"
+                          + (f"; {detail}" if detail else "")),
+            })
     return specs, invalid
 
 

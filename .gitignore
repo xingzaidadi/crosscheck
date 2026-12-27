@@ -49,3 +49,4 @@ coverage_gate_report.json
 /.audit_*
 /.agent_context/
 /migou-risk
+/.crosscheck/
