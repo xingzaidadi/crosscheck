@@ -18,7 +18,7 @@ from typing import Any
 
 from core.acceptance_gate import normalize_pass_policy
 from core.business_oracle import compile_business_oracles
-from core.case_v2 import content_hash
+from core.case_v2 import content_hash, content_hash_matches
 from core.evidence_model import LAYER_AUTHORITY, normalize_assertion, normalize_provenance
 from core.expectation_ledger import build_expectation_ledger
 
@@ -217,7 +217,7 @@ def explain_case(case: dict, *, default_author: str = "") -> dict[str, Any]:
     approval = case.get("approval") if isinstance(case.get("approval"), dict) else {}
     current_hash = content_hash(case)
     stored_hash = str(approval.get("content_hash") or "")
-    hash_match = (stored_hash == current_hash) if stored_hash else None
+    hash_match = content_hash_matches(stored_hash, case) if stored_hash else None
 
     by_layer: dict[str, int] = {}
     for row in assertions:

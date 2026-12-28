@@ -9,7 +9,8 @@ from typing import Any
 
 import yaml
 
-from .case_v2 import migrate_v1, validate_v2
+from .case_v2 import content_hash as _case_v2_content_hash
+from .case_v2 import content_hash_matches, migrate_v1, validate_v2
 from .suite_sequence import validate_sequences
 
 
@@ -85,8 +86,8 @@ def source_hash(data: dict[str, Any]) -> str:
 
 
 def case_content_hash(case: dict[str, Any]) -> str:
-    clean = {key: value for key, value in case.items() if key not in {"approval", "compiled"}}
-    return source_hash(clean)
+    """用例内容指纹:与 core.case_v2.content_hash 同一口径(完整 64 位 sha256)。"""
+    return _case_v2_content_hash(case)
 
 
 def execution_id(case: dict[str, Any]) -> str:
@@ -142,8 +143,7 @@ def score_case(case: dict[str, Any], expected_suite: str | None = None) -> dict[
         errors.append("ready case is incomplete")
     if case.get("status") == "ready":
         approval = case.get("approval") or {}
-        expected_hash = case_content_hash(case)
-        if approval.get("status") != "human_verified" or approval.get("content_hash") != expected_hash:
+        if approval.get("status") != "human_verified" or not content_hash_matches(approval.get("content_hash"), case):
             errors.append("ready case requires human_verified approval bound to current content_hash")
         execution = case.get("execution") or {}
         errors.extend(f"unknown execution key: {key}" for key in sorted(set(execution) - ALLOWED_EXECUTION_KEYS))

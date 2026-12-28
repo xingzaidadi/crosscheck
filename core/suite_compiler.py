@@ -10,7 +10,7 @@ from core.spec import ExecSpec
 from core.knowledge import KnowledgeBase
 from core.suite_context import SuiteContext
 from core.suite_dsl import assertion_ids, case_content_hash, execution_id, score_case, source_hash
-from core.case_v2 import migrate_v1, to_legacy_execution, validate_v2
+from core.case_v2 import content_hash_matches, migrate_v1, to_legacy_execution, validate_v2
 from core.suite_bindings import resolve_bindings
 from core.approved_asset_execution import inject_approved_assets
 from core.clarification_lists import blocking_open_questions, executable_block_reason, extract_items
@@ -47,7 +47,7 @@ def compile_case(case: dict[str, Any], suite: dict[str, Any], context: SuiteCont
     else:
         case_for_score = case
     original_approval = original.get("approval") or {}
-    if original_approval.get("status") != "human_verified" or original_approval.get("content_hash") != case_content_hash(original):
+    if original_approval.get("status") != "human_verified" or not content_hash_matches(original_approval.get("content_hash"), original):
         raise ValueError("approval must match original canonical case content_hash")
     result = score_case(case_for_score, str(suite["suite_id"]))
     if int(original.get("schema_version") or 1) >= 2:

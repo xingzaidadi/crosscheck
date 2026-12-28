@@ -262,6 +262,19 @@ def content_hash(case: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def content_hash_matches(stored: Any, case: dict[str, Any]) -> bool:
+    """审批记录的 content_hash 是否与当前用例内容一致。
+
+    统一口径为 content_hash() 的完整 64 位 sha256;兼容历史 16 位前缀
+    (早期 suite_dsl.case_content_hash 的截断值)。
+    """
+    text = str(stored or "").strip()
+    if not text:
+        return False
+    full = content_hash(case)
+    return text == full or text == full[:16]
+
+
 def to_legacy_execution(case: dict[str, Any]) -> dict[str, Any]:
     """Project v2 into the current deterministic executor shape.
 
