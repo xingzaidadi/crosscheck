@@ -30,22 +30,26 @@
 | `core/browser_explorer.py` | Safe, read-only browser exploration for unresolved UI assertion candidates. | 函数 1 |
 | `core/browser_session.py` | 统一的浏览器会话入口:launch / context / page / 关停只在这里定义一次。 | 函数 3 · 类 2 |
 | `core/business_capabilities.py` | Business-neutral adapters for declarative business capability packs. | 类 1 |
+| `core/business_oracle.py` | B2 业务 Oracle DSL + 模板库。 | 函数 9 |
 | `core/business_skill.py` | Discover and validate reusable business skill packs in a workspace. | 函数 3 · 类 1 |
 | `core/case_auditor.py` | Deterministic case quality and readiness auditor. | 函数 2 |
 | `core/case_compile.py` | Compile prose cases into the v2 contract with typed unresolved reasons. | 函数 3 |
 | `core/case_contract.py` | v2 用例合同的结构校验(无第三方依赖)。 | 函数 2 |
 | `core/case_evidence.py` | Ingest supporting project materials without turning them into manual config. | 函数 2 |
-| `core/case_execution.py` | Compiled v2 case -> executable agent plan (no prose re-parsing). | 函数 10 |
+| `core/case_execution.py` | Compiled v2 case -> executable agent plan (no prose re-parsing). | 函数 13 |
+| `core/case_execution_binding.py` | v2 用例执行绑定:通用生成器 + 校验链。 | 函数 4 |
+| `core/case_export_merge.py` | 三.3 三方语义合并:原用例 / 导出文件(人工修改前) / 人工修改后 → 合并结果。 | 函数 3 |
 | `core/case_feedback.py` | P2-10 失败归因回流:把 case-run 的失败行归因成 step/selector/assertion 类 issue 写回用例。 | 函数 3 |
 | `core/case_identity.py` | Stable case identity across suite versions and recycled display IDs. | 函数 3 |
 | `core/case_orchestration.py` | Use-case-first planning and coverage accounting for UI Agent runs. | 函数 4 · 类 1 |
 | `core/case_review.py` | P1-6:用例人工复核(case-review)—— 接受/驳回并写回 approval。 | 函数 2 |
 | `core/case_schedule.py` | 用例执行排程(阶段 D):只读用例可并发,写用例强制串行。 | 函数 2 |
 | `core/case_source.py` | 用例接入层:把各种格式的用例文件读成 RawCase(散文原样,不做语义解析)。 | 函数 1 · 类 1 |
-| `core/case_v2.py` | Case v2 contract, migration and deterministic validation. | 函数 7 |
+| `core/case_v2.py` | Case v2 contract, migration and deterministic validation. | 函数 8 |
 | `core/casegen.py` | 用例生成器:把散文用例编译成"工具可执行"的 v2 结构化用例。 | 函数 4 · 类 4 |
 | `core/circuit_breaker.py` | Global circuit breaker: deterministic stop condition for AI self-heal loops. | 函数 8 · 类 3 |
 | `core/clarification_lists.py` | 风险 / 假设 / 疑问三清单结构化(clarifications)。 | 函数 9 · 类 1 |
+| `core/clarification_loop.py` | Phase 1 二.1 clarification_loop:歧义检测 → 结构化疑问 → 导出 → 回填 → 状态机 → 知识闭环 → 审计。 | 函数 4 · 类 1 |
 | `core/cleaner.py` | 清理 + 登记册:数据隔离三件套之一,外加"清理失败兜底"。 | 类 1 |
 | `core/config.py` | 读取 <workspace>/config/db.yaml、credentials.yaml。真实值不入库(见 .gitignore)。 | 函数 6 |
 | `core/connectors.py` | 适配器(操作·感知层)工厂收口:把 adapter 的构造从各处写死的 `ApiAdapter(...)` | 函数 1 |
@@ -69,6 +73,7 @@
 | `core/discovery/fields.py` | 前端探针(通用,任意表单):枚举控件(标签/类型/必填/占位/可选值)+ 读校验报错。 | 函数 2 |
 | `core/discovery/knowledge.py` | 自进化字段知识库:每个功能一份 <workspace>/knowledge_base/field_intel/<feature>.json。 | 类 1 |
 | `core/discovery/page_probe.py` | 表格结构探测(前置操作·通用):给一个列表/明细页,自动产出 UI 断言要用的 | 函数 7 |
+| `core/discovery/profile_probe.py` | 通用页面事实探测 → PageProfile 草稿(只读、零业务)。 | 函数 2 |
 | `core/discovery/resolver.py` | 值解析器(通用):给一个已发现的字段,按来源优先级决定"该填什么值"。 | 函数 1 |
 | `core/discovery/srcmap.py` | 源码图·接口契约自发现(通用、零业务):从 Spring/Java 后端源码读出"接口契约"—— | 函数 4 |
 | `core/disposition.py` | 用例去向(CaseDisposition)一等公民(零业务):把一条用例"最终落在哪、球在谁手里" | 函数 2 · 类 1 |
@@ -77,10 +82,13 @@
 | `core/environments.py` | 多环境/多账号(阶段 D):一个 profile = 一个环境,同一套用例逐环境执行。 | 函数 5 · 类 1 |
 | `core/envmap.py` | 多步向导枚举自发现(通用、零业务):有些入口是"多步选择",后一步的选项依赖前面所选 | 函数 4 |
 | `core/envneeds.py` | 通用环境待补清单生成器(零业务):把每条"没通过"的用例按**该谁补**归类—— | 函数 4 |
+| `core/evalset.py` | 评测集骨架(方案 v1.6 §2.4):版本化清单 + 指标计算 + 门禁判定。 | 函数 14 |
 | `core/eventmap.py` | 异步事件口径自发现(通用、零业务):很多写动作的下游效果是**异步**落地的(事件消费→事件表、 | 函数 5 |
 | `core/events.py` | 异步/事件校验(通用,两源):等异步动作产生的"事件/通知"落地,再按标记断言。 | 函数 1 |
+| `core/evidence_model.py` | B1 统一断言 / 证据模型。 | 函数 9 |
 | `core/evidence_provider.py` | 非功能证据 provider 契约与摄取骨架。 | 函数 7 · 类 4 |
-| `core/evidence_sufficiency.py` | Decide whether available evidence proves the stated test objective. | 函数 2 |
+| `core/evidence_sufficiency.py` | Decide whether available evidence proves the stated test objective. | 函数 4 |
+| `core/execution_guard.py` | B5 执行守卫:默认执行链路强制门禁。 | 函数 5 |
 | `core/executor.py` | 执行器 —— 一条用例的生命周期编排。控制流写死,不让 AI 驱动。 | 类 1 |
 | `core/expectation_ledger.py` | 预期台账:业务用例的每条预期都必须有去向。 | 函数 4 |
 | `core/exploration_actions.py` | Pure helpers for deriving safe, read-only UI action candidates. | 函数 2 |
@@ -88,7 +96,7 @@
 | `core/exploration_promotion.py` | Promote reviewed exploration assets into suite-local assertion bindings. | 函数 1 |
 | `core/external_acceptance.py` | Validate evidence from three real, unrelated external-system acceptance runs. | 函数 2 |
 | `core/external_adapters.py` | Plugin contracts for external events, object storage and callbacks. | 函数 1 · 类 4 |
-| `core/failure_class.py` | Canonical failure taxonomy shared by runners, reports, and acceptance gates. | 函数 5 · 类 1 |
+| `core/failure_class.py` | Canonical failure taxonomy shared by runners, reports, and acceptance gates. | 函数 11 · 类 1 |
 | `core/fault_layer_classifier.py` | 故障层分类器(FaultLayerClassifier):把执行证据归到最可能的故障层。 | 函数 3 |
 | `core/feature_gate.py` | Feature-level frozen acceptance gate. | 函数 1 · 类 1 |
 | `core/fidelity.py` | 走单对账·执行保真度打分(通用基建,零业务,纯函数)。 | 函数 6 · 类 2 |
@@ -107,6 +115,7 @@
 | `core/gap_rules.py` | 缺口判定规则(零业务),收口到 registry 的 "gap_rule" kind:证据类型 → 判定规则。 | 函数 1 · 类 2 |
 | `core/gates.py` | Unified G0/G1/G2/G-A/G-L gate evaluator. | 函数 1 |
 | `core/golden_regression.py` | P1-8 金标回归集:规则/生成器变更后跑 case-audit + casegen + acceptance,输出趋势。 | 函数 3 |
+| `core/intent_planner.py` | Phase 1 一.3 intent_planner:RequirementItem → TestIntent → case v2 草稿 → Oracle 候选。 | 函数 4 |
 | `core/interfaces.py` | 通用内核的抽象与数据结构 —— 整个框架的架构核心。 | 类 7 |
 | `core/invariants.py` | 通用计算不变量(optimization 2):断言"落库某字段 == 提交字段的公式"。 | 函数 3 |
 | `core/knowledge.py` | Persistent, scoped project knowledge used by planning and execution. | 函数 3 · 类 1 |
@@ -115,7 +124,8 @@
 | `core/layered_execution.py` | Independent UI/API/DB subplan result aggregation. | 函数 1 · 类 2 |
 | `core/layers.py` | 三管齐下·验证层分类(通用、零业务):判定每条用例需要哪几层验证—— | 函数 2 |
 | `core/lineage.py` | Execution variable and object lineage tracking. | 类 2 |
-| `core/llm_compile.py` | 可选 LLM 编译 pass:把 NOT_OBSERVABLE 预期转成受限枚举断言。 | 函数 5 |
+| `core/llm_compile.py` | 可选 LLM 编译 pass:把 NOT_OBSERVABLE 预期转成受限枚举断言。 | 函数 7 |
+| `core/llm_requirement.py` | Phase 1 一.3 llm_requirement:受护栏约束的 LLM 条目抽取(G1–G9)。 | 函数 12 |
 | `core/local_case_runner.py` | Local Case v2 runner for deterministic business-arsenal acceptance. | 函数 1 |
 | `core/local_delivery_acceptance.py` | Unified local delivery acceptance report for G3/G4/G5 and gates. | 函数 1 |
 | `core/login.py` | 登录态获取。两种模式(由 profile 的 login.mode 决定): | 函数 7 · 类 2 |
@@ -165,15 +175,17 @@
 | `core/release_audit.py` | Append-only audit trail for release-gate decisions (hash-chained JSONL). | 函数 4 |
 | `core/release_gate.py` | Release-gate MVP: aggregate existing building blocks into one release verdict. | 函数 4 |
 | `core/release_policy.py` | Release policy loader and validator (release-policy.yaml is the single source of truth). | 函数 9 |
+| `core/release_signoff.py` | conditional 维度签认:写 release-evidence.yaml 的 dimensions.<name> 并重算 manifest_hash。 | 函数 1 · 类 1 |
 | `core/release_waiver.py` | Release waiver evaluation: auto-apply conditional-dimension waivers. | 函数 4 |
 | `core/remediation_generator.py` | Generate reviewable remediation tasks for blocked business test cases. | 函数 3 |
 | `core/remediation_review.py` | Review and safely promote remediation drafts into approved assets. | 函数 3 |
 | `core/report.py` | 测试报告(HTML,自包含)。把一次运行的四类证据串成一页: | 函数 1 |
 | `core/reporter.py` | 报告:汇总每条用例的判定,输出人能读的控制台文本 + 一页 HTML。 | 类 1 |
 | `core/reporting/__init__.py` | 报表门面:调用方从 core.reporting 取,不必记各模块各自导出什么。 | — |
-| `core/reporting/case_exporter.py` | 用例导出器:把 v2 用例导出成 Markdown / xlsx 人工复核表。 | 函数 5 |
+| `core/reporting/case_exporter.py` | 用例导出器:把 v2 用例导出成 Markdown / xlsx 人工复核表。 | 函数 12 |
 | `core/reporting/ui_report.py` | UI-only 摘要 → 规范报告:把 summary.json 里的用例行渲染成 HTML。 | 函数 2 |
 | `core/requirement_intake.py` | P1-3:requirement_intake —— PRD 材料 → 编号条目(规则抽取/候选校验/用例草稿/覆盖统计)。 | 函数 6 |
+| `core/requirement_model.py` | Phase 1 一.3 requirement_model:多源材料 → 带溯源的结构化条目模型。 | 函数 16 |
 | `core/residue.py` | 残留哨兵(通用、零业务):跑后扫各表的标记列,揪出"本该清掉却留下"的造数行。 | 函数 1 |
 | `core/review_gate.py` | Diff-triggered review gate: match base-branch rules against the current change. | 函数 2 |
 | `core/review_rules.py` | Diff-triggered reliability checklist, read immutably from the base branch. | 函数 4 |
@@ -189,7 +201,9 @@
 | `core/run_events.py` | Append-only run event facts used by reports, recovery, and audit. | 函数 2 |
 | `core/run_quality.py` | 运行质量分:从一次 case-run 的 summary.json 折算"这次跑得有多可判"。 | 函数 2 |
 | `core/run_registry.py` | Transactional registry for arsenal runs, objects, leases and steps. | 类 1 |
-| `core/run_report.py` | 富测试报告渲染:一次运行一个文件夹,report.html 详列每条用例的 | 函数 4 |
+| `core/run_report.py` | 富测试报告渲染:一次运行一个文件夹,report.html 详列每条用例的 | 函数 5 |
+| `core/scenario_selector.py` | Phase 1 二.2 scenario_selector:risk_score × 覆盖缺口 × 历史缺陷 × 变更影响 → 推荐执行集/回归范围。 | 函数 7 |
+| `core/scenario_taxonomy.py` | Phase 1 二.2 scenario_taxonomy:场景类型 taxonomy、覆盖矩阵与边界值批量生成。 | 函数 12 |
 | `core/scorecard.py` | 计分卡(通用、零业务):把工具成熟度从"人写自评"变成"机器实测产出"。 | 函数 8 · 类 1 |
 | `core/security.py` | Security boundaries shared by database cleanup and workspace script execution. | 函数 4 |
 | `core/session_ensure.py` | 登录态自动续期:跑批前,对本批用例用到的会话逐个"检活 → 失效则按 B 模式重登"。 | 函数 4 |
@@ -209,6 +223,7 @@
 | `core/stage_runner.py` | 子 Agent 协议 + 写作用域隔离门禁(通用、零业务、可测)。 | 函数 4 · 类 4 |
 | `core/state_recipe.py` | 状态配方(通用):声明式"要某状态的单,先跑哪几步"。把"前置状态造法"从每条用例手写 | 函数 2 |
 | `core/step_checkpoint.py` | Per-step checkpoints for Case v2 steps. | 函数 3 |
+| `core/success_rule.py` | 二.6 成功规则(success_rule)统一解析与解释。 | 函数 5 |
 | `core/suite_acceptance.py` | 验收自检:把一次 case-run 的 summary 判成"可否交付"。 | 函数 1 |
 | `core/suite_bindings.py` | Resolve suite-local actors, fixture recipes, actions and assertion bindings. | 函数 1 |
 | `core/suite_compiler.py` | Compile approved canonical cases into deterministic ExecSpec objects. | 函数 4 |
@@ -223,7 +238,7 @@
 | `core/task/service.py` | Task lifecycle, validation, transition rules, and execution bookkeeping. | 类 3 |
 | `core/task/store.py` | Filesystem task store with atomic records and append-only events. | 类 2 |
 | `core/three_stage_wiring.py` | 三段式装配:把 SpecAgent/ActionsAgent/EvidenceAgent 的注入闭包接到真实组件 | 函数 6 |
-| `core/triage.py` | 失败自动归因(optimization 4):失败用例自动分三桶,减少人判"是 bug 还是我配错"。 | 函数 2 |
+| `core/triage.py` | 失败自动归因(optimization 4):失败用例自动分三桶,减少人判"是 bug 还是我配错"。 | 函数 9 |
 | `core/ui_actions.py` | 语义 UI 动作回放(通用,UI 深水区):把页面操作记成"按标签/表头语义定位"的步骤, | 函数 1 |
 | `core/ui_agent/__init__.py` | Autonomous, evidence-first UI test agent. | — |
 | `core/ui_agent/acceptance.py` | Real-application acceptance metrics for autonomous UI testing. | 函数 1 |
@@ -247,7 +262,7 @@
 | `core/ui_application_model.py` | Versioned application model shared by UI onboarding and execution tooling. | 函数 4 · 类 1 |
 | `core/ui_autospec.py` | UI 规格自动装配(前置总编排的一环):把 page_probe 探到的页面结构 + 已有功能库映射, | 函数 2 |
 | `core/ui_check.py` | 三层一致性校验(库 ↔ 接口 ↔ 页面渲染)的编排。 | 函数 2 |
-| `core/ui_exec.py` | Deterministic UI execution primitives shared by every UI entry point. | 函数 3 |
+| `core/ui_exec.py` | Deterministic UI execution primitives shared by every UI entry point. | 函数 4 |
 | `core/ui_field.py` | UI 字段状态断言(通用):验"某字段被联动带出成期望值"+"字段是否只读/不可编辑"。 | 函数 1 |
 | `core/ui_first.py` | UI-first readiness and verdict semantics. | 函数 3 |
 | `core/ui_fixture_lifecycle.py` | Safe declarative fixture creation and cleanup ledger for UI runs. | 函数 2 |
@@ -268,7 +283,8 @@
 | `core/verifier.py` | 校验:API 响应断言 + DB 精确断言 + 页面预期(diff 安全网在 SnapshotGuard 里)。 | 类 1 |
 | `core/visual_gate.py` | Deterministic image comparison primitives used by visual acceptance. | 函数 2 |
 | `core/visual_store.py` | Visual baseline storage with explicit approval metadata. | 类 1 |
-| `core/wait_policy.py` | 统一的 UI 稳定等待预算:让每次"等多久"有名字、可审计、可统一调整。 | 函数 1 · 类 1 |
+| `core/vocabulary.py` | 页面文案词表:从真实渲染证据学习,自动闭合"存在性列表"里的未登记文案。 | 函数 9 |
+| `core/wait_policy.py` | 统一的 UI 稳定等待预算:让每次"等多久"有名字、可审计、可统一调整。 | 函数 3 · 类 2 |
 | `core/workspace.py` | Workspace 路径解析器。框架只放通用代码 + 模板;站点配置、库连接、知识库、抓取样本等 | 函数 10 |
 | `core/write_cleanup.py` | 写用例清理契约与残留核对（阶段 B）。 | 函数 13 |
 | `core/write_policy.py` | Validate explicit, bounded write-test permissions. | 函数 4 · 类 1 |

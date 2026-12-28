@@ -281,6 +281,18 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
                              action="append", default=[],
                              help="接受澄清项风险并留署名,格式 id[=署名](可重复)")
 
+    case_bind = sub.add_parser(
+        "case-bind", help="v2 用例执行绑定生成 + 校验(对齐 target suite,dry-run compile_case)")
+    case_bind.add_argument("--cases", required=True, help="v2 用例目录或单个 YAML 文件")
+    case_bind.add_argument("--suite", required=True, help="suite 目录(含 suite.yaml)或 suite.yaml")
+    case_bind.add_argument("--workspace", default=None,
+                           help="workspace 根(缺省由 <workspace>/suites/ 布局推导)")
+    case_bind.add_argument("--out-dir", dest="out_dir", default=None,
+                           help="把绑定通过的用例写到该目录(不动原件)")
+    case_bind.add_argument("--write", action="store_true", help="把绑定通过的用例写回原文件")
+    case_bind.add_argument("--output", default=None, help="JSON 报告输出路径")
+    case_bind.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON 结果")
+
     case_export = sub.add_parser("case-export", help="v2 用例导出为 Markdown / xlsx 人工复核稿 / 流程文档")
     case_export.add_argument("--cases", required=True,
                              help="v2 用例目录或文件;--format flow 时为 suite 目录或 suite 文件")
@@ -965,6 +977,10 @@ def dispatch(args: argparse.Namespace) -> int:
         for item in args.accept_clarification:
             values.extend(["--accept-clarification", str(item)])
         return _run("scripts/case_review.py", values)
+    if args.command == "case-bind":
+        return _run("scripts/case_bind.py",
+                    _forward(args, ["cases", "suite", "workspace", "out_dir",
+                                    "write", "output", "json"]))
     if args.command == "case-export":
         return _run("scripts/case_export.py",
                     _forward(args, ["cases", "out", "format", "stem", "sheet_name"]))

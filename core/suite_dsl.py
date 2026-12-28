@@ -21,6 +21,10 @@ ALLOWED_CASE_KEYS = {
     "scenario_type", "business_tags", "layers", "actors", "data", "actions", "assertions", "cleanup",
     "evidence", "approval", "execution", "notes", "open_questions", "knowledge_refs",
     "actor", "traceability", "intent", "preconditions", "action", "oracles", "wait", "raw_v2",
+    # v2 合同字段(requirement-intake / casegen 产出):编译前由 validate_v2 校验,不是 unknown key
+    "module", "risk", "write_risk", "destructive_risk", "data_requirements", "conditional_oracles",
+    "api_calls", "business_oracles", "issues", "requirement_ref", "origin", "generator",
+    "provenance", "pass_policy",
 }
 ALLOWED_EXECUTION_KEYS = {
     "mode", "kind", "act_via", "feature", "db", "base_url", "session", "request", "ui",
