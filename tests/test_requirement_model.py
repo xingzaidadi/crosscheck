@@ -405,3 +405,85 @@ def test_write_model(tmp_path):
     assert target.is_file()
     saved = json.loads(target.read_text(encoding="utf-8"))
     assert saved["total"] == model["total"]
+
+
+TEMPLATE_PRD = """# 订单管理
+
+## 一、需求背景/目标
+1. 业务背景
+- 若金额超过 1000 则销售员应展示审批入口
+- 销售员可以查看自己的订单
+
+## 三、产品方案
+### 5.2 订单列表
+- 点击作废按钮后订单状态变更为已作废
+- 点击关闭后，提示是否关闭当前单据
+- 点击转办增加弹窗，选择员工
+
+## 五、参考文献和引用文档
+- 销售员可以查看引用文档
+
+## 六、评审记录
+填写说明：
+- 若评审通过则系统应展示澄清结论
+点击图片可查看完整电子表格
+点击查看大图
+
+## 八、问题及澄清
+- 若评审驳回则系统应展示澄清原因
+"""
+
+
+def test_extract_prd_skips_template_sections_and_records_section():
+    model = rm.extract_items(TEMPLATE_PRD, source_type="prd", module="order")
+    quotes = [item["source_quote"] for item in model["items"]]
+    assert quotes, "业务段应正常抽取"
+    assert not any("引用文档" in q for q in quotes)
+    assert not any("评审记录" in q for q in quotes)
+    assert not any("澄清结论" in q or "澄清原因" in q for q in quotes)
+    assert not any("点击图片" in q or "点击查看大图" in q or "填写说明" in q
+                   for q in quotes)
+    item_ids = {item["id"] for item in model["items"]}
+    for question in model["open_questions"]:
+        assert question["req_id"] in item_ids
+    for item in model["items"]:
+        assert "section" in item
+        assert rm.validate_item(item) == []
+    action = next(i for i in model["items"] if "作废按钮" in i["text"])
+    assert "5.2 订单列表" in action["section"]
+    assert "三、产品方案" in action["section"]
+    rule = next(i for i in model["items"] if i["kind"] == "rule")
+    assert "一、需求背景/目标" in rule["section"]
+    assert not any("点击后" in i["text"] for i in model["items"])
+
+
+def test_extract_click_fallback_requires_control_or_context():
+    assert rm._extract_click("点击图片可查看完整电子表格") == ""
+    assert rm._extract_click("点击查看大图") == ""
+    assert rm._extract_click("点击后增加弹窗，提示是否撤回") == ""
+    assert rm._extract_click("点击后跳转至详情页面") == ""
+    assert rm._extract_click("点击作废按钮后订单状态变更为已作废") == "作废按钮"
+    assert rm._extract_click("点击关闭后，提示是否继续") == "关闭"
+    assert rm._extract_click("点击导入，弹出导入弹窗") == "导入"
+    assert rm._extract_click("点击修改后进入单据修改页面") == "修改"
+    assert rm._extract_click("点击转办增加弹窗，选择员工") == "转办"
+    assert rm._extract_click("点击下一步进入预览页面") == "下一步"
+
+
+def test_reject_item_marks_non_business_and_skips_coverage():
+    model = rm.extract_items(PRD, source_type="prd", module="order")
+    target = next(i for i in model["items"] if i["kind"] == "action")
+    rm.reject_item(model, target["id"], reason="模板占位文字", by="刘四星",
+                   rejected_at="2026-12-28T03:30:00")
+    assert target["status"] == "rejected"
+    assert target["rejection"] == {"reason": "模板占位文字", "by": "刘四星",
+                                   "ts": "2026-12-28T03:30:00"}
+    assert rm.validate_item(target) == []
+    assert target["hash"] == rm.item_hash(target)
+    assert target["id"] not in model["needs_input"]
+    report = rm.coverage_traceability(model, [])
+    assert target["id"] not in report["by_requirement"]
+    assert report["total"] == model["total"] - 1
+    assert target["id"] not in report["uncovered"]
+    with pytest.raises(KeyError):
+        rm.reject_item(model, "REQ-999", reason="不存在", by="刘四星")

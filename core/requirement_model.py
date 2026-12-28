@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,27 @@ _PERMISSION_LINE = re.compile(
 _ALLOW_VERBS = {"可以", "可", "仅可", "允许"}
 _HEADING_OR_NUMBER = re.compile(r"^\s*(?:#{1,6}\s+|\d+(?:\.\d+)*[\.、)]\s*)\S")
 _ROLE_SPLIT = re.compile(r"[和与及、,，/]")
+
+# 非业务模板段:顶级标题命中任一词时整段跳过(修订记录/评审记录/参考文献/目录/
+# 填写说明/问题及澄清等),避免模板提示文字被抽成条目。
+SKIP_SECTION_HINTS = (
+    "修订记录", "变更记录", "修改记录", "版本记录",
+    "评审记录", "参考文献", "引用文档", "目录",
+    "填写说明", "问题及澄清",
+)
+# 占位/提示文案:模板占位行不参与任何抽取。
+_PLACEHOLDER = re.compile(
+    r"点击图片可?查看完整电子表格|点击查看(?:大图|原图|完整电子表格|完整)"
+    r"|该类型的内容暂不支持下载|^请填写[^，,。；;]{0,30}$|^填写说明[：:]?$")
+# 点击回退名的截断词:命中即截断(如「转办增加弹窗」→「转办」),
+# 剩余不足 2 字视为无控件名(如「后增加弹窗」→「」)。
+_CLICK_STOP = re.compile(
+    r"后|时|前|增加|弹出|弹窗|提示|显示|展示|跳转|进入|查看|大图|原图|完整|"
+    r"电子表格|图片|存储|需要|选中|勾选")
+_TOP_HEADING_MD = re.compile(r"^(?P<hashes>#{1,2})\s+(?P<title>\S.*)$")
+_TOP_HEADING_CN = re.compile(r"^(?P<title>[一二三四五六七八九十]+[、.．]\s*\S.*)$")
+_SUB_HEADING = re.compile(
+    r"^(?:#{3,6}\s+(?P<md>\S.*)|\d+(?:\.\d+)*[.、]?\s+(?P<num>\S.*))$")
 
 _TYPE_MAP = {
     "string": "string", "str": "string", "char": "string", "varchar": "string",
@@ -160,7 +182,8 @@ def _build_item(item_id: str, *, kind: str, text: str, source_quote: str,
                 acceptance_criteria: list[str] | None = None,
                 data_preconditions: list[str] | None = None,
                 page_facts: list[str] | None = None,
-                provenance: dict[str, Any] | None = None) -> dict[str, Any]:
+                provenance: dict[str, Any] | None = None,
+                section: str = "") -> dict[str, Any]:
     item: dict[str, Any] = {
         "id": item_id,
         "req_id": item_id,
@@ -180,6 +203,7 @@ def _build_item(item_id: str, *, kind: str, text: str, source_quote: str,
         "acceptance_criteria": list(acceptance_criteria or []),
         "data_preconditions": list(data_preconditions or []),
         "page_facts": list(page_facts or []),
+        "section": str(section or ""),
     }
     if provenance:
         item["provenance"] = dict(provenance)
@@ -305,8 +329,60 @@ def _extract_transitions(text: str) -> list[dict[str, Any]]:
 
 
 def _extract_click(text: str) -> str:
-    match = _CLICK_ACTION.search(text) or _CLICK_FALLBACK.search(text)
-    return match.group("name").strip() if match else ""
+    """抽取点击动作控件名:优先「按钮/链接/图标/菜单/页签/入口」类控件名;
+    回退分支排除占位文案,按 _CLICK_STOP 截断,截断后不足 2 字视为无控件名。"""
+    if _is_placeholder(text):
+        return ""
+    match = _CLICK_ACTION.search(text)
+    if match:
+        return match.group("name").strip()
+    for match in _CLICK_FALLBACK.finditer(text):
+        name = match.group("name").strip()
+        stop = _CLICK_STOP.search(name)
+        if stop:
+            name = name[:stop.start()].strip()
+        if 2 <= len(name) <= 8:
+            return name
+    return ""
+
+
+def _is_placeholder(text: Any) -> bool:
+    """判断一行/一段文字是否属于模板占位或填写提示。"""
+    return bool(_PLACEHOLDER.search(str(text or "").strip()))
+
+
+def _section_map(lines: list[str]) -> tuple[list[str], list[bool]]:
+    """逐行计算 (section, excluded)。
+
+    section 为「顶级标题 / 子标题」路径(无子标题时仅顶级标题);excluded 表示该行
+    位于 SKIP_SECTION_HINTS 命中的顶级章节内(整段不参与抽取)。
+    顶级标题 = Markdown `#`/`##` 或中文序号「一、…」;子标题 = `###` 及更深,
+    或「1. / 5.2 / 5.2.2 + 空格」编号行(无空格不视为标题)。
+    """
+    sections: list[str] = []
+    excluded: list[bool] = []
+    top = ""
+    sub = ""
+    skip = False
+    for raw in lines:
+        stripped = raw.strip()
+        top_match = None
+        if stripped:
+            top_match = _TOP_HEADING_MD.match(stripped) or _TOP_HEADING_CN.match(stripped)
+        if top_match:
+            title = (top_match.groupdict().get("title") or "").strip()
+            top, sub = title, ""
+            skip = any(hint in title for hint in SKIP_SECTION_HINTS)
+        elif stripped:
+            sub_match = _SUB_HEADING.match(stripped)
+            if sub_match:
+                sub = (sub_match.group("md") or sub_match.group("num") or "").strip()
+        if top and sub:
+            sections.append(f"{top} / {sub}")
+        else:
+            sections.append(top or sub)
+        excluded.append(skip)
+    return sections, excluded
 
 
 def _permission_lines(lines: list[str]) -> list[tuple[int, str]]:
@@ -364,18 +440,68 @@ def _model(items: list[dict[str, Any]], *, source_type: str, fmt: str, module: s
         "items": items,
         "counts": counts,
         "open_questions": list(open_questions or []),
-        "needs_input": [item["id"] for item in items if item["status"] != "ready"],
+        "needs_input": [item["id"] for item in items
+                        if item["status"] not in ("ready", "rejected")],
     }
+
+
+def reject_item(model: Any, item_id: str, *, reason: str = "", by: str = "",
+                rejected_at: str | None = None) -> dict[str, Any]:
+    """把非业务/无效条目标记为 rejected(终态)并同步 needs_input。
+
+    标记后条目带 status="rejected" 与 rejection{reason,by,ts};hash 不变(只覆盖内容
+    字段);plan_cases 跳过、coverage_traceability 不计入、detect_ambiguities 不再产出疑问。
+    """
+    raw_items = model.get("items") if isinstance(model, dict) else model
+    items = [item for item in (raw_items or []) if isinstance(item, dict)]
+    target = next((item for item in items
+                   if str(item.get("id") or "") == str(item_id)), None)
+    if target is None:
+        raise KeyError(item_id)
+    target["status"] = "rejected"
+    target["rejection"] = {
+        "reason": str(reason or ""),
+        "by": str(by or ""),
+        "ts": str(rejected_at or time.strftime("%Y-%m-%dT%H:%M:%S")),
+    }
+    if isinstance(model, dict):
+        model["needs_input"] = [item.get("id") for item in items
+                                if item.get("status") not in ("ready", "rejected")]
+    return target
 
 
 def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd",
                      fmt: str = "text") -> dict[str, Any]:
-    """从 PRD 文本抽取六类条目(规则复用 requirement_intake 的 4 类句式)。"""
+    """从 PRD 文本抽取六类条目(规则复用 requirement_intake 的 4 类句式)。
+
+    章节/模板段感知:按顶级标题(「一、」或 Markdown #/##)与编号子标题跟踪 section,
+    SKIP_SECTION_HINTS 命中的模板段(修订记录/评审记录/参考文献/目录/填写说明/
+    问题及澄清等)与占位提示行(_PLACEHOLDER)整段跳过;条目带 section 与原文行号溯源。
+    """
     raw = str(prd_text or "")
+    lines = raw.splitlines()
+    sections, excluded = _section_map(lines)
+    placeholder = [_is_placeholder(line) for line in lines]
+
+    def _skipped(lineno: int) -> bool:
+        index = lineno - 1
+        if index < 0 or index >= len(lines):
+            return False
+        return excluded[index] or placeholder[index]
+
+    def _section(lineno: int) -> str:
+        index = lineno - 1
+        return sections[index] if 0 <= index < len(sections) else ""
+
     intake = _intake.extract_requirements(raw, source=source_type, module=module)
     items: list[dict[str, Any]] = []
     for rule in intake["items"]:
-        span = locate_quote(raw, rule["source_quote"], line=rule.get("source_line"))
+        line_no = rule.get("source_line")
+        if isinstance(line_no, int) and _skipped(line_no):
+            continue
+        if _is_placeholder(rule.get("source_quote")):
+            continue
+        span = locate_quote(raw, rule["source_quote"], line=line_no)
         if span is None:
             continue
         items.append(_build_item(
@@ -392,6 +518,7 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
             acceptance_criteria=rule.get("acceptance_criteria"),
             data_preconditions=rule.get("data_preconditions"),
             page_facts=rule.get("page_facts"),
+            section=_section(line_no) if isinstance(line_no, int) else "",
         ))
     seen = {(item["kind"], normalize_ws(item["text"])) for item in items}
     next_no = _next_id_number(items)
@@ -407,13 +534,14 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
         seen.add(key)
         item = _build_item(f"REQ-{next_no:03d}", kind=kind, text=text,
                            source_quote=quote, span=span, module=module,
-                           source_type=source_type, **kwargs)
+                           source_type=source_type, section=_section(line_no), **kwargs)
         next_no += 1
         items.append(item)
         return item
 
-    lines = raw.splitlines()
     for lineno, raw_line in enumerate(lines, 1):
+        if _skipped(lineno):
+            continue
         quote = raw_line.strip()
         if not quote:
             continue
@@ -438,6 +566,8 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
             _add("action", f"动作：点击{click}", quote, lineno, confidence=0.8,
                  status="ready", rules=["action"], entities=[click], priority="P2")
     for lineno, raw_line in _permission_lines(lines):
+        if _skipped(lineno):
+            continue
         quote = raw_line.strip()
         text = _intake._strip_list_prefix(raw_line)
         match = _PERMISSION_LINE.match(text)
@@ -454,6 +584,8 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
              rules=["permission"], constraints=[constraint], priority="P0",
              role=roles[0] if len(roles) == 1 else "")
     for lineno, raw_line in enumerate(lines, 1):
+        if _skipped(lineno):
+            continue
         quote = raw_line.strip()
         if not quote:
             continue
@@ -464,8 +596,12 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
                 continue
             _add("entity", f"实体：{name}", quote, lineno, confidence=0.8,
                  status="ready", rules=["entity"], entities=[name], priority="P2")
+    kept_ids = {item["id"] for item in items}
+    open_questions = [question for question in intake.get("open_questions") or []
+                      if not isinstance(question, dict)
+                      or str(question.get("req_id") or "") in kept_ids]
     return _model(items, source_type=source_type, fmt=fmt, module=module,
-                  source_text=raw, open_questions=intake.get("open_questions"))
+                  source_text=raw, open_questions=open_questions)
 
 
 # ── 结构化输入加载 ────────────────────────────────────────────────────
@@ -1041,7 +1177,8 @@ def _case_requirements(case: dict[str, Any]) -> list[str]:
 
 def coverage_traceability(model: dict[str, Any], cases: list[dict[str, Any]]) -> dict[str, Any]:
     """每条条目 → 用例 / Oracle 数 / 证据层;缺任一项记缺口。"""
-    items = [item for item in (model.get("items") or []) if isinstance(item, dict)]
+    items = [item for item in (model.get("items") or [])
+             if isinstance(item, dict) and str(item.get("status") or "") != "rejected"]
     by_requirement: dict[str, dict[str, Any]] = {}
     for item in items:
         by_requirement[str(item.get("id") or "")] = {

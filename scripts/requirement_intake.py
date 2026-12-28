@@ -153,7 +153,7 @@ def merge_llm_items(model: dict, accepted: list[dict]) -> list[dict]:
         for kind in list(counts):
             counts[kind] = sum(1 for item in items if item.get("kind") == kind)
     model["needs_input"] = [item.get("id") for item in items
-                            if item.get("status") != "ready"]
+                            if item.get("status") not in ("ready", "rejected")]
     return added
 
 

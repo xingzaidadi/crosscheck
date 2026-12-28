@@ -318,3 +318,85 @@ def test_llm_candidates_guarded_and_audited(tmp_path):
     assert second["accepted"] == []  # 已存在的疑问不重复添加
     assert any(q["origin"] == "llm" and q["category"] == "missing_subject"
                for q in loop.items)
+
+
+def test_detect_ambiguities_skips_rejected_items():
+    model = _model()
+    target = next(item for item in model["items"]
+                  if item["kind"] in ("rule", "action") and not item.get("role")
+                  and "角色" not in item["text"])
+    assert target["id"] in {q["requirement_id"] for q in cl.detect_ambiguities(model)}
+    rm.reject_item(model, target["id"], reason="模板占位文字", by="刘四星")
+    after = {q["requirement_id"] for q in cl.detect_ambiguities(model)}
+    assert target["id"] not in after
+
+
+def test_reject_terminal_state_history_audit_knowledge_and_export(tmp_path):
+    loop = _loop(tmp_path)
+    loop.add_questions(_model(), module="order")
+    target = loop.blocking_open()[0]
+    rejected = loop.reject(target["id"], rejected_by="刘四星", reason="模板占位文字",
+                           evidence="PRD §六", now="2026-12-28T03:30:00")
+    assert rejected["status"] == "rejected"
+    assert rejected["rejected_by"] == "刘四星"
+    assert rejected["rejected_at"] == "2026-12-28T03:30:00"
+    assert rejected["rejection_reason"] == "模板占位文字"
+    assert rejected["rejection_evidence"] == "PRD §六"
+    assert [h["action"] for h in rejected["history"]] == ["open", "rejected"]
+    entries = loop.audit_entries()
+    assert entries[-1]["action"] == "rejected"
+    assert entries[-1]["status_from"] == "open" and entries[-1]["status_to"] == "rejected"
+    assert entries[-1]["by"] == "刘四星" and entries[-1]["note"] == "模板占位文字"
+    assert target["id"] not in {q["id"] for q in loop.blocking_open()}
+    summary = loop.summary()
+    assert summary["rejected"] == 1
+    assert summary["by_status"]["rejected"] == 1
+    md = loop.export_markdown()
+    assert "已驳回" in md and "模板占位文字" in md and "刘四星" in md
+    exported = loop.to_clarification_items()
+    assert any(item["status"] == "rejected" for item in exported)
+    assert target["id"] not in {item["id"] for item in cll.blocking_open_questions(exported)}
+
+    # info 级条目驳回后不再作为 info 汇总展示
+    info_item = next(item for item in loop.items
+                     if item["severity"] == "info" and item["status"] == "open")
+    loop.reject(info_item["id"], rejected_by="刘四星", reason="非业务条目")
+    assert info_item["id"] not in {q["id"] for q in loop.summary()["info"]}
+
+    # 已答复条目驳回:待审知识标记 stale,不进入可用状态
+    second = loop.blocking_open()[0]
+    answered = loop.answer(second["id"], "答复", answered_by="刘四星")
+    loop.reject(second["id"], rejected_by="刘四星", reason="答复不成立")
+    stale = KnowledgeBase(tmp_path / "kb").load().get(answered["knowledge_id"])
+    assert stale["governance"]["stale"] is True
+    assert stale["governance"]["approval_status"] == "pending"
+
+    # 状态机守卫:终态不可重复驳回/未知 id 报错/accepted 不可驳回/必填参数
+    for call, expected in (
+        (lambda: loop.reject(target["id"], rejected_by="刘四星", reason="重复驳回"),
+         ValueError),
+        (lambda: loop.reject("CLR-999", rejected_by="刘四星", reason="未知"), KeyError),
+    ):
+        try:
+            call()
+            raise AssertionError("应报错")
+        except expected:
+            pass
+    third = loop.blocking_open()[0]
+    loop.answer(third["id"], "答复", answered_by="刘四星")
+    loop.accept(third["id"], accepted_by="刘四星")
+    try:
+        loop.reject(third["id"], rejected_by="刘四星", reason="已接受不能驳回")
+        raise AssertionError("accepted 终态不能驳回")
+    except ValueError:
+        pass
+    for kwargs in ({"rejected_by": "", "reason": "缺驳回人"},
+                   {"rejected_by": "刘四星", "reason": ""}):
+        try:
+            loop.reject(loop.blocking_open()[0]["id"], **kwargs)
+            raise AssertionError("必填参数缺失应报错")
+        except ValueError:
+            pass
+    reloaded = _loop(tmp_path).load()
+    assert reloaded.get(target["id"])["status"] == "rejected"
+    assert reloaded.get(target["id"])["rejection_reason"] == "模板占位文字"

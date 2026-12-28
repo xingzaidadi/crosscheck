@@ -383,7 +383,8 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     _add_intake_args(requirement_intake_v2)
 
     clarification = sub.add_parser(
-        "clarification", help="Phase 1 疑问清单:detect 检测 / list 列表 / export 导出 / answer 回填 / accept 接受")
+        "clarification",
+        help="Phase 1 疑问清单:detect 检测 / list 列表 / export 导出 / answer 回填 / accept 接受 / reject 驳回")
     clarification_sub = clarification.add_subparsers(dest="clarification_command")
     clr_detect = clarification_sub.add_parser("detect", help="规则库歧义检测(+可选受限 LLM 候选)")
     clr_detect.add_argument("--prd", default=None, help="PRD/需求文本文件(.md/.txt)")
@@ -401,7 +402,8 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     clr_detect.add_argument("--json", action="store_true", help="只向 stdout 输出 JSON")
     clr_list = clarification_sub.add_parser("list", help="列出疑问清单(--gate:blocking open 时退出码 2)")
     clr_list.add_argument("--store", default=None)
-    clr_list.add_argument("--status", choices=["open", "answered", "accepted"], default=None)
+    clr_list.add_argument("--status",
+                          choices=["open", "answered", "accepted", "rejected"], default=None)
     clr_list.add_argument("--severity", choices=["blocking", "info"], default=None)
     clr_list.add_argument("--gate", action="store_true",
                           help="存在 blocking open 疑问时退出码 2")
@@ -427,6 +429,15 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     clr_accept.add_argument("--store", default=None)
     clr_accept.add_argument("--knowledge-root", dest="knowledge_root", default=None)
     clr_accept.add_argument("--json", action="store_true")
+    clr_reject = clarification_sub.add_parser(
+        "reject", help="驳回非业务/无效疑问(open/answered → rejected 终态)")
+    clr_reject.add_argument("item_id", help="疑问 id(如 CLR-001)")
+    clr_reject.add_argument("--by", dest="rejected_by", required=True, help="驳回人")
+    clr_reject.add_argument("--reason", required=True, help="驳回理由")
+    clr_reject.add_argument("--evidence", default="", help="证据引用")
+    clr_reject.add_argument("--store", default=None)
+    clr_reject.add_argument("--knowledge-root", dest="knowledge_root", default=None)
+    clr_reject.add_argument("--json", action="store_true")
 
     scenario = sub.add_parser(
         "scenario", help="Phase 1 场景端:plan 一键规划 / matrix 覆盖矩阵 / boundary 边界值 / select 执行集 / override 人工覆盖 / schedule 调度")
@@ -1017,8 +1028,13 @@ def dispatch(args: argparse.Namespace) -> int:
             return _run("scripts/clarification_loop.py",
                         ["accept", args.item_id, "--by", args.accepted_by]
                         + _forward(args, ["note", "evidence", "store", "knowledge_root", "json"]))
-        print("用法: crosscheck clarification detect|list|export|answer <id>|accept <id> ...",
-              file=sys.stderr)
+        if sub == "reject":
+            return _run("scripts/clarification_loop.py",
+                        ["reject", args.item_id, "--by", args.rejected_by,
+                         "--reason", args.reason]
+                        + _forward(args, ["evidence", "store", "knowledge_root", "json"]))
+        print("用法: crosscheck clarification detect|list|export|answer <id>|accept <id>|"
+              "reject <id> ...", file=sys.stderr)
         return 2
     if args.command == "scenario":
         sub = getattr(args, "scenario_command", None)

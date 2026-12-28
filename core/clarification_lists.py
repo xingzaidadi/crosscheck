@@ -22,7 +22,7 @@ import yaml
 
 KINDS = ("risk", "assumption", "question")
 SEVERITIES = ("blocking", "info")
-STATUSES = ("open", "answered", "accepted")
+STATUSES = ("open", "answered", "accepted", "rejected")
 FIELDS = ("id", "kind", "text", "severity", "source_quote", "status",
           "answer", "answered_by", "answered_at")
 

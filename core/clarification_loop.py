@@ -34,7 +34,7 @@ CATEGORIES = ("missing_subject", "missing_condition", "missing_boundary",
               "missing_priority", "missing_exception", "missing_data_source")
 BLOCKING_CATEGORIES = ("missing_subject", "missing_boundary", "missing_data_source")
 SEVERITIES = ("blocking", "info")
-STATUSES = ("open", "answered", "accepted")
+STATUSES = ("open", "answered", "accepted", "rejected")
 
 _CATEGORY_LABEL = {
     "missing_subject": "缺主体",
@@ -108,6 +108,8 @@ def detect_ambiguities(source: Any, *, module: str = "") -> list[dict[str, Any]]
     """规则库歧义检测:返回带 requirement_id / source_quote / severity 的候选疑问。"""
     out: list[dict[str, Any]] = []
     for item in _iter_items(source):
+        if str(item.get("status") or "") == "rejected":
+            continue  # 已驳回的非业务条目不再产出疑问
         req_id = str(item.get("id") or "")
         kind = str(item.get("kind") or "")
         text = str(item.get("text") or "").strip()
@@ -186,6 +188,10 @@ def _make_question(qid: str, *, requirement_id: str, category: str, text: str,
         "evidence": "",
         "accepted_by": "",
         "accepted_at": "",
+        "rejected_by": "",
+        "rejected_at": "",
+        "rejection_reason": "",
+        "rejection_evidence": "",
         "note": "",
         "knowledge_id": "",
         "history": [{"ts": ts or _now(), "action": "open", "by": origin}],
@@ -541,6 +547,45 @@ class ClarificationLoop:
         self.save()
         return item
 
+    def reject(self, item_id: str, *, rejected_by: str, reason: str,
+               evidence: str = "", now: str | None = None) -> dict[str, Any]:
+        """open/answered → rejected:人工驳回非业务或不再成立的疑问(终态)。
+
+        记录驳回人/时间/理由/证据并写审计;若该疑问已沉淀待审知识则标记 stale,
+        不再进入可用知识;accepted 与 rejected 均不可再驳回。
+        """
+        item = self._require(item_id)
+        previous = item.get("status")
+        if previous not in ("open", "answered"):
+            raise ValueError(f"仅 open/answered 状态可驳回,当前状态: {previous!r}")
+        who = str(rejected_by or "").strip()
+        why = str(reason or "").strip()
+        if not who:
+            raise ValueError("驳回人不能为空")
+        if not why:
+            raise ValueError("驳回理由不能为空")
+        ts = now or _now()
+        knowledge_id = str(item.get("knowledge_id") or "")
+        if knowledge_id:
+            kb = KnowledgeBase(self.knowledge_root)
+            kb.load()
+            if kb.get(knowledge_id) is not None:
+                try:
+                    kb.mark_stale(knowledge_id, reason=f"clarification rejected: {why}")
+                except KeyError as exc:
+                    observe_swallowed("clarification_loop.reject_stale", exc)
+        item.update({
+            "status": "rejected", "rejected_by": who, "rejected_at": ts,
+            "rejection_reason": why, "rejection_evidence": str(evidence or ""),
+        })
+        item.setdefault("history", []).append(
+            {"ts": ts, "action": "rejected", "by": who, "note": why})
+        self._audit("rejected", item, status_from=str(previous or "open"),
+                    status_to="rejected", by=who, note=why, evidence=str(evidence or ""),
+                    ts=ts)
+        self.save()
+        return item
+
     # ── 门禁与汇总 ─────────────────────────────────────────────────────
     def blocking_open(self) -> list[dict[str, Any]]:
         return [item for item in self.items
@@ -565,8 +610,10 @@ class ClarificationLoop:
                  "category": item.get("category", ""), "severity": "info",
                  "text": item.get("text", ""),
                  "source_quote": item.get("source_quote", "")}
-                for item in self.items if item.get("severity") == "info"]
-        blocking_total = sum(1 for item in self.items if item.get("severity") == "blocking")
+                for item in self.items
+                if item.get("severity") == "info" and item.get("status") != "rejected"]
+        blocking_total = sum(1 for item in self.items if item.get("severity") == "blocking"
+                             and item.get("status") != "rejected")
         blocking_open = len(self.blocking_open())
         return {
             "schema_version": SCHEMA_VERSION,
@@ -574,6 +621,7 @@ class ClarificationLoop:
             "open": by_status.get("open", 0),
             "answered": by_status.get("answered", 0),
             "accepted": by_status.get("accepted", 0),
+            "rejected": by_status.get("rejected", 0),
             "blocking_total": blocking_total,
             "blocking_open": blocking_open,
             "info_total": len(info),
@@ -602,14 +650,17 @@ class ClarificationLoop:
         summary = self.summary()
         lines.append(f"- 总数: {summary['total']} | 未关闭阻断: {summary['blocking_open']} "
                      f"| 已答复: {summary['answered']} | 已接受: {summary['accepted']} "
-                     f"| info: {summary['info_total']}")
+                     f"| 已驳回: {summary['rejected']} | info: {summary['info_total']}")
         lines.append("")
         sections = [
             ("未关闭阻断性疑问", [i for i in self.items
                                 if i.get("severity") == "blocking" and i.get("status") == "open"]),
             ("已答复待确认", [i for i in self.items if i.get("status") == "answered"]),
             ("已接受", [i for i in self.items if i.get("status") == "accepted"]),
-            ("info 级疑问(不阻断)", [i for i in self.items if i.get("severity") == "info"]),
+            ("已驳回(非业务/无效条目)", [i for i in self.items if i.get("status") == "rejected"]),
+            ("info 级疑问(不阻断)", [i for i in self.items
+                                  if i.get("severity") == "info"
+                                  and i.get("status") != "rejected"]),
         ]
         for title, entries in sections:
             lines.append(f"## {title} ({len(entries)})")
@@ -630,6 +681,12 @@ class ClarificationLoop:
                     lines.append(f"- 证据: {item['evidence']}")
                 if item.get("accepted_by"):
                     lines.append(f"- 接受人: {item['accepted_by']} ({item.get('accepted_at', '')})")
+                if item.get("rejected_by"):
+                    lines.append(f"- 驳回人: {item['rejected_by']} ({item.get('rejected_at', '')})")
+                if item.get("rejection_reason"):
+                    lines.append(f"- 驳回理由: {item['rejection_reason']}")
+                if item.get("rejection_evidence"):
+                    lines.append(f"- 驳回证据: {item['rejection_evidence']}")
                 lines.append("")
         content = "\n".join(lines).rstrip() + "\n"
         if path:
@@ -640,7 +697,8 @@ class ClarificationLoop:
 
     XLSX_COLUMNS = ("id", "requirement_id", "category", "severity", "status", "text",
                     "source_quote", "answer", "answered_by", "answered_at", "evidence",
-                    "accepted_by", "accepted_at", "knowledge_id")
+                    "accepted_by", "accepted_at", "rejected_by", "rejected_at",
+                    "rejection_reason", "rejection_evidence", "knowledge_id")
 
     def export_xlsx(self, path: str | Path) -> Path:
         from openpyxl import Workbook

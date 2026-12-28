@@ -102,7 +102,7 @@ def test_cli_exposes_phase1_command_groups():
     assert set(req.choices) == {"intake"}
     clr = next(a for a in action.choices["clarification"]._actions
                if a.dest == "clarification_command")
-    assert set(clr.choices) == {"detect", "list", "export", "answer", "accept"}
+    assert set(clr.choices) == {"detect", "list", "export", "answer", "accept", "reject"}
     sc = next(a for a in action.choices["scenario"]._actions if a.dest == "scenario_command")
     assert set(sc.choices) == {"plan", "matrix", "boundary", "select", "override", "schedule"}
 
@@ -156,6 +156,12 @@ def test_cli_requirement_group_without_subcommand_returns_2(monkeypatch):
       "--store", "s", "--knowledge-root", "kb", "--json"]),
     (["clarification", "accept", "CLR-001", "--by", "李四", "--note", "确认", "--store", "s"],
      ["accept", "CLR-001", "--by", "李四", "--note", "确认", "--store", "s"]),
+    (["clarification", "list", "--store", "s", "--status", "rejected", "--json"],
+     ["list", "--store", "s", "--status", "rejected", "--json"]),
+    (["clarification", "reject", "CLR-001", "--by", "张三", "--reason", "模板占位文字",
+      "--evidence", "PRD §六", "--store", "s", "--knowledge-root", "kb", "--json"],
+     ["reject", "CLR-001", "--by", "张三", "--reason", "模板占位文字", "--evidence",
+      "PRD §六", "--store", "s", "--knowledge-root", "kb", "--json"]),
 ])
 def test_cli_clarification_dispatch(monkeypatch, argv, expected):
     code, captured = _capture(monkeypatch, argv)
@@ -369,6 +375,29 @@ def test_clarification_script_detect_list_export_answer_accept(tmp_path):
     assert entries[0]["by"] == "刘四星" and entries[1]["clarification_id"] == target["id"]
     audit_file = Path(store) / "clarification_audit.jsonl"
     assert audit_file.is_file() and len(audit_file.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_clarification_script_reject_and_list_rejected(tmp_path):
+    prd = _write_prd(tmp_path)
+    store, kb = tmp_path / "clar", tmp_path / "kb"
+    detect = cli_clr.run_detect(prd=prd, module="order", store=store, knowledge_root=kb)
+    target = next(item for item in detect["items"]
+                  if item["severity"] == "blocking" and item["status"] == "open")
+    rejected = cli_clr.run_reject(target["id"], rejected_by="刘四星", reason="模板占位文字",
+                                  evidence="PRD §六", store=store, knowledge_root=kb,
+                                  now="2026-12-28T03:30:00")
+    assert rejected["item"]["status"] == "rejected"
+    assert rejected["item"]["rejected_by"] == "刘四星"
+    assert rejected["summary"]["rejected"] == 1
+    assert rejected["summary"]["blocking_open"] == detect["summary"]["blocking_open"] - 1
+    listed = cli_clr.run_list(store=store, status="rejected")
+    assert [item["id"] for item in listed["items"]] == [target["id"]]
+    assert listed["blocked"] == (rejected["summary"]["blocking_open"] > 0)
+    assert cli_clr.main(["list", "--store", str(store), "--status", "rejected",
+                         "--json"]) == 0
+    # 终态重复驳回 → 退出码 2
+    assert cli_clr.main(["reject", target["id"], "--by", "刘四星",
+                         "--reason", "重复驳回", "--store", str(store)]) == 2
 
 
 def test_clarification_script_detect_from_model_and_llm(tmp_path):

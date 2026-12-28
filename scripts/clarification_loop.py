@@ -5,7 +5,8 @@
   python scripts/clarification_loop.py detect --prd docs/prd.md [--module order]
          [--store workspace/clarifications] [--llm] [--llm-config llm.yaml] [--json]
   # 列出疑问清单(可按状态/级别过滤;--gate 存在 blocking open 时退出码 2)
-  python scripts/clarification_loop.py list [--store ...] [--status open|answered|accepted]
+  python scripts/clarification_loop.py list [--store ...]
+         [--status open|answered|accepted|rejected]
          [--severity blocking|info] [--gate] [--json]
   # 导出 md / xlsx / 飞书多维表格载荷
   python scripts/clarification_loop.py export [--store ...] [--format md|xlsx|feishu|all]
@@ -15,6 +16,9 @@
          [--evidence 证据引用] [--store ...] [--knowledge-root ...] [--json]
   # 接受口径(answered → accepted,审批知识记录)
   python scripts/clarification_loop.py accept CLR-001 --by 接受人 [--note 说明]
+         [--evidence 证据引用] [--store ...] [--knowledge-root ...] [--json]
+  # 驳回非业务/无效疑问(open|answered → rejected 终态,写 history/审计,待审知识标 stale)
+  python scripts/clarification_loop.py reject CLR-001 --by 驳回人 --reason 理由
          [--evidence 证据引用] [--store ...] [--knowledge-root ...] [--json]
 
 退出码:0 成功;2 输入/状态错误(list --gate 时存在 blocking open 疑问也返回 2)。
@@ -174,10 +178,21 @@ def run_accept(item_id: str, *, accepted_by: str, note: str = "", evidence: str 
             "summary": loop.summary(), "blocked": bool(loop.blocking_open())}
 
 
+def run_reject(item_id: str, *, rejected_by: str, reason: str, evidence: str = "",
+               store: str | Path | None = None,
+               knowledge_root: str | Path | None = None,
+               now: str | None = None) -> dict:
+    loop = _open_loop(store, knowledge_root)
+    item = loop.reject(item_id, rejected_by=rejected_by, reason=reason, evidence=evidence,
+                       now=now)
+    return {"schema_version": 1, "store": str(loop.store_path), "item": item,
+            "summary": loop.summary(), "blocked": bool(loop.blocking_open())}
+
+
 def _print_summary(summary: dict) -> None:
     print(f"疑问总数 {summary['total']}：open {summary['open']} / answered {summary['answered']} "
-          f"/ accepted {summary['accepted']}；blocking open {summary['blocking_open']}；"
-          f"info {summary['info_total']}")
+          f"/ accepted {summary['accepted']} / rejected {summary['rejected']}；"
+          f"blocking open {summary['blocking_open']}；info {summary['info_total']}")
     if summary.get("blocked"):
         reason = str(summary.get("block_reason", ""))
         if len(reason) > 300:
@@ -208,7 +223,8 @@ def main(argv: list[str] | None = None) -> int:
 
     list_cmd = sub.add_parser("list", help="列出疑问清单")
     list_cmd.add_argument("--store", default=None)
-    list_cmd.add_argument("--status", choices=["open", "answered", "accepted"], default=None)
+    list_cmd.add_argument("--status",
+                          choices=["open", "answered", "accepted", "rejected"], default=None)
     list_cmd.add_argument("--severity", choices=["blocking", "info"], default=None)
     list_cmd.add_argument("--gate", action="store_true",
                           help="存在 blocking open 疑问时退出码 2")
@@ -238,6 +254,15 @@ def main(argv: list[str] | None = None) -> int:
     accept.add_argument("--knowledge-root", dest="knowledge_root", default=None)
     accept.add_argument("--json", action="store_true")
 
+    reject = sub.add_parser("reject", help="驳回非业务/无效疑问(open/answered → rejected 终态)")
+    reject.add_argument("item_id", help="疑问 id(如 CLR-001)")
+    reject.add_argument("--by", dest="rejected_by", required=True, help="驳回人")
+    reject.add_argument("--reason", required=True, help="驳回理由")
+    reject.add_argument("--evidence", default="", help="证据引用(文档/章节/截图)")
+    reject.add_argument("--store", default=None)
+    reject.add_argument("--knowledge-root", dest="knowledge_root", default=None)
+    reject.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "detect":
@@ -251,6 +276,10 @@ def main(argv: list[str] | None = None) -> int:
             result = run_export(store=args.store, fmt=args.format, out=args.out)
         elif args.command == "answer":
             result = run_answer(args.item_id, args.answer, answered_by=args.answered_by,
+                                evidence=args.evidence, store=args.store,
+                                knowledge_root=args.knowledge_root)
+        elif args.command == "reject":
+            result = run_reject(args.item_id, rejected_by=args.rejected_by, reason=args.reason,
                                 evidence=args.evidence, store=args.store,
                                 knowledge_root=args.knowledge_root)
         else:
@@ -289,7 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         item = result["item"]
         _print_summary(result["summary"])
-        print(f"{item['id']} → {item.get('status')} (by {item.get('answered_by') or item.get('accepted_by')})")
+        signer = (item.get("answered_by") or item.get("accepted_by")
+                  or item.get("rejected_by") or "")
+        print(f"{item['id']} → {item.get('status')} (by {signer})")
     if args.command == "list" and args.gate and result.get("blocked"):
         return 2
     return 0
