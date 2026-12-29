@@ -38,7 +38,7 @@ from core.write_cleanup import (
     substitute_marker_in_actions,
 )
 
-MARKER_TEMPLATE = "AUTOTEST-${run}-${case_id}"
+MARKER_TEMPLATE = "AUTOTEST_${run}_${case_id}"
 WRITE_SCOPE = "environment=test; marker=AUTOTEST; actions=create,delete; cleanup=按标记清理"
 
 
@@ -84,6 +84,8 @@ class _FakeDb:
 
     def query(self, sql, params=None):
         marker = str((params or {}).get("marker") or "").strip("%")
+        # 还原 like_value 的 LIKE 转义(!_ -> _, !% -> %, !! -> !),模拟真实 LIKE 匹配
+        marker = marker.replace("!_", "_").replace("!%", "%").replace("!!", "!")
         return [{"value": sum(1 for row in self.store if marker in str(row.get("name", "")))}]
 
     def close(self):
@@ -123,7 +125,7 @@ def _authorized(**overrides):
 
 
 def test_execute_cleanup_requires_write_authorization(tmp_path):
-    seen, transport = _api_store_transport([{"id": 1, "name": "AUTOTEST-run1-TC-W3"}])
+    seen, transport = _api_store_transport([{"id": 1, "name": "AUTOTEST_run1_TC-W3"}])
     case = _case(_api_cleanup())
     for kwargs in ({}, {"policy": "read_only", "allow_write": True, "write_scope": WRITE_SCOPE},
                    {"policy": "authorized_write", "allow_write": False, "write_scope": WRITE_SCOPE},
@@ -162,8 +164,8 @@ def test_execute_cleanup_without_declared_method_is_needs_config(tmp_path, monke
 
 
 def test_api_cleanup_queries_by_marker_deletes_ids_and_verifies_residue(tmp_path, monkeypatch):
-    store = [{"id": 11, "name": "AUTOTEST-run1-TC-W3"},
-             {"id": 12, "name": "prefix-AUTOTEST-run1-TC-W3"},
+    store = [{"id": 11, "name": "AUTOTEST_run1_TC-W3"},
+             {"id": 12, "name": "prefix-AUTOTEST_run1_TC-W3"},
              {"id": 13, "name": "正常数据"}]
     seen, transport = _api_store_transport(store)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
@@ -174,12 +176,12 @@ def test_api_cleanup_queries_by_marker_deletes_ids_and_verifies_residue(tmp_path
     assert result["method"] == "api"
     assert result["deleted"] == 2
     assert result["residue"] == 0
-    assert result["marker"] == "AUTOTEST-run1-TC-W3"
+    assert result["marker"] == "AUTOTEST_run1_TC-W3"
     assert result["api_verify"]["status"] == "PASSED"
     assert result["api_verify"]["count"] == 0
     # 第一条是按 marker 查询,随后逐条 DELETE;正常数据不动
     assert seen[0]["method"] == "POST" and seen[0]["url"].endswith("/api/items/page")
-    assert seen[0]["json_body"] == {"name": "AUTOTEST-run1-TC-W3"}
+    assert seen[0]["json_body"] == {"name": "AUTOTEST_run1_TC-W3"}
     assert [item["method"] for item in seen[1:3]] == ["DELETE", "DELETE"]
     assert {item["url"] for item in seen[1:3]} == {
         "https://x.test/api/items/11", "https://x.test/api/items/12"}
@@ -204,7 +206,7 @@ def test_api_cleanup_zero_rows_passes_after_residue_check(tmp_path, monkeypatch)
 
 
 def test_api_cleanup_refuses_when_rows_exceed_max_rows(tmp_path, monkeypatch):
-    store = [{"id": index, "name": "AUTOTEST-run1-TC-W3"} for index in (1, 2, 3)]
+    store = [{"id": index, "name": "AUTOTEST_run1_TC-W3"} for index in (1, 2, 3)]
     seen, transport = _api_store_transport(store)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
@@ -217,7 +219,7 @@ def test_api_cleanup_refuses_when_rows_exceed_max_rows(tmp_path, monkeypatch):
 
 
 def test_api_cleanup_query_http_error_is_failed(tmp_path, monkeypatch):
-    store = [{"id": 1, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 1, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(store, query_status=500)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
@@ -229,7 +231,7 @@ def test_api_cleanup_query_http_error_is_failed(tmp_path, monkeypatch):
 
 
 def test_api_cleanup_delete_failure_reports_failed(tmp_path, monkeypatch):
-    store = [{"id": 1, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 1, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(store, delete_status=500)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
@@ -241,7 +243,7 @@ def test_api_cleanup_delete_failure_reports_failed(tmp_path, monkeypatch):
 
 
 def test_api_cleanup_bad_response_shape_is_needs_config(tmp_path, monkeypatch):
-    store = [{"id": 1, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 1, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(store, query_payload={"data": {}})
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
@@ -252,9 +254,9 @@ def test_api_cleanup_bad_response_shape_is_needs_config(tmp_path, monkeypatch):
 
 
 def test_api_cleanup_missing_id_field_is_needs_config(tmp_path, monkeypatch):
-    store = [{"id": 1, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 1, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(
-        store, query_payload={"data": {"records": [{"name": "AUTOTEST-run1-TC-W3"}]}})
+        store, query_payload={"data": {"records": [{"name": "AUTOTEST_run1_TC-W3"}]}})
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
     result = execute_cleanup(tmp_path, _case(_api_cleanup()), "run1",
@@ -266,7 +268,7 @@ def test_api_cleanup_missing_id_field_is_needs_config(tmp_path, monkeypatch):
 
 def test_api_cleanup_residue_after_delete_is_failed(tmp_path, monkeypatch):
     """删完接口说成功,但只读复核仍有残留 → FAILED(不信接口自报,信残留复核)。"""
-    store = [{"id": 1, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 1, "name": "AUTOTEST_run1_TC-W3"}]
 
     def transport(method, url, *, json_body=None, headers=None, timeout=None):
         if urlsplit(url).path == "/api/items/page":
@@ -297,7 +299,7 @@ def test_cleanup_contract_validates_residue_via():
 
 def test_api_residue_verify_is_authoritative_when_residue_via_api(tmp_path, monkeypatch):
     """residue_via=api:清理后用同一只读 query 复核;DB 不可用也不影响 API 权威结论。"""
-    store = [{"id": 21, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 21, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(store)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": None)
@@ -317,7 +319,7 @@ def test_api_residue_verify_is_authoritative_when_residue_via_api(tmp_path, monk
 
 def test_api_residue_visible_fails_even_when_db_reports_zero(tmp_path, monkeypatch):
     """删完接口说成功、DB 旁证 0 行,但 API 复核仍能查到 → FAILED(db 与 api 模式都如此)。"""
-    store = [{"id": 31, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 31, "name": "AUTOTEST_run1_TC-W3"}]
 
     def transport(method, url, *, json_body=None, headers=None, timeout=None):
         if urlsplit(url).path == "/api/items/page":
@@ -405,7 +407,7 @@ def test_require_marker_hit_downgrades_zero_deleted_to_needs_config(tmp_path, mo
 
 
 def test_require_marker_hit_passes_when_marker_matched(tmp_path, monkeypatch):
-    store = [{"id": 7, "name": "AUTOTEST-run1-TC-W3"}]
+    store = [{"id": 7, "name": "AUTOTEST_run1_TC-W3"}]
     seen, transport = _api_store_transport(store)
     monkeypatch.setattr("core.ui_agent.connectors.db_connector",
                         lambda workspace, db_name="": _FakeDb(store))
@@ -458,7 +460,7 @@ def test_db_cleanup_deletes_only_marker_rows_and_verifies_residue(tmp_path):
     from core.workspace import set_workspace, workspace_root
 
     workspace = _sqlite_workspace(
-        tmp_path, ["AUTOTEST-run1-TC-W3", "AUTOTEST-run1-TC-W3-2", "正常数据"])
+        tmp_path, ["AUTOTEST_run1_TC-W3", "AUTOTEST_run1_TC-W3-2", "正常数据"])
     previous = workspace_root()
     set_workspace(workspace)
     try:
@@ -475,7 +477,7 @@ def test_db_cleanup_deletes_only_marker_rows_and_verifies_residue(tmp_path):
 def test_db_cleanup_refuses_without_write_connection(tmp_path):
     from core.workspace import set_workspace, workspace_root
 
-    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST-run1-TC-W3"], with_write=False)
+    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST_run1_TC-W3"], with_write=False)
     previous = workspace_root()
     set_workspace(workspace)
     try:
@@ -484,13 +486,13 @@ def test_db_cleanup_refuses_without_write_connection(tmp_path):
         set_workspace(previous)
     assert result["status"] == "NEEDS_CONFIG"
     assert "写" in result["message"]
-    assert _names(workspace) == ["AUTOTEST-run1-TC-W3"]
+    assert _names(workspace) == ["AUTOTEST_run1_TC-W3"]
 
 
 def test_db_cleanup_refuses_when_rows_exceed_max_rows(tmp_path):
     from core.workspace import set_workspace, workspace_root
 
-    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST-run1-TC-W3"] * 3)
+    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST_run1_TC-W3"] * 3)
     previous = workspace_root()
     set_workspace(workspace)
     try:
@@ -506,7 +508,7 @@ def test_db_cleanup_refuses_when_rows_exceed_max_rows(tmp_path):
 def test_db_cleanup_requires_explicit_db_delete_flag(tmp_path):
     from core.workspace import set_workspace, workspace_root
 
-    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST-run1-TC-W3"])
+    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST_run1_TC-W3"])
     previous = workspace_root()
     set_workspace(workspace)
     try:
@@ -514,13 +516,13 @@ def test_db_cleanup_requires_explicit_db_delete_flag(tmp_path):
     finally:
         set_workspace(previous)
     assert result["status"] == "NEEDS_CONFIG"
-    assert _names(workspace) == ["AUTOTEST-run1-TC-W3"]
+    assert _names(workspace) == ["AUTOTEST_run1_TC-W3"]
 
 
 def test_db_cleanup_rejects_target_outside_allowed_tables(tmp_path):
     from core.workspace import set_workspace, workspace_root
 
-    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST-run1-TC-W3"])
+    workspace = _sqlite_workspace(tmp_path, ["AUTOTEST_run1_TC-W3"])
     previous = workspace_root()
     set_workspace(workspace)
     try:
@@ -530,7 +532,7 @@ def test_db_cleanup_rejects_target_outside_allowed_tables(tmp_path):
     finally:
         set_workspace(previous)
     assert result["status"] == "NEEDS_CONFIG"
-    assert _names(workspace) == ["AUTOTEST-run1-TC-W3"]
+    assert _names(workspace) == ["AUTOTEST_run1_TC-W3"]
 
 
 def test_execute_write_batch_rolls_back_when_row_budget_exceeded(tmp_path):
@@ -708,7 +710,7 @@ def test_ui_plan_substitutes_marker_and_restores_snapshot(tmp_path, monkeypatch)
 
     plan = SimpleNamespace(
         case_id="TC1",
-        cleanup={"marker": "AUTOTEST-${run}-${case_id}", "restore": {"strategy": "snapshot"}},
+        cleanup={"marker": "AUTOTEST_${run}_${case_id}", "restore": {"strategy": "snapshot"}},
         actions=[{"action": "text", "label": "名称", "value": "AUTOTEST-${marker}"},
                  {"action": "click", "text": "保存"}],
         oracles=[])
@@ -733,7 +735,7 @@ def test_ui_plan_substitutes_marker_and_restores_snapshot(tmp_path, monkeypatch)
     runtime = FakeRuntime()
     execution = _run_ui_plan(page=object(), plan=plan, runtime=runtime,
                              run_dir=tmp_path, run_id="r1")
-    assert runtime.seen[0]["value"] == "AUTOTEST-AUTOTEST-r1-TC1"
+    assert runtime.seen[0]["value"] == "AUTOTEST-AUTOTEST_r1_TC1"
     assert execution["status"] == "PASSED"
     assert execution["restore"]["status"] == "PASSED"
     assert replayed == [[{"action": "text", "label": "名称", "value": "旧名称"},
@@ -744,7 +746,7 @@ def test_ui_plan_without_restore_spec_still_substitutes_marker(tmp_path, monkeyp
     from scripts.agent_test import _run_ui_plan
 
     plan = SimpleNamespace(
-        case_id="TC2", cleanup={"marker": "AUTOTEST-${run}"},
+        case_id="TC2", cleanup={"marker": "AUTOTEST_${run}"},
         actions=[{"action": "text", "label": "名称", "value": "AUTOTEST-${marker}"}],
         oracles=[])
 
@@ -763,7 +765,7 @@ def test_ui_plan_without_restore_spec_still_substitutes_marker(tmp_path, monkeyp
     runtime = FakeRuntime()
     execution = _run_ui_plan(page=object(), plan=plan, runtime=runtime,
                              run_dir=tmp_path, run_id="r9")
-    assert runtime.seen[0]["value"] == "AUTOTEST-AUTOTEST-r9"
+    assert runtime.seen[0]["value"] == "AUTOTEST-AUTOTEST_r9"
     assert "restore" not in execution
     assert replayed == []
 
@@ -773,7 +775,7 @@ def test_ui_plan_substitutes_marker_in_oracles_too(tmp_path, monkeypatch):
     from scripts.agent_test import _run_ui_plan
 
     plan = SimpleNamespace(
-        case_id="TC3", cleanup={"marker": "AUTOTEST-${run}"},
+        case_id="TC3", cleanup={"marker": "AUTOTEST_${run}"},
         actions=[{"action": "text", "label": "名称", "value": "${marker}"}],
         oracles=[{"kind": "field_value_equals", "value": "名称", "expected": "${marker}",
                   "exec": {"kind": "field_value_equals", "value": "名称",
@@ -792,9 +794,9 @@ def test_ui_plan_substitutes_marker_in_oracles_too(tmp_path, monkeypatch):
     runtime = FakeRuntime()
     _run_ui_plan(page=object(), plan=plan, runtime=runtime, run_dir=tmp_path, run_id="r5")
     oracle = runtime.seen[0]
-    assert oracle["expected"] == "AUTOTEST-r5"
-    assert oracle["exec"]["expected"] == "AUTOTEST-r5"
-    assert oracle["exec"]["fields"] == ["AUTOTEST-r5"]
+    assert oracle["expected"] == "AUTOTEST_r5"
+    assert oracle["exec"]["expected"] == "AUTOTEST_r5"
+    assert oracle["exec"]["fields"] == ["AUTOTEST_r5"]
 
 
 # ── 6. scripts.case_run 编译路径端到端:cleanup 非 PASSED 不给 PASS ──
@@ -827,8 +829,8 @@ def _run_case_run(tmp_path: Path, monkeypatch, *, residue_rows: int | None):
     workspace.mkdir()
     report_dir = workspace / "reports" / "r-w3"
 
-    # marker = AUTOTEST-${run}-${case_id},run_id = "<report>-001-TCW3"
-    store = [{"id": 1, "name": "AUTOTEST-r-w3-001-TCW3-TCW3"}]
+    # marker = AUTOTEST_${run}_${case_id},run_id = "<report>-001-TCW3"
+    store = [{"id": 1, "name": "AUTOTEST_r-w3-001-TCW3_TCW3"}]
     seen, transport = _api_store_transport(store)
     monkeypatch.setattr("core.api_execution._default_transport", transport)
     if residue_rows is None:

@@ -167,7 +167,7 @@ def test_cleanup_for_passes_through_optional_cleanup_methods():
     contract = {
         "id": "c1", "module_regex": ".", "db": "p2p",
         "allowed_tables": ["t1"], "targets": [{"table": "t1", "column": "name"}],
-        "marker": "AUTOTEST-${run}-${case_id}",
+        "marker": "AUTOTEST_${run}_${case_id}",
         "db_delete": True, "max_rows": 10,
         "api": {"query": {"method": "POST", "path": "/q"},
                 "delete": {"method": "DELETE", "path": "/d/{id}"}},

@@ -17,7 +17,7 @@
    不声明 marker_field 不乱注;不修改调用方传入的 dict;
 7. build_plan_from_case 透传 cleanup/case_id;scripts.agent_test 的 API-only 端到端:
    read_only → BLOCKED 且 transport 未调用;authorized_write → 请求体带
-   AUTOTEST-<run>-<case> marker 并判 PASSED。
+   AUTOTEST_<run>_<case> marker 并判 PASSED。
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def _write_contract(**overrides) -> dict:
         "module_regex": "接口",
         "allowed_tables": ["items"],
         "targets": [{"table": "items", "column": "name"}],
-        "marker": "AUTOTEST-${run}-${case_id}",
+        "marker": "AUTOTEST_${run}_${case_id}",
         "marker_field": "name",
     }
     contract.update(overrides)
@@ -162,7 +162,7 @@ def test_write_api_case_with_cleanup_contract_is_executable(tmp_path):
     assert case["intent"]["scenario"] == "write"
     assert case["cleanup"]["marker_field"] == "name"
     assert case["cleanup"]["contract"] == "unit-write"
-    assert case["cleanup"]["marker"] == "AUTOTEST-${run}-${case_id}"
+    assert case["cleanup"]["marker"] == "AUTOTEST_${run}_${case_id}"
     assert case["api_calls"][0]["method"] == "POST"
     assert case["api_calls"][0]["path"] == "/api/items/create"
     assert case["api_calls"][0]["body"] == {"kind": "MANUAL"}
@@ -262,7 +262,7 @@ def test_build_plan_from_case_carries_cleanup_and_case_id(tmp_path):
     plan = build_plan_from_case(case, url=case["action"]["inputs"]["url"])
     assert plan.case_id == "TC-W2-PLAN"
     assert plan.cleanup["marker_field"] == "name"
-    assert plan.cleanup["marker"] == "AUTOTEST-${run}-${case_id}"
+    assert plan.cleanup["marker"] == "AUTOTEST_${run}_${case_id}"
     assert plan.api_calls[0]["body"] == {"kind": "MANUAL"}
     restored = type(plan).from_dict(plan.to_dict())
     assert restored.cleanup["marker_field"] == "name"
@@ -456,7 +456,7 @@ def test_api_only_write_plan_blocks_under_read_only_and_sends_marker_when_author
         assert sent[0]["method"] == "POST"
         assert sent[0]["url"] == "https://x.test/api/items/create"
         assert sent[0]["json_body"] == {
-            "kind": "MANUAL", "name": "AUTOTEST-w2-run-2-TC-W2-E2E"}
+            "kind": "MANUAL", "name": "AUTOTEST_w2-run-2_TC-W2-E2E"}
         assert report["layers"]["api"]["status"] == "PASSED"
     finally:
         set_workspace(previous)

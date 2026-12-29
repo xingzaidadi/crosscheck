@@ -28,7 +28,7 @@ def write_case(**cleanup_overrides) -> dict:
     cleanup = {
         "allowed_tables": ["order_main"],
         "targets": [{"table": "order_main", "column": "remark"}],
-        "marker": "VTA-${run}",
+        "marker": "AUTOTEST_${run}",
     }
     cleanup.update(cleanup_overrides)
     return {"case_id": "W-1", "risk": "write", "cleanup": cleanup}
@@ -68,7 +68,7 @@ def test_cleanup_must_declare_tables_targets_and_run_marker():
     assert any("allowed_tables" in error for error in cleanup_contract_errors(missing_allowed))
     assert any("targets" in error
                for error in cleanup_contract_errors(write_case(targets=[])))
-    no_placeholder = write_case(marker="VTA-fixed")
+    no_placeholder = write_case(marker="AUTOTEST_FIXED")
     assert any("${run}" in error for error in cleanup_contract_errors(no_placeholder))
 
 
@@ -109,8 +109,8 @@ def test_validate_contract_rejects_write_case_without_cleanup():
 
 
 def test_marker_substitutes_run_and_case_id():
-    case = write_case(marker="VTA-${run}-${case_id}")
-    assert marker_for(case, "run-123") == "VTA-run-123-W-1"
+    case = write_case(marker="AUTOTEST_${run}_${case_id}")
+    assert marker_for(case, "run-123") == "AUTOTEST_run-123_W-1"
 
 
 def test_count_targets_queries_each_table_with_escaped_marker():
@@ -146,7 +146,7 @@ def test_check_residue_passes_and_closes_client(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(connectors, "db_connector", lambda ws, db_name="": client)
     result = check_residue(tmp_path, write_case(), "run-1")
     assert result["status"] == "PASSED"
-    assert result["marker"] == "VTA-run-1"
+    assert result["marker"] == "AUTOTEST_run-1"
     assert result["targets"][0]["count"] == 0
     assert client.closed is True
 

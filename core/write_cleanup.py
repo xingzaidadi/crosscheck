@@ -6,7 +6,7 @@
     "cleanup": {
         "allowed_tables": ["order_main"],
         "targets": [{"table": "order_main", "column": "remark"}],
-        "marker": "VTA-${run}",
+        "marker": "AUTOTEST_${run}",
         "db": "ebuy_supplier_test_wn"        # 可选,缺省用只读 profile
     }
 
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from core.db_guard import is_marker
 from core.security import validate_sql_identifier
 from core.sqlsafe import ident, like_value
 
@@ -40,6 +41,23 @@ def _identifier_error(value: Any, label: str) -> str:
         validate_sql_identifier(str(value or ""), label=label)
     except ValueError as exc:
         return str(exc)
+    return ""
+
+
+def _marker_namespace_error(marker: str) -> str:
+    """marker 模板必须在 AUTOTEST_ 命名空间内,替换占位后能过 DbWriteGuard 的规则。
+
+    DB 护栏(core.db_guard.DbWriteGuard)与 fixture db_seed 只接受 AUTOTEST_ 前缀,
+    旧契约里的 AUTOTEST-${run}-${case_id} / VTA-${run} 到执行期才会被拒,这里前移到
+    编译期(CONTRACT_INVALID),避免生成带病用例。
+    """
+    if not marker.startswith("AUTOTEST_"):
+        return ("cleanup.marker 必须以 AUTOTEST_ 开头(DbWriteGuard / fixture db_seed "
+                "只认 AUTOTEST_ 命名空间)")
+    probe = marker.replace("${run}", "run").replace("${case_id}", "case")
+    if not is_marker(probe):
+        return ("cleanup.marker 模板替换占位后必须满足 DbWriteGuard 的 AUTOTEST_ "
+                "命名空间规则(仅允许字母/数字/._:-)")
     return ""
 
 
@@ -85,8 +103,12 @@ def cleanup_contract_errors(case: dict[str, Any]) -> list[str]:
     marker = str(cleanup.get("marker") or "")
     if not marker:
         errors.append("cleanup.marker 不能为空")
-    elif not any(token in marker for token in _CLEANUP_PLACEHOLDERS):
-        errors.append("cleanup.marker 必须含 ${run} 或 ${case_id},否则残留无法归因到本次运行")
+    else:
+        if not any(token in marker for token in _CLEANUP_PLACEHOLDERS):
+            errors.append("cleanup.marker 必须含 ${run} 或 ${case_id},否则残留无法归因到本次运行")
+        namespace_error = _marker_namespace_error(marker)
+        if namespace_error:
+            errors.append(namespace_error)
     residue_via = cleanup.get("residue_via")
     if residue_via is not None and str(residue_via).strip().lower() not in {"db", "api"}:
         errors.append("cleanup.residue_via 只能是 db 或 api")

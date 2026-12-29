@@ -109,7 +109,7 @@
             }
           }
         },
-        "marker": {"type": "string", "description": "必须含 ${run} 或 ${case_id}"},
+        "marker": {"type": "string", "description": "必须含 ${run} 或 ${case_id},且以 AUTOTEST_ 开头(DbWriteGuard 命名空间)"},
         "db": {"type": "string"}
       }
     },

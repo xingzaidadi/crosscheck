@@ -50,7 +50,7 @@ CONTRACT_DATA = {
             "db": "p2p",
             "allowed_tables": ["shop.orders", "shop.order_lines"],
             "targets": [{"table": "shop.orders", "column": "remark"}],
-            "marker": "AUTOTEST-${run}-${case_id}",
+            "marker": "AUTOTEST_${run}_${case_id}",
         },
         {
             "id": "unit-write",
@@ -61,7 +61,7 @@ CONTRACT_DATA = {
                 {"table": "shop.orders", "column": "remark"},
                 {"table": "shop.templates", "column": "name"},
             ],
-            "marker": "AUTOTEST-${run}-${case_id}",
+            "marker": "AUTOTEST_${run}_${case_id}",
         },
     ],
 }
@@ -132,7 +132,7 @@ def test_write_case_with_matching_contract_gets_valid_cleanup(tmp_path):
     assert "CONTRACT_INVALID" not in _codes(gen)
     assert gen.case["risk"] == "write"
     # marker 可替换成具体 run 的归因串
-    assert marker_for(gen.case, "20261222-001") == "AUTOTEST-20261222-001-TC-R11"
+    assert marker_for(gen.case, "20261222-001") == "AUTOTEST_20261222-001_TC-R11"
 
 
 def test_destructive_steps_pick_action_specific_contract(tmp_path):
@@ -150,7 +150,7 @@ def test_write_case_without_matching_contract_stays_contract_invalid(tmp_path):
         {"id": "other", "module_regex": "不匹配的模块", "db": "p2p",
          "allowed_tables": ["shop.orders"],
          "targets": [{"table": "shop.orders", "column": "remark"}],
-         "marker": "AUTOTEST-${run}"},
+         "marker": "AUTOTEST_${run}"},
     ]}
     profile = _workspace(tmp_path, contracts=contracts)
     gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
@@ -173,7 +173,7 @@ def test_contract_marker_without_placeholder_is_rejected(tmp_path):
         {"id": "bad-marker", "module_regex": "列表页", "db": "p2p",
          "allowed_tables": ["shop.orders"],
          "targets": [{"table": "shop.orders", "column": "remark"}],
-         "marker": "AUTOTEST-FIXED"},
+         "marker": "AUTOTEST_FIXED"},
     ]}
     profile = _workspace(tmp_path, contracts=contracts)
     gen = _gen(profile, steps="1. 点击「新建」")
@@ -187,7 +187,7 @@ def test_contract_target_table_outside_allowed_tables_is_rejected(tmp_path):
         {"id": "bad-target", "module_regex": "列表页", "db": "p2p",
          "allowed_tables": ["shop.orders"],
          "targets": [{"table": "shop.other", "column": "remark"}],
-         "marker": "AUTOTEST-${run}"},
+         "marker": "AUTOTEST_${run}"},
     ]}
     profile = _workspace(tmp_path, contracts=contracts)
     gen = _gen(profile, steps="1. 点击「新建」")
@@ -202,7 +202,7 @@ def _api_authoritative_contract(**overrides) -> dict:
         "id": "unit-api-authoritative", "module_regex": "列表页", "db": "p2p",
         "allowed_tables": ["shop.orders"],
         "targets": [{"table": "shop.orders", "column": "remark"}],
-        "marker": "AUTOTEST-${run}-${case_id}",
+        "marker": "AUTOTEST_${run}_${case_id}",
         "db_delete": False,
         "residue_via": "api",
         "require_marker_hit": True,
@@ -296,11 +296,12 @@ def test_generated_cleanup_flows_into_check_residue(tmp_path, monkeypatch):
     monkeypatch.setattr("core.ui_agent.connectors.db_connector", fake_connector)
     verdict = write_cleanup.check_residue(tmp_path, gen.case, "RUN-42")
     assert verdict["status"] == "PASSED"
-    assert verdict["marker"] == "AUTOTEST-RUN-42-TC-R11"
+    assert verdict["marker"] == "AUTOTEST_RUN-42_TC-R11"
     assert db_names == ["p2p"]
     assert any("shop.orders" in sql and "remark" in sql for sql, _ in seen)
     assert any("shop.templates" in sql and "name" in sql for sql, _ in seen)
-    assert all(params["marker"] == "%AUTOTEST-RUN-42-TC-R11%" for _, params in seen)
+    # marker 里的 _ 是 LIKE 通配符,必须转义
+    assert all(params["marker"] == "%AUTOTEST!_RUN-42!_TC-R11%" for _, params in seen)
 
 
 def test_residue_on_target_table_marks_failed(tmp_path, monkeypatch):
@@ -450,3 +451,60 @@ def test_workspace_cleanup_contracts_use_api_authoritative_residue_with_db_as_si
         assert cleanup["require_marker_hit"] is True
         assert cleanup["api"]["query"]["path"].startswith("/")
         assert cleanup_contract_errors({"risk": "write", "cleanup": cleanup}) == []
+
+
+# ── marker 命名空间统一:AUTOTEST_ 下划线前缀(DbWriteGuard / fixture db_seed 只认它) ──
+
+
+def _namespace_contract(marker: str, **overrides) -> dict:
+    contract = {
+        "id": "unit-namespace", "module_regex": "列表页", "db": "p2p",
+        "allowed_tables": ["shop.orders"],
+        "targets": [{"table": "shop.orders", "column": "remark"}],
+        "marker": marker,
+    }
+    contract.update(overrides)
+    return contract
+
+
+@pytest.mark.parametrize("marker", [
+    "AUTOTEST-${run}-${case_id}",   # 连字符前缀:DbWriteGuard 会拒绝
+    "VTA-${run}",                   # 其它前缀
+    "autotest_${run}_${case_id}",   # 小写不认
+    "AUTOTEST_${run} 中文",          # 模板静态字符超出 guard 正则字符集
+])
+def test_cleanup_contract_marker_outside_autotest_namespace_is_rejected(tmp_path, marker):
+    contracts = {"version": 1, "contracts": [_namespace_contract(marker)]}
+    profile = _workspace(tmp_path, contracts=contracts)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    assert "CONTRACT_INVALID" in _codes(gen)
+    assert any("AUTOTEST_" in issue.message for issue in gen.issues
+               if issue.code == "CONTRACT_INVALID"), [i.message for i in gen.issues]
+
+
+def test_cleanup_marker_underscore_template_passes_db_write_guard(tmp_path):
+    from core.db_guard import is_marker
+
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    marker = marker_for(gen.case, "20261222-001")
+    assert marker == "AUTOTEST_20261222-001_TC-R11"
+    assert is_marker(marker)
+    assert cleanup_contract_errors(gen.case) == []
+    assert "CONTRACT_INVALID" not in _codes(gen)
+
+
+def test_workspace_cleanup_contract_markers_are_autotest_underscore():
+    from core.db_guard import is_marker
+
+    contracts_path = ROOT / "workspace" / "config" / "cleanup_contracts.yaml"
+    if not contracts_path.is_file():
+        pytest.skip("本机 workspace 缺少 cleanup 契约")
+    data = yaml.safe_load(contracts_path.read_text(encoding="utf-8")) or {}
+    contracts = data.get("contracts") or []
+    assert contracts
+    for contract in contracts:
+        marker = str(contract.get("marker") or "")
+        assert marker.startswith("AUTOTEST_"), (contract.get("id"), marker)
+        probe = marker.replace("${run}", "20261229-001").replace("${case_id}", "TC-01")
+        assert is_marker(probe), (contract.get("id"), probe)
