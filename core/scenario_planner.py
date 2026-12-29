@@ -182,9 +182,10 @@ def _profile_dict(profile: Any) -> dict[str, Any]:
         return {}
     if isinstance(profile, dict):
         return profile
-    raw = getattr(profile, "raw", None)
-    if isinstance(raw, dict) and raw:
-        return raw
+    for attr in ("data", "raw"):
+        raw = getattr(profile, attr, None)
+        if isinstance(raw, dict) and raw:
+            return raw
     return {}
 
 
@@ -328,22 +329,37 @@ def _case_title(first: str, last: str) -> str:
     return f"{head[:30]} → {tail[:30]}"
 
 
+def _readiness(cases: list[dict[str, Any]], workspace: Any) -> dict[str, Any]:
+    """复用 precondition_readiness.assess_preconditions,给出每条草稿用例的前置就绪度。"""
+    from core.precondition_readiness import assess_preconditions
+
+    return assess_preconditions(cases, workspace=workspace)
+
+
 def plan_scenarios(text: Any, *, module: str = "", scenario_id: str = "",
                    profile: Any = None, default_checkpoints: bool = True,
-                   cleanup: dict[str, Any] | None = None) -> dict[str, Any]:
-    """场景描述 → N 条 case_v2 草稿 + 1 个 sequence 草稿 + 变量/清理建议。"""
+                   cleanup: dict[str, Any] | None = None,
+                   workspace: Any = None) -> dict[str, Any]:
+    """场景描述 → N 条 case_v2 草稿 + 1 个 sequence 草稿 + 变量/清理建议。
+
+    给出 ``workspace`` 时附 ``precondition_readiness``(复用 precondition_readiness 评估);
+    不给出时不输出该键,保持旧版输出形状。
+    """
     parsed = parse_steps(text)
     steps_total = sum(1 for item in parsed if item["action"] != "heading")
     prefix = _ascii_token(module) or "SCEN"
     flow_id = _ascii_token(scenario_id) or f"{prefix}-flow"
     if steps_total == 0:
-        return {
+        empty: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION, "scenario_id": flow_id, "module": str(module or ""),
             "steps_total": 0, "cases": [], "sequence": None,
             "binding": {"total": 0, "bound": 0, "ratio": 0.0, "unbound": []},
             "variables": [], "unresolved_variables": [], "cleanup_suggestion": None,
             "fail_policy": None, "notes": [],
         }
+        if workspace is not None:
+            empty["precondition_readiness"] = _readiness([], workspace)
+        return empty
 
     groups = _split_groups(parsed)
     cases: list[dict[str, Any]] = []
@@ -440,7 +456,7 @@ def plan_scenarios(text: Any, *, module: str = "", scenario_id: str = "",
             "required": True,
             "note": "write cases need cleanup contract (allowed_tables/targets/marker) before execution",
         }
-    return {
+    result = {
         "schema_version": SCHEMA_VERSION,
         "scenario_id": flow_id,
         "module": str(module or ""),
@@ -454,3 +470,6 @@ def plan_scenarios(text: Any, *, module: str = "", scenario_id: str = "",
         "fail_policy": sequence["fail_policy"],
         "notes": all_notes,
     }
+    if workspace is not None:
+        result["precondition_readiness"] = _readiness(cases, workspace)
+    return result

@@ -104,7 +104,8 @@ def test_cli_exposes_phase1_command_groups():
                if a.dest == "clarification_command")
     assert set(clr.choices) == {"detect", "list", "export", "answer", "accept", "reject"}
     sc = next(a for a in action.choices["scenario"]._actions if a.dest == "scenario_command")
-    assert set(sc.choices) == {"plan", "matrix", "boundary", "select", "override", "schedule"}
+    assert set(sc.choices) == {"plan", "matrix", "boundary", "select", "override", "schedule",
+                               "compile", "state-model"}
 
 
 def test_cli_requirement_intake_forwards_llm_draft_flags(monkeypatch):

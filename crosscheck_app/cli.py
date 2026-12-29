@@ -452,7 +452,7 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     clr_reject.add_argument("--json", action="store_true")
 
     scenario = sub.add_parser(
-        "scenario", help="Phase 1 场景端:plan 一键规划 / matrix 覆盖矩阵 / boundary 边界值 / select 执行集 / override 人工覆盖 / schedule 调度")
+        "scenario", help="Phase 1/2 场景端:plan 一键规划 / matrix 覆盖矩阵 / boundary 边界值 / select 执行集 / override 人工覆盖 / schedule 调度 / compile 场景编译 / state-model 页面状态机")
     scenario_sub = scenario.add_subparsers(dest="scenario_command")
     sc_plan = scenario_sub.add_parser("plan", help="一键:矩阵 + 缺口 + 执行集 + 调度(+ 可选边界用例)")
     sc_plan.add_argument("--cases", required=True, help="用例文件或目录(yaml/json)")
@@ -503,6 +503,24 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     sc_schedule.add_argument("--change-impact", dest="change_impact", default=None)
     sc_schedule.add_argument("--risk-config", dest="risk_config", default=None)
     sc_schedule.add_argument("--json", action="store_true")
+    sc_compile = scenario_sub.add_parser(
+        "compile", help="Phase 2:场景描述 → case_v2 草稿 + sequence 草稿 + PageProfile 绑定报告")
+    sc_compile.add_argument("--scenario", required=True, help="场景描述文件;'-' 读标准输入")
+    sc_compile.add_argument("--profile", required=True, help="PageProfile YAML")
+    sc_compile.add_argument("--module", default="")
+    sc_compile.add_argument("--scenario-id", dest="scenario_id", default="")
+    sc_compile.add_argument("--workspace", default=None, help="workspace 目录(附前置就绪度)")
+    sc_compile.add_argument("--no-checkpoints", dest="no_checkpoints", action="store_true",
+                            help="不挂默认 step_checkpoint")
+    sc_compile.add_argument("--out", default=None, help="输出目录(plan.json/cases.yaml/sequence.yaml)")
+    sc_compile.add_argument("--json", action="store_true")
+    sc_state = scenario_sub.add_parser(
+        "state-model", help="Phase 2:PageProfile → 页面状态机(states/transitions/覆盖度)")
+    sc_state.add_argument("--profile", required=True, help="PageProfile YAML")
+    sc_state.add_argument("--actionmap", default=None, help="actionmap JSON(可选)")
+    sc_state.add_argument("--envmap", default=None, help="envmap JSON(可选)")
+    sc_state.add_argument("--out", default=None, help="输出状态机 JSON 文件")
+    sc_state.add_argument("--json", action="store_true")
 
     ai_casegen = sub.add_parser("ai-casegen", help="AI 起草用例(带护栏,只产出待人工确认的草案)")
     ai_casegen.add_argument("--cases", required=True)
@@ -1079,8 +1097,17 @@ def dispatch(args: argparse.Namespace) -> int:
             return _run("scripts/scenario_taxonomy.py",
                         ["schedule"] + _forward(args, ["cases", "workers", "coverage",
                                                        "change_impact", "risk_config", "json"]))
-        print("用法: crosscheck scenario plan|matrix|boundary|select|override|schedule ...",
-              file=sys.stderr)
+        if sub == "compile":
+            return _run("scripts/scenario_plan.py",
+                        ["compile"] + _forward(args, ["scenario", "profile", "module",
+                                                      "scenario_id", "workspace",
+                                                      "no_checkpoints", "out", "json"]))
+        if sub == "state-model":
+            return _run("scripts/scenario_plan.py",
+                        ["state-model"] + _forward(args, ["profile", "actionmap", "envmap",
+                                                          "out", "json"]))
+        print("用法: crosscheck scenario plan|matrix|boundary|select|override|schedule|"
+              "compile|state-model ...", file=sys.stderr)
         return 2
     if args.command == "ai-casegen":
         return _run("scripts/ai_casegen.py",

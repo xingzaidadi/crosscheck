@@ -81,9 +81,10 @@ def _profile_dict(profile: Any) -> dict[str, Any]:
         return {}
     if isinstance(profile, dict):
         return profile
-    raw = getattr(profile, "raw", None)
-    if isinstance(raw, dict) and raw:
-        return raw
+    for attr in ("data", "raw"):
+        raw = getattr(profile, attr, None)
+        if isinstance(raw, dict) and raw:
+            return raw
     return {
         "site": getattr(profile, "site", ""),
         "base_url": getattr(profile, "base_url", ""),
@@ -110,6 +111,30 @@ def _tabs(data: dict[str, Any]) -> list[str]:
             out.append(item.strip())
         elif isinstance(item, dict) and str(item.get("name") or item.get("label") or "").strip():
             out.append(str(item.get("name") or item.get("label")).strip())
+    return out
+
+
+def _unique_routes(routes: list[dict[str, str]]) -> list[dict[str, str]]:
+    """同 route_key 的多条 route(如不同 query 的同一路径)只保留第一条,避免重复状态/迁移。"""
+    seen: set[str] = set()
+    out: list[dict[str, str]] = []
+    for route in routes:
+        key = route_key(route)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(route)
+    return out
+
+
+def _unique_dialogs(dialogs: list[dict[str, str]]) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    out: list[dict[str, str]] = []
+    for dialog in dialogs:
+        if dialog["name"] in seen:
+            continue
+        seen.add(dialog["name"])
+        out.append(dialog)
     return out
 
 
@@ -162,10 +187,10 @@ def build_state_model(profile: Any, *, actionmap: Any = None,
                       envmap: Any = None) -> dict[str, Any]:
     """从 PageProfile(+ actionmap / envmap)自动生成页面状态机。"""
     data = _profile_dict(profile)
-    routes = _routes(data)
-    tabs = _tabs(data)
+    routes = _unique_routes(_routes(data))
+    tabs = list(dict.fromkeys(_tabs(data)))
     async_paths = _async_paths(data)
-    dialogs = _dialogs(data)
+    dialogs = _unique_dialogs(_dialogs(data))
 
     states: list[dict[str, Any]] = []
     transitions: list[dict[str, Any]] = []
