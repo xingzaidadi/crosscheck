@@ -1338,6 +1338,13 @@ def _cleanup_for(profile: PageProfile, module: str, steps_text: str) -> dict[str
         if isinstance(contract.get("max_rows"), int) and not isinstance(contract.get("max_rows"), bool) \
                 and contract["max_rows"] > 0:
             cleanup["max_rows"] = int(contract["max_rows"])
+        # 契约可选声明:残留判定口径(api=按清理接口只读复核为权威,只读库计数仅作旁证;
+        # 缺省 db)与"必须按 marker 命中至少一条才允许判通过"。原样透传,合法性由
+        # cleanup_contract_errors 收口(非法值/缺 api.query.path → CONTRACT_INVALID)。
+        if isinstance(contract.get("residue_via"), str) and contract["residue_via"].strip():
+            cleanup["residue_via"] = contract["residue_via"].strip().lower()
+        if contract.get("require_marker_hit") is True:
+            cleanup["require_marker_hit"] = True
         return cleanup
     return None
 

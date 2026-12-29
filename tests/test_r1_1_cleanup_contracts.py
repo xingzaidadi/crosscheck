@@ -194,6 +194,82 @@ def test_contract_target_table_outside_allowed_tables_is_rejected(tmp_path):
     assert "CONTRACT_INVALID" in _codes(gen)
 
 
+# ── API 权威口径:residue_via / require_marker_hit 从契约透传到 cleanup ──
+
+
+def _api_authoritative_contract(**overrides) -> dict:
+    contract = {
+        "id": "unit-api-authoritative", "module_regex": "列表页", "db": "p2p",
+        "allowed_tables": ["shop.orders"],
+        "targets": [{"table": "shop.orders", "column": "remark"}],
+        "marker": "AUTOTEST-${run}-${case_id}",
+        "db_delete": False,
+        "residue_via": "api",
+        "require_marker_hit": True,
+        "max_rows": 10,
+        "api": {
+            "query": {"method": "POST", "path": "/api/items/page",
+                      "params": {"pageNum": 1, "name": "${marker}"},
+                      "items_path": "data.records", "id_field": "id"},
+            "delete": {"method": "DELETE", "path": "/api/items/{id}"},
+        },
+    }
+    contract.update(overrides)
+    return contract
+
+
+def test_contract_passes_residue_via_and_require_marker_hit_into_cleanup(tmp_path):
+    """API 权威口径契约:casegen 必须把 residue_via / require_marker_hit 透传到 cleanup,
+    否则契约里写了"以 API 复核为准"执行期却仍按 DB 计数裁决(或被静默忽略)。"""
+    contract = _api_authoritative_contract()
+    profile = _workspace(tmp_path, contracts={"version": 1, "contracts": [contract]})
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    cleanup = gen.case.get("cleanup")
+    assert isinstance(cleanup, dict), gen.issues
+    assert cleanup["residue_via"] == "api"
+    assert cleanup["require_marker_hit"] is True
+    assert cleanup["api"] == contract["api"]
+    assert "db_delete" not in cleanup
+    # DB targets 仍保留(只读库计数作为旁证),但不由它决定残留结论
+    assert cleanup["targets"] == [{"table": "shop.orders", "column": "remark"}]
+    assert cleanup_contract_errors(gen.case) == []
+    assert validate_v2(gen.case) == []
+    assert "CONTRACT_INVALID" not in _codes(gen)
+
+
+def test_contract_residue_via_without_allowed_value_is_dropped_or_rejected(tmp_path):
+    """契约写了不支持的 residue_via 时不能静默当成 db:必须原样透传并被契约校验拦下。"""
+    contract = _api_authoritative_contract(residue_via="screenshot")
+    profile = _workspace(tmp_path, contracts={"version": 1, "contracts": [contract]})
+    gen = _gen(profile, steps="1. 点击「新建」")
+    cleanup = gen.case.get("cleanup") or {}
+    assert cleanup.get("residue_via") == "screenshot"
+    assert "CONTRACT_INVALID" in _codes(gen)
+    assert any("residue_via" in issue.message for issue in gen.issues
+               if issue.code == "CONTRACT_INVALID")
+
+
+def test_contract_residue_via_api_without_api_query_is_contract_invalid(tmp_path):
+    contract = _api_authoritative_contract()
+    contract.pop("api")
+    profile = _workspace(tmp_path, contracts={"version": 1, "contracts": [contract]})
+    gen = _gen(profile, steps="1. 点击「新建」")
+    assert (gen.case.get("cleanup") or {}).get("residue_via") == "api"
+    assert "CONTRACT_INVALID" in _codes(gen)
+    assert any("api.query.path" in issue.message for issue in gen.issues
+               if issue.code == "CONTRACT_INVALID")
+
+
+def test_contract_without_residue_via_keeps_cleanup_shape_unchanged(tmp_path):
+    """未声明 residue_via/require_marker_hit 的既有契约:cleanup 不凭空多出这两个键。"""
+    profile = _workspace(tmp_path)
+    gen = _gen(profile, steps="1. 点击「新建」\n2. 点击「保存」")
+    cleanup = gen.case.get("cleanup") or {}
+    assert "residue_via" not in cleanup
+    assert "require_marker_hit" not in cleanup
+    assert cleanup_contract_errors(gen.case) == []
+
+
 # ── cleanup 声明 → 执行期残留核对 ────────────────────────────────────
 
 
@@ -337,3 +413,40 @@ def test_workspace_golden_sets_have_zero_contract_invalid(tmp_path):
             assert cleanup_contract_errors(gen.case) == [], gen.case["case_id"]
             assert "${run}" in cleanup["marker"] or "${case_id}" in cleanup["marker"]
         assert write_total > 0
+
+
+def test_workspace_cleanup_contracts_use_api_authoritative_residue_with_db_as_side_evidence():
+    """workspace 契约按 API 权威口径:residue_via=api + api.query/delete + require_marker_hit;
+    DB 目标(targets/allowed_tables/db)只保留作旁证,不再用 DB 直删做清理。"""
+    contracts_path = ROOT / "workspace" / "config" / "cleanup_contracts.yaml"
+    if not contracts_path.is_file():
+        pytest.skip("本机 workspace 缺少 cleanup 契约")
+    data = yaml.safe_load(contracts_path.read_text(encoding="utf-8")) or {}
+    contracts = data.get("contracts") or []
+    assert contracts
+    for contract in contracts:
+        cid = contract.get("id")
+        assert contract.get("residue_via") == "api", cid
+        assert contract.get("require_marker_hit") is True, cid
+        assert contract.get("db_delete") is not True, cid
+        api = contract.get("api") or {}
+        query = api.get("query") or {}
+        delete = api.get("delete") or {}
+        assert str(query.get("path") or "").startswith("/"), cid
+        assert query.get("items_path") and query.get("id_field"), cid
+        assert "{id}" in str(delete.get("path") or ""), cid
+        # DB 旁证仍在(只读计数),但裁决以 residue_via=api 为准
+        assert contract.get("db"), cid
+        assert contract.get("targets"), cid
+
+    profile_path = ROOT / "workspace" / "profiles" / "migou-cost-baseline.page.yaml"
+    if profile_path.is_file():
+        from core.casegen import _cleanup_for
+
+        profile = PageProfile.load(profile_path)
+        cleanup = _cleanup_for(profile, "任意模块", "1. 点击「新建」\n2. 点击「保存」")
+        assert cleanup is not None
+        assert cleanup["residue_via"] == "api"
+        assert cleanup["require_marker_hit"] is True
+        assert cleanup["api"]["query"]["path"].startswith("/")
+        assert cleanup_contract_errors({"risk": "write", "cleanup": cleanup}) == []
