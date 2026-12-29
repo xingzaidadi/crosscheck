@@ -146,6 +146,9 @@ class AgentTestPlan:
     # legacy clarifications 语义保持不变,新清单只在显式产出后生效。
     clarification_list: list[dict] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
+    # Phase 2 二.3:可选页面状态机(page_state_model.build_state_model 产物)。
+    # 非空且带 transitions 时,AgentRuntime 在每步动作前校验 guard、动作后推进状态。
+    state_model: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)

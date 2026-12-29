@@ -7,7 +7,9 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+from core import async_completion, page_state_model
 from core.observability import observe_swallowed
 from core.ui_agent.observer import (NetworkActivity, observe, wait_for_network_quiet,
                                     wait_for_settle)
@@ -270,6 +272,128 @@ def _verify_navigation(page, before: dict | None, target_text: str = "",
             "reason": "navigation click had no effect: still on same URL and page view unchanged (did not reach target)"}
 
 
+# ── Phase 2 二.3 接入:async_completion ───────────────────────────────
+# 动作可带 async_completion 规格 {"strategy","expect","timeout_s","interval_s"}:
+# act 之后按策略轮询完成判定(COMPLETED 继续 / FAILED → FAILED / 超时无终态信号 → INCONCLUSIVE)。
+# response 回调只记元数据,body 在主循环 probe 里懒解析(回调内不做 round-trip)。
+def _record_http_response(records: list[dict[str, Any]], response) -> None:
+    try:
+        request = response.request
+        resource_type = str(getattr(request, "resource_type", "") or "").lower()
+        if resource_type not in {"xhr", "fetch"}:
+            return
+        url = str(response.url or "")
+        records.append({
+            "url": url,
+            "path": urlparse(url).path,
+            "method": str(getattr(request, "method", "") or ""),
+            "status": int(response.status),
+            "response": response,
+        })
+    except Exception as exc:
+        observe_swallowed("runtime._record_http_response", exc)
+
+
+def _http_call_payload(entry: dict[str, Any]) -> dict[str, Any]:
+    payload = {key: entry[key] for key in ("url", "path", "method", "status") if key in entry}
+    if "body" not in entry and not entry.get("body_checked"):
+        entry["body_checked"] = True
+        body = None
+        response = entry.get("response")
+        if response is not None:
+            try:
+                text = response.text()
+            except Exception as exc:
+                observe_swallowed("runtime._http_call_payload", exc)
+                text = ""
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                body = parsed
+        entry["body"] = body
+    if isinstance(entry.get("body"), dict):
+        payload["body"] = entry["body"]
+    return payload
+
+
+def _page_loading(page) -> bool:
+    try:
+        body = page.locator("body")
+        text = body.inner_text(timeout=1500) if body.count() else ""
+    except Exception:
+        return False
+    return any(marker in text for marker in ("加载中", "Loading", "loading"))
+
+
+def _read_ui_flag(page, selector: str) -> str | None:
+    if not selector:
+        return None
+    try:
+        locator = page.locator(selector)
+        if not locator.count():
+            return None
+        first = locator.first
+        text = ""
+        try:
+            text = first.inner_text(timeout=1500)
+        except Exception:
+            text = ""
+        if not str(text or "").strip():
+            try:
+                text = first.input_value(timeout=1500)
+            except Exception:
+                text = ""
+        value = str(text or "").strip()
+        return value or None
+    except Exception as exc:
+        observe_swallowed("runtime._read_ui_flag", exc)
+        return None
+
+
+def _async_spec(action: dict[str, Any]) -> dict[str, Any] | None:
+    raw = action.get("async_completion")
+    if isinstance(raw, dict) and str(raw.get("strategy") or "").strip():
+        return raw
+    return None
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _wait_async_completion(page, spec: dict[str, Any],
+                           records: list[dict[str, Any]]) -> dict[str, Any]:
+    strategy = str(spec.get("strategy") or "").strip()
+    expect = spec.get("expect") if isinstance(spec.get("expect"), dict) else {}
+    timeout_s = _as_float(spec.get("timeout_s"), 30.0)
+    interval_s = _as_float(spec.get("interval_s"), 1.0)
+
+    def probe() -> dict[str, Any]:
+        observed: dict[str, Any] = {
+            "calls": [_http_call_payload(entry) for entry in list(records)],
+            "loading": _page_loading(page),
+        }
+        if strategy == "ui_flag":
+            observed["flag"] = _read_ui_flag(page, str(expect.get("selector") or ""))
+        return observed
+
+    def sleep(seconds: float) -> None:
+        # sync playwright 下必须用 page.wait_for_timeout 泵事件循环,否则 response 回调不会投递。
+        try:
+            page.wait_for_timeout(max(1, int(float(seconds) * 1000)))
+        except Exception:
+            time.sleep(seconds)
+
+    return async_completion.wait_for_completion(
+        probe, strategy=strategy, expect=expect,
+        timeout_s=timeout_s, interval_s=interval_s, sleep=sleep)
+
+
 @dataclass
 class AgentRuntimeResult:
     status: str
@@ -283,6 +407,8 @@ class AgentRuntimeResult:
     accessibility: dict[str, Any] = field(default_factory=dict)
     quality: dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    # 启用 state_model 时的最终页面状态(dialog:create / normal:<key> ...);未启用为空串。
+    final_state: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -291,7 +417,8 @@ class AgentRuntimeResult:
 class AgentRuntime:
     def __init__(self, *, policy: str = "read_only", allow_write: bool = False,
                  write_scope: str = "", allow_destructive: bool = False,
-                 max_steps: int = 20, collector=None):
+                 max_steps: int = 20, collector=None,
+                 state_model: dict | None = None):
         self.policy = policy
         self.allow_write = allow_write
         self.write_scope = write_scope
@@ -299,6 +426,8 @@ class AgentRuntime:
         self.max_steps = max_steps
         # 可选:统一网络证据采集器(ui_test/agent_test 共用),按动作打 step_id。
         self.collector = collector
+        # Phase 2 二.3:可选页面状态机(page_state_model 产物);也接受 plan.state_model。
+        self.state_model = state_model if isinstance(state_model, dict) else None
 
     @staticmethod
     def _assertions_complete(result: AgentRuntimeResult) -> bool:
@@ -323,6 +452,9 @@ class AgentRuntime:
             page.on("requestfailed", lambda request: failed_requests.append({
                 "method": request.method, "url": request.url, "failure": str(request.failure)
             }))
+            # Phase 2 二.3:记录 xhr/fetch 响应元数据,供 async_completion 的 api_poll 策略判定。
+            http_records: list[dict[str, Any]] = []
+            page.on("response", lambda response: _record_http_response(http_records, response))
             # 跟踪在途 XHR/fetch:文本稳定不代表接口已返回(保存/删除类动作常见),
             # 每次 settle 前先等网络静默,避免下一步在响应到达前执行。
             activity = NetworkActivity().attach(getattr(page, "context", None))
@@ -349,6 +481,15 @@ class AgentRuntime:
             nav_progress_made = False
             file_context: dict[str, str] = {}
             pending_checkpoint_step: Any = None
+            # Phase 2 二.3:页面状态机 guard。模型来自构造参数或 plan.state_model;
+            # 未提供/无迁移时全程不介入(state_model 为 None,行内不加任何 state 键)。
+            state_model = self.state_model
+            if not (isinstance(state_model, dict) and state_model.get("transitions")):
+                plan_model = getattr(plan, "state_model", None)
+                state_model = (plan_model if isinstance(plan_model, dict)
+                               and plan_model.get("transitions") else None)
+            current_state: Any = (page_state_model.initial_state_for(
+                state_model, getattr(plan, "url", "")) if state_model is not None else None)
             for index in range(1, self.max_steps + 1):
                 if not planner.state.pending_actions:
                     break
@@ -374,7 +515,13 @@ class AgentRuntime:
                 nav_before = _page_signature(page) if nav_intent else None
                 nav_target = _navigation_target_text(decision) if nav_intent else ""
                 nav_key = _navigation_key(decision) if nav_intent else ""
-                decision = assess_action(action, policy=self.policy, allow_write=self.allow_write,
+                # 本步动作之后的响应才归属本步的 async_completion 判定。
+                response_start = len(http_records)
+                # async_completion 规格是判定元数据,不参与风险词扫描(避免 expect 文本误触发写词)。
+                risk_action = ({key: value for key, value in action.items()
+                                if key != "async_completion"}
+                               if "async_completion" in action else action)
+                decision = assess_action(risk_action, policy=self.policy, allow_write=self.allow_write,
                                          write_scope=self.write_scope,
                                          allow_destructive=self.allow_destructive)
                 row = {"step": index, "action": action, "plan_kind": result.planner_decisions[-1]["kind"],
@@ -385,6 +532,17 @@ class AgentRuntime:
                     result.status = "BLOCKED"
                     result.error = decision.reason
                     break
+                # Phase 2 二.3:act 前校验状态机 guard。错序 → 不执行动作,判 BLOCKED,绝不盲点。
+                guard: dict[str, Any] | None = None
+                if state_model is not None:
+                    guard = page_state_model.check_action(state_model, action, current_state)
+                    row["state_guard"] = guard
+                    if guard.get("verdict") == page_state_model.BLOCKED:
+                        row["error"] = str(guard.get("reason") or "state guard blocked")
+                        result.actions.append(row)
+                        result.status = "BLOCKED"
+                        result.error = f"state guard blocked: {guard.get('reason')}"
+                        break
                 route = action_route(action)
                 if route == "observe":
                     row["ok"] = True
@@ -432,6 +590,14 @@ class AgentRuntime:
                     result.status = "BLOCKED" if row.get("plan_kind") == "explore" else "FAILED"
                     result.error = str(row.get("error") or "action failed")
                     break
+                # Phase 2 二.3:act 后推进状态机(仅当 guard ALLOWED 且有匹配迁移)。
+                if (state_model is not None and guard is not None
+                        and guard.get("verdict") == page_state_model.ALLOWED
+                        and guard.get("transition_id")):
+                    applied = page_state_model.apply_transition(
+                        state_model, str(guard["transition_id"]), current_state)
+                    current_state = applied["state"]
+                    row["state_after"] = current_state
                 # 缺陷2a:导航意图动作在 mark_success 前必须验证"确实到达"。
                 # 先让页面稳定,再比对导航前后的 URL+页面签名:都没变 → 点击等于空操作,
                 # 判 FAILED(不是 PASSED);拿不到可比信号 → INCONCLUSIVE,绝不冒充成功。
@@ -479,6 +645,27 @@ class AgentRuntime:
                     page.wait_for_load_state("domcontentloaded", timeout=10000)
                 wait_for_network_quiet(page, activity)
                 wait_for_settle(page)
+                if state_model is not None:
+                    settled_state = page_state_model.advance_settled(state_model, current_state)
+                    if settled_state != current_state:
+                        current_state = settled_state
+                        row["state_after"] = current_state
+                # Phase 2 二.3:async_completion —— 动作之后按策略轮询完成判定。
+                async_spec = _async_spec(action)
+                if async_spec is not None:
+                    completion = _wait_async_completion(
+                        page, async_spec, http_records[response_start:])
+                    row["async_completion"] = {
+                        key: completion.get(key)
+                        for key in ("status", "attempts", "elapsed_s", "timeout", "reason")
+                    }
+                    if completion["status"] != async_completion.COMPLETED:
+                        result.status = ("FAILED"
+                                         if completion["status"] == async_completion.FAILED
+                                         else "INCONCLUSIVE")
+                        result.error = (f"async completion {completion['status']}: "
+                                        f"{completion.get('reason') or 'not completed'}")
+                        break
                 current_observation = observe(page)
                 result.page_maps.append(semantic_map(current_observation))
                 step_screenshot = output / f"step-{index:02d}.png"
@@ -488,6 +675,8 @@ class AgentRuntime:
                 if checkpoint_step is not None:
                     current_observation["checkpoint_step"] = checkpoint_step
                 result.observations.append(current_observation)
+            if state_model is not None:
+                result.final_state = str(current_state or "")
             # Always capture a final state, including BLOCKED/FAILED runs.  A
             # stopped action must not suppress the evidence needed to explain
             # the failure or diagnose the application itself.
@@ -526,7 +715,7 @@ class AgentRuntime:
             assertions_passed = self._assertions_complete(result)
             if result.quality.get("threshold_failures"):
                 assertions_passed = False
-            if result.status in {"BLOCKED", "FAILED"}:
+            if result.status in {"BLOCKED", "FAILED", "INCONCLUSIVE"}:
                 result.error = result.error or "execution stopped before all goals completed"
             elif plan.unresolved_expectations:
                 result.status = "INCONCLUSIVE"

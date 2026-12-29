@@ -136,3 +136,46 @@ def test_empty_profile_is_safe():
     assert model["states"] == [] and model["transitions"] == []
     assert model["coverage"]["ratio"] == 0.0
     assert model["initial_state"] is None
+
+
+def test_check_action_matches_runtime_action_shapes():
+    """运行时 planner 的点击动作是 {"action":"click","text":...},press 是 {"action":"press","key":...}。"""
+    model = psm.build_state_model(PROFILE)
+    key = psm.route_key({"url": "/orders/list"})
+    normal = f"normal:{key}"
+    by_text = psm.check_action(model, {"action": "click", "text": "全部"}, normal)
+    assert by_text["verdict"] == "ALLOWED" and by_text["transition_id"] == f"tab:{key}:全部"
+    dialog = psm.check_action(model, {"action": "click", "text": "新建"}, normal)
+    assert dialog["verdict"] == "ALLOWED" and dialog["transition_id"] == "dialog_open:create"
+    other = psm.check_action(model, {"action": "click", "text": "提交"}, normal)
+    assert other["verdict"] == "UNMATCHED"
+    # 只有 selector、没有任何可读文本的点击无法归类 → 绝不误配任意点击迁移
+    blind = psm.check_action(model, {"action": "click", "selector": "#submit"}, normal)
+    assert blind["verdict"] == "UNMATCHED"
+    escape = psm.check_action(model, {"action": "press", "key": "Escape"}, "dialog:create")
+    assert escape["verdict"] == "ALLOWED" and escape["transition_id"] == "dialog_close:create"
+
+
+def test_check_action_matches_goto_as_page_transition():
+    model = psm.build_state_model(PROFILE)
+    list_key = psm.route_key({"url": "/orders/list"})
+    detail_key = psm.route_key({"url": "/orders/detail"})
+    got = psm.check_action(
+        model, {"action": "goto", "url": "/orders/detail"}, f"normal:{list_key}")
+    assert got["verdict"] == "ALLOWED" and got["transition_id"] == f"open:{detail_key}"
+    assert got["expected_state"] == f"loading:{detail_key}"
+    other = psm.check_action(
+        model, {"action": "goto", "url": "/elsewhere"}, f"normal:{list_key}")
+    assert other["verdict"] == "UNMATCHED"
+
+
+def test_initial_state_for_route_and_advance_settled():
+    model = psm.build_state_model(PROFILE)
+    list_key = psm.route_key({"url": "/orders/list"})
+    detail_key = psm.route_key({"url": "/orders/detail"})
+    assert psm.initial_state_for(model, "https://demo.test/orders/detail") == f"normal:{detail_key}"
+    assert psm.initial_state_for(model, "https://demo.test/unknown") == f"normal:{list_key}"
+    assert psm.advance_settled(model, f"loading:{detail_key}") == f"normal:{detail_key}"
+    assert psm.advance_settled(model, f"normal:{detail_key}") == f"normal:{detail_key}"
+    assert psm.advance_settled(model, "dialog:create") == "dialog:create"
+    assert psm.advance_settled(model, None) is None

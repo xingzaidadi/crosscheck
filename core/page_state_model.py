@@ -382,23 +382,44 @@ def check_order(model: dict[str, Any], transition_ids: list[str], *,
     return {"verdict": "OK", "blocked_at": None, "final_state": state, "states": visited}
 
 
-def _normalized_target(transition_action: dict[str, Any], target: Any) -> str:
-    if str(transition_action.get("action") or "") == "page":
-        return route_of(target)
-    return str(target)
+_KIND_ALIASES = {"goto": "page", "navigate": "page"}
+_TARGET_KEYS = ("target", "text", "label", "value", "key", "name", "url")
+
+
+def _kind_of(action: dict[str, Any]) -> str:
+    kind = str(action.get("action") or "").strip().lower()
+    return _KIND_ALIASES.get(kind, kind)
+
+
+def _action_target(action: dict[str, Any]) -> str:
+    """动作的文本/目标:迁移里写 target,运行时动作可能是 text/label/key/url 等。"""
+    for key in _TARGET_KEYS:
+        value = action.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for key in _TARGET_KEYS:
+        value = action.get(key)
+        if value is not None and not isinstance(value, str) and str(value).strip():
+            return str(value).strip()
+    return ""
 
 
 def _action_matches(transition_action: dict[str, Any], action: dict[str, Any]) -> bool:
     if not isinstance(transition_action, dict) or not isinstance(action, dict):
         return False
-    kind = str(action.get("action") or "")
-    if kind != str(transition_action.get("action") or ""):
+    kind = _kind_of(action)
+    if kind != _kind_of(transition_action):
         return False
-    target = action.get("target")
-    if target is not None and transition_action.get("target") is not None:
-        return (_normalized_target(transition_action, target)
-                == _normalized_target(transition_action, transition_action.get("target")))
-    return True
+    want = _action_target(transition_action)
+    if not want:
+        return True
+    have = _action_target(action)
+    if not have:
+        # 迁移限定了目标而运行时动作没有任何可读文本(如只有 selector)→ 不归类
+        return False
+    if kind == "page":
+        return route_of(have) == route_of(want)
+    return have == want
 
 
 def check_action(model: dict[str, Any], action: dict[str, Any],
@@ -419,3 +440,43 @@ def check_action(model: dict[str, Any], action: dict[str, Any],
     return first_blocked or {"allowed": False, "verdict": BLOCKED, "transition_id": None,
                              "state": current_state, "expected_state": None,
                              "forbidden_state": [], "reason": "blocked"}
+
+
+def initial_state_for(model: dict[str, Any], url: Any = "") -> Any:
+    """按当前 url 找对应的 normal 状态(运行起点);找不到回退 model['initial_state']。"""
+    route = route_of(url) if str(url or "").strip() else ""
+    if route and route != "/":
+        wanted = route_key(route)
+        for state in model.get("states") or []:
+            if state.get("kind") == "normal" and (
+                    state.get("route") == wanted
+                    or route_of(state.get("url")) == route):
+                return state.get("state_id")
+    return model.get("initial_state")
+
+
+def advance_settled(model: dict[str, Any], current_state: Any) -> Any:
+    """settle 之后把 loading 状态沿落定迁移(ready:*)推进到稳定状态;其它状态原样返回。"""
+    states = {s.get("state_id"): s for s in model.get("states") or []}
+    state = current_state
+    seen = {state}
+    while True:
+        if (states.get(state) or {}).get("kind") != "loading":
+            return state
+        progressed = False
+        for transition in model.get("transitions") or []:
+            tid = str(transition.get("transition_id") or "")
+            checked = transition_allowed(model, tid, state)
+            if not checked["allowed"]:
+                continue
+            nxt = checked.get("expected_state")
+            if nxt is None or nxt == state or nxt in seen:
+                continue
+            if (states.get(nxt) or {}).get("kind") == "loading":
+                continue
+            state = nxt
+            seen.add(state)
+            progressed = True
+            break
+        if not progressed:
+            return state
