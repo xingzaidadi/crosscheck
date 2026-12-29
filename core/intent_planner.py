@@ -53,7 +53,7 @@ def _first_constraint(item: dict[str, Any]) -> dict[str, Any]:
 
 def _constraint_expect(constraint: dict[str, Any]) -> str:
     if not isinstance(constraint, dict) or not constraint:
-        return "满足约束"
+        return ""
     parts: list[str] = []
     if constraint.get("values"):
         parts.append("取值属于 [" + ", ".join(str(v) for v in constraint["values"]) + "]")
@@ -68,7 +68,11 @@ def _constraint_expect(constraint: dict[str, Any]) -> str:
         parts.append("不可重复")
     if constraint.get("pattern"):
         parts.append(f"匹配 {constraint['pattern']}")
-    return "；".join(parts) if parts else "满足约束"
+    if constraint.get("default"):
+        parts.append(f"默认 {constraint['default']}")
+    if constraint.get("restricted"):
+        parts.append(f"取值受限:{constraint['restricted']}")
+    return "；".join(parts)
 
 
 def _business_result(item: dict[str, Any]) -> str:
@@ -82,7 +86,10 @@ def _business_result(item: dict[str, Any]) -> str:
             return "状态取值属于 [" + ", ".join(str(v) for v in constraint["values"]) + "]"
     if kind == "field_constraint":
         field = constraint.get("field") or ""
-        return f"{field} {_constraint_expect(constraint)}".strip()
+        expect = _constraint_expect(constraint)
+        if not expect:
+            return text
+        return f"{field} {expect}".strip()
     if kind == "permission":
         roles = "/".join(str(r) for r in constraint.get("roles") or [])
         return f"{roles} {constraint.get('effect', '')}{constraint.get('action', '')}".strip()

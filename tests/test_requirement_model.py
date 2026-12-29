@@ -487,3 +487,65 @@ def test_reject_item_marks_non_business_and_skips_coverage():
     assert target["id"] not in report["uncovered"]
     with pytest.raises(KeyError):
         rm.reject_item(model, "REQ-999", reason="不存在", by="刘四星")
+
+
+TABLE_BLOCK_PRD = """# 需求管理
+
+采购场景
+
+枚举值：需要通过中间页带入
+
+Y
+用户填写，必填
+
+下拉框
+
+实际需求人
+
+默认带出提单人（当前操作用户），支持修改，选择其他员工
+Y
+默认带出+用户填写，必填
+"""
+
+
+def test_extract_prd_table_block_infers_field_name():
+    model = rm.extract_items(TABLE_BLOCK_PRD, source_type="prd", module="demand")
+    got = {i["text"]: i["constraints"][0] for i in model["items"] if i["kind"] == "field_constraint"}
+    assert got["用户填写，必填"]["field"] == "采购场景"
+    assert got["用户填写，必填"]["required"] is True
+    assert got["枚举值：需要通过中间页带入"]["field"] == "采购场景"
+    assert got["枚举值：需要通过中间页带入"]["restricted"] == "需要通过中间页带入"
+    assert got["默认带出提单人（当前操作用户），支持修改，选择其他员工"]["field"] == "实际需求人"
+    assert got["默认带出+用户填写，必填"]["field"] == "实际需求人"
+
+
+def test_extract_prd_ignores_empty_enum_hint_and_keeps_phrase():
+    model = rm.extract_items(
+        "枚举值：\n品类仅可选择当前采购场景限定的采购品类。导入模板为需求行标准字段的并集。\n",
+        source_type="prd", module="demand")
+    constraints = [c for i in model["items"] if i["kind"] == "field_constraint"
+                   for c in i["constraints"]]
+    assert len(constraints) == 1
+    assert constraints[0]["restricted"] == "当前采购场景限定的采购品类"
+
+
+def test_extract_prd_date_hint_does_not_become_field_name():
+    model = rm.extract_items("仅可选择>=当前日期的日期。\n", source_type="prd", module="demand")
+    constraints = [c for i in model["items"] if i["kind"] == "field_constraint"
+                   for c in i["constraints"]]
+    assert constraints
+    assert constraints[0]["field"] == ""
+    assert constraints[0]["type"] == "date" and constraints[0]["min"] == "today"
+    assert "restricted" not in constraints[0]
+
+
+def test_extract_prd_trims_unbalanced_trailing_paren_in_default_and_restricted():
+    model = rm.extract_items("③ 结果模式页签（整单查询 / 明细查询 ，默认整单）。\n",
+                             source_type="prd", module="demand")
+    constraints = [c for i in model["items"] if i["kind"] == "field_constraint"
+                   for c in i["constraints"]]
+    assert constraints[0]["default"] == "整单"
+    model2 = rm.extract_items("且需要仅可选择当前采购场景限制的采购品类）\n",
+                              source_type="prd", module="demand")
+    c2 = [c for i in model2["items"] if i["kind"] == "field_constraint" for c in i["constraints"]][0]
+    assert c2["restricted"] == "当前采购场景限制的采购品类"

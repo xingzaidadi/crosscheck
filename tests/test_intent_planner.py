@@ -211,3 +211,28 @@ def test_plan_cases_empty_and_invalid():
     assert result["intents"] == [] and result["cases"] == [] and result["skipped"] == []
     assert result["gate"]["passed"] is True
     assert ip.plan_intents([{"id": "X"}]) == []  # 缺 kind 的条目跳过
+
+
+def _field_item(constraint, text="约束文本"):
+    return {"items": [{
+        "id": "REQ-001", "kind": "field_constraint", "text": text,
+        "source_quote": text, "constraints": [constraint],
+        "entities": [], "confidence": 0.9, "status": "ready", "priority": "P1",
+    }]}
+
+
+def test_constraint_expect_uses_default_value():
+    intent = ip.plan_intents(_field_item({"field": "状态页签", "default": "待处理"}))[0]
+    assert intent["business_result"] == "状态页签 默认 待处理"
+
+
+def test_constraint_expect_uses_restricted_value():
+    intent = ip.plan_intents(_field_item({"field": "采购场景", "restricted": "需要通过中间页带入"}))[0]
+    assert intent["business_result"] == "采购场景 取值受限:需要通过中间页带入"
+
+
+def test_field_constraint_without_known_rule_falls_back_to_item_text():
+    text = "③ 结果模式页签，默认整单"
+    intent = ip.plan_intents(_field_item({"field": ""}, text=text))[0]
+    assert intent["business_result"] == text
+    assert "满足约束" not in intent["business_result"]

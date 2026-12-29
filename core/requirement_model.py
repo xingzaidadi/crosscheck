@@ -54,6 +54,15 @@ _FIELD_PREFIX = re.compile(
     r"(?=\s*(?:必填|必输|不能为空|不允许为空|唯一|不可重复|>=|<=|≥|≤|大于等于|小于等于|"
     r"不小于|不大于|最大|最小|枚举|仅可选择))")
 _FIELD_EXPLICIT = re.compile(r"字段[：:]\s*([^\s，,。；;]{1,24})")
+# 字段名候选里出现约束词/动词的一律拒绝(如「仅可选择」「需要按单据流程配置中的」)。
+_FIELD_REJECT = re.compile(
+    r"必填|必输|必选|默认|枚举|选择|仅可|最大|最小|大于|小于|等于|不能|不得|不可|为空|唯一|重复|"
+    r"需要|支持|可以|点击")
+_FIELD_LABEL_PUNCT = re.compile(r"[，,。；;：:、（）()【】「」/\s]")
+_FIELD_TYPE_TOKENS = {"文本框", "下拉框", "日期框", "日期时间框", "数字框", "查询框", "选择框",
+                      "勾选框", "单选", "多选", "开关", "文本域", "多行文本", "上传"}
+_FIELD_LABEL_MAX_LEN = 10
+_FIELD_CONTEXT_WINDOW = 6
 _QUOTED = re.compile(r"「([^」]{1,40})」")
 _PERMISSION_HEADING = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\d+(?:\.\d+)*[\.、)]?\s*)?[^\n]{0,20}权限(?:说明|矩阵|清单|规则)?\s*$")
@@ -258,10 +267,47 @@ def _number(raw: str) -> int | float:
     return int(value) if value.is_integer() else value
 
 
-def _extract_constraints(text: str) -> list[dict[str, Any]]:
+def _is_field_label(text: str) -> bool:
+    """docx 表格拍平后, 独占一行且前后留白的短标签才可能是字段名。"""
+    value = text.strip()
+    if not 2 <= len(value) <= _FIELD_LABEL_MAX_LEN:
+        return False
+    if value in ("Y", "N", "y", "n") or value in _FIELD_TYPE_TOKENS or value.endswith(("框", "开关")):
+        return False
+    if _FIELD_REJECT.search(value) or _FIELD_LABEL_PUNCT.search(value):
+        return False
+    if re.match(r"^[\d\-.．]+$", value) or value.startswith(("•", "-", "*", "#")):
+        return False
+    return True
+
+
+def _field_name_from_context(lines: list[str], lineno: int) -> str:
+    """表格行被拍平成逐行文本时, 约束行上方最近的前有空行的短标签行即字段名。"""
+    index = lineno - 2
+    for _ in range(_FIELD_CONTEXT_WINDOW):
+        if index < 0:
+            break
+        value = lines[index].strip()
+        if value and (index == 0 or not lines[index - 1].strip()) and _is_field_label(value):
+            return value
+        index -= 1
+    return ""
+
+
+def _trim_unbalanced_parens(value: str) -> str:
+    """docx 表格拍平会截断左括号, 尾部的残右括号要摘掉。"""
+    out = value.strip()
+    while out and out[-1] in "）)" and (out.count("）") + out.count(")")) > (out.count("（") + out.count("(")):
+        out = out[:-1].rstrip()
+    return out
+
+
+def _extract_constraints(text: str, field_hint: str = "") -> list[dict[str, Any]]:
     """从一行文本抽字段约束(必填/长度/数值范围/枚举/默认/唯一/日期)。"""
     match = _FIELD_PREFIX.match(text)
     field = match.group("field") if match else ""
+    if field and _FIELD_REJECT.search(field):
+        field = ""
     if not field:
         explicit = _FIELD_EXPLICIT.search(text)
         field = explicit.group(1) if explicit else ""
@@ -284,25 +330,30 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
     if found:
         constraint["max"] = _number(found.group(1))
         constraint.setdefault("type", "number")
-    if _DATE_MIN_TODAY.search(text):
+    date_floor = bool(_DATE_MIN_TODAY.search(text))
+    if date_floor:
         constraint["type"] = "date"
         constraint["min"] = "today"
     found = _ENUM_HINT.search(text)
-    if found:
-        rest = found.group(1).strip().rstrip("。；;")
-        parts = [part.strip() for part in re.split(r"[、,，/|]", rest) if part.strip()]
-        if len(parts) >= 2:
-            constraint["type"] = "enum"
-            constraint["values"] = parts
-        elif rest:
-            constraint["restricted"] = rest
+    if found and not date_floor:
+        rest = found.group(1).strip().lstrip("：:，,。；; ").strip()
+        rest = _trim_unbalanced_parens(re.split(r"[。；;]", rest)[0].strip()) if rest else ""
+        if rest:
+            parts = [part.strip() for part in re.split(r"[、,，/|]", rest) if part.strip()]
+            if len(parts) >= 2:
+                constraint["type"] = "enum"
+                constraint["values"] = parts
+            else:
+                constraint["restricted"] = rest
     found = _DEFAULT_HINT.search(text)
     if found:
-        constraint["default"] = found.group(1)
+        constraint["default"] = _trim_unbalanced_parens(found.group(1))
     if _UNIQUE_HINT.search(text):
         constraint["unique"] = True
     if len(constraint) <= 1:
         return []
+    if not constraint.get("field") and field_hint:
+        constraint["field"] = field_hint
     return [constraint]
 
 
@@ -554,7 +605,7 @@ def extract_from_prd(prd_text: Any, *, module: str = "", source_type: str = "prd
         for constraint in _extract_transitions(text):
             _add("state_machine", text, quote, lineno, confidence=0.85, status="ready",
                  rules=["state_machine"], constraints=[constraint], priority="P1")
-        constraints = _extract_constraints(text)
+        constraints = _extract_constraints(text, field_hint=_field_name_from_context(lines, lineno))
         if constraints:
             field = constraints[0].get("field") or ""
             _add("field_constraint", text, quote, lineno, confidence=0.9, status="ready",
