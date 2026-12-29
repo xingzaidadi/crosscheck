@@ -522,6 +522,30 @@ def build_parser(policy_path: str | Path | None = None) -> argparse.ArgumentPars
     sc_state.add_argument("--out", default=None, help="输出状态机 JSON 文件")
     sc_state.add_argument("--json", action="store_true")
 
+    drift = sub.add_parser(
+        "drift", help="Phase 3 三.1:detect DOM 漂移检测 / recertify 漂移触发复认证 / drill 20 种元素变更演练")
+    drift_sub = drift.add_subparsers(dest="drift_command")
+    dr_detect = drift_sub.add_parser("detect", help="对比基线与当前 DOM 快照,输出漂移报告")
+    dr_detect.add_argument("--baseline", required=True)
+    dr_detect.add_argument("--current", required=True)
+    dr_detect.add_argument("--assets", default=None, help="资产清单 JSON(列表或 {assets: [...]})")
+    dr_detect.add_argument("--system", default="")
+    dr_detect.add_argument("--out", default=None, help="把漂移报告 JSON 写到该路径")
+    dr_detect.add_argument("--json", action="store_true")
+    dr_detect.add_argument("--fail-on-drift", dest="fail_on_drift", action="store_true",
+                           help="严重度 ≥ major 时返回码 4")
+    dr_recertify = drift_sub.add_parser("recertify", help="按漂移报告对受影响已批准资产发起复认证")
+    dr_recertify.add_argument("--suite", required=True)
+    dr_recertify.add_argument("--report", required=True, help="drift detect 输出的 JSON 报告")
+    dr_recertify.add_argument("--requester", required=True)
+    dr_recertify.add_argument("--reason", default="")
+    dr_recertify.add_argument("--minimum-severity", dest="minimum_severity", default="major",
+                              choices=("minor", "major", "critical"))
+    dr_recertify.add_argument("--json", action="store_true")
+    dr_drill = drift_sub.add_parser("drill", help="20 种元素变更演练(适配成功率 / 错误 PASS / 召回)")
+    dr_drill.add_argument("--out", default=None, help="输出目录(drift_drill.json + drift_drill.txt)")
+    dr_drill.add_argument("--json", action="store_true")
+
     ai_casegen = sub.add_parser("ai-casegen", help="AI 起草用例(带护栏,只产出待人工确认的草案)")
     ai_casegen.add_argument("--cases", required=True)
     ai_casegen.add_argument("--profile", required=True)
@@ -1108,6 +1132,20 @@ def dispatch(args: argparse.Namespace) -> int:
                                                           "out", "json"]))
         print("用法: crosscheck scenario plan|matrix|boundary|select|override|schedule|"
               "compile|state-model ...", file=sys.stderr)
+        return 2
+    if args.command == "drift":
+        sub = getattr(args, "drift_command", None)
+        if sub == "detect":
+            return _run("scripts/drift_report.py",
+                        ["detect"] + _forward(args, ["baseline", "current", "assets", "system",
+                                                     "out", "json", "fail_on_drift"]))
+        if sub == "recertify":
+            return _run("scripts/drift_report.py",
+                        ["recertify"] + _forward(args, ["suite", "report", "requester", "reason",
+                                                        "minimum_severity", "json"]))
+        if sub == "drill":
+            return _run("scripts/drift_report.py", ["drill"] + _forward(args, ["out", "json"]))
+        print("用法: crosscheck drift detect|recertify|drill ...", file=sys.stderr)
         return 2
     if args.command == "ai-casegen":
         return _run("scripts/ai_casegen.py",

@@ -68,6 +68,96 @@ def request_recertification(
             "path": str(path)}
 
 
+def _resolve_asset_file(suite_dir: str | Path, asset_id: str) -> tuple[str, str] | None:
+    """漂移报告里的 asset_id(可能带 fixture:/oracle: 前缀)→ (asset_type, asset_id)。"""
+    candidates: list[tuple[str, str]] = []
+    if ":" in asset_id:
+        prefix = asset_id.split(":", 1)[0]
+        if prefix == "fixture":
+            candidates.append(("fixture", asset_id))
+        elif prefix == "oracle":
+            candidates.append(("oracle", asset_id))
+    candidates.append(("fixture", asset_id))
+    candidates.append(("oracle", asset_id))
+    for asset_type, key in candidates:
+        if asset_path(suite_dir, asset_type, key).is_file():
+            return asset_type, key
+    return None
+
+
+_SEVERITY_RANK = {"none": 0, "minor": 1, "major": 2, "critical": 3}
+
+
+def request_recertification_from_drift(
+    suite_dir: str | Path,
+    drift_report: dict[str, Any],
+    *,
+    requester: str,
+    reason: str = "",
+    minimum_severity: str = "major",
+) -> dict[str, Any]:
+    """drift 报告 → 对受影响且已批准的资产半自动发起复认证(仍需证据 + 人工批准才恢复健康)。
+
+    触发条件:报告级 ``severity`` ≥ ``minimum_severity``(默认 major)。健康资产也会被
+    漂移单独触发(选择器变了就必须复认证),随后走既有 ``submit_recertification_evidence``
+    → ``approve_recertification`` 流程。返回 ``{requested, skipped}``,每个被跳过的资产
+    都给出原因(asset_not_found / not_approved / already_pending / severity_below_threshold)。
+    """
+    if not str(requester or "").strip():
+        raise ValueError("requester is required")
+    if minimum_severity not in _SEVERITY_RANK:
+        raise ValueError(f"unknown severity: {minimum_severity}")
+    if not isinstance(drift_report, dict) or not isinstance(drift_report.get("impacted_assets"), list):
+        raise ValueError("drift_report must carry impacted_assets")
+    severity = str(drift_report.get("severity") or "none")
+    impacted = [str(item) for item in drift_report.get("impacted_assets") or [] if str(item)]
+    requested: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    if _SEVERITY_RANK.get(severity, 0) < _SEVERITY_RANK[minimum_severity]:
+        return {"requested": requested,
+                "skipped": [{"asset_id": asset_id, "reason": "severity_below_threshold"}
+                            for asset_id in impacted],
+                "report_severity": severity}
+    page = str(drift_report.get("page") or "")
+    candidates = [item for item in (drift_report.get("repair_candidates") or [])
+                  if isinstance(item, dict)]
+    base_reason = str(reason or "").strip() or f"页面漂移 {severity} 触发复认证: {page}".strip()
+    for asset_id in impacted:
+        resolved = _resolve_asset_file(suite_dir, asset_id)
+        if resolved is None:
+            skipped.append({"asset_id": asset_id, "reason": "asset_not_found"})
+            continue
+        asset_type, key = resolved
+        path = asset_path(suite_dir, asset_type, key)
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(data, dict) or data.get("status") != "approved" or not data.get("approved_by"):
+            skipped.append({"asset_id": asset_id, "reason": "not_approved"})
+            continue
+        request = data.get("recertification") or {}
+        if request.get("status") == "pending":
+            skipped.append({"asset_id": asset_id, "reason": "already_pending"})
+            continue
+        evidence = [f"drift:{page}:{severity}:drift_rate={drift_report.get('drift_rate', 0)}"]
+        for candidate in candidates:
+            if str(candidate.get("asset") or "") != asset_id:
+                continue
+            evidence.append(
+                f"drift:{page}:{candidate.get('change')}:"
+                f"{candidate.get('from')}->{candidate.get('to')} "
+                f"(confidence {candidate.get('confidence')})")
+        data["health"] = {**(data.get("health") or {}), "status": "recertification_pending"}
+        data["recertification"] = {
+            "status": "pending", "requested_by": str(requester).strip(), "requested_at": _now(),
+            "reason": base_reason, "evidence": evidence, "soak_runs": 0, "trigger": "drift",
+            "drift": {"page": page, "severity": severity,
+                      "drift_rate": drift_report.get("drift_rate", 0.0)},
+        }
+        _save(path, data)
+        requested.append({"asset_type": asset_type, "asset_id": key,
+                          "status": "recertification_pending", "path": str(path)})
+    return {"requested": requested, "skipped": skipped, "report_severity": severity}
+
+
 def submit_recertification_evidence(
     suite_dir: str | Path,
     asset_type: str,

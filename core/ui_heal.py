@@ -39,9 +39,12 @@ _CANDIDATE_JS = r"""
 
 
 def resolve_input(page, label: str, ui: dict | None = None, llm_resolver=None,
-                  selector: str = ""):
+                  selector: str = "", candidates: list | None = None):
     """返回 (控件 locator 或 None, 策略名)。按稳→兜底顺序找 label 对应的 input/textarea。
     ``selector`` 来自源码级绑定(前端源码抽出的稳定选择器),命中则优先于标签猜测;
+    ``candidates`` 来自 DOM 快照的多策略选择器候选([{strategy, selector, confidence}],
+    按置信度依次尝试,策略名 'candidate:<strategy>';``label=`` / ``text=`` 前缀候选
+    跳过,交给下面专门的标签策略);
     确定性策略全失败且给了 llm_resolver 时,收集候选控件交 LLM 选一个(策略名 'llm');
     llm_resolver(label, candidates)->CSS选择器或None,由调用方(skill 的会话 LLM)注入,默认不启用。"""
     ui = ui or DEFAULT_UI
@@ -54,6 +57,22 @@ def resolve_input(page, label: str, ui: dict | None = None, llm_resolver=None,
                 return bound, "source-selector"
         except Exception as exc:  # noqa: BLE001  绑定失配时退回标签策略
             observe_swallowed("ui_heal.resolve_input.selector", exc)
+
+    ordered = [item for item in (candidates or [])
+               if isinstance(item, dict) and item.get("selector") and item.get("strategy")]
+    ordered.sort(key=lambda item: -float(item.get("confidence") or 0.0))
+    for item in ordered:
+        strategy = str(item.get("strategy"))
+        cand_selector = str(item.get("selector"))
+        if strategy in ("label", "text") or cand_selector.startswith(("label=", "text=")):
+            continue
+        try:
+            loc = page.locator(cand_selector)
+            if _cnt(loc):
+                loc.first.wait_for(state="visible", timeout=2000)
+                return loc.first, f"candidate:{strategy}"
+        except Exception as exc:  # noqa: BLE001  候选失配继续下一个
+            observe_swallowed("ui_heal.resolve_input.candidate", exc)
 
     item_input = page.locator(ui["form_item"]).filter(has_text=label).first.locator("input, textarea")
     if _cnt(item_input):

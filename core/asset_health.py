@@ -59,14 +59,118 @@ def _new_stats(asset_type: str, asset_id: str) -> dict[str, Any]:
     }
 
 
+def _minutes(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+def _empty_cost() -> dict[str, Any]:
+    return {"manual_fixes": 0, "auto_heals": 0, "auto_heal_successes": 0,
+            "repair_minutes": [], "stable_substitutions": 0,
+            "stable_substitution_minutes_saved": 0.0}
+
+
+def _finalize_cost(raw: dict[str, Any]) -> dict[str, Any]:
+    minutes = list(raw["repair_minutes"])
+    total_minutes = round(sum(minutes), 4)
+    return {
+        "manual_fixes": raw["manual_fixes"],
+        "auto_heals": raw["auto_heals"],
+        "auto_heal_success_rate": (round(raw["auto_heal_successes"] / raw["auto_heals"], 4)
+                                   if raw["auto_heals"] else None),
+        "avg_repair_minutes": round(total_minutes / len(minutes), 4) if minutes else None,
+        "total_repair_minutes": total_minutes,
+        "stable_substitutions": raw["stable_substitutions"],
+        "stable_substitution_minutes_saved": round(raw["stable_substitution_minutes_saved"], 4),
+    }
+
+
+def aggregate_maintenance_cost(events: Any = None) -> dict[str, Any]:
+    """维护成本指标:人工修复数 / 平均修复时间 / 自动修复成功率 / 稳定资产替代工时。
+
+    ``events`` 是维护事件列表,每条形如
+    ``{"asset": "fixture:x", "kind": "manual_fix", "minutes": 30}`` /
+    ``{"asset": ..., "kind": "auto_heal", "success": true, "minutes": 2}`` /
+    ``{"asset": ..., "kind": "stable_substitution", "minutes_saved": 45}``;
+    非法/未知事件忽略而不是崩掉。
+    """
+    kinds = {"manual_fix", "auto_heal", "stable_substitution"}
+    per_asset: dict[str, dict[str, Any]] = {}
+    total = _empty_cost()
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("kind") or "")
+        if kind not in kinds:
+            continue
+        asset = str(event.get("asset") or "")
+        buckets = [total]
+        if asset:
+            buckets.append(per_asset.setdefault(asset, _empty_cost()))
+        minutes = _minutes(event.get("minutes"))
+        for bucket in buckets:
+            if kind == "manual_fix":
+                bucket["manual_fixes"] += 1
+                if minutes is not None:
+                    bucket["repair_minutes"].append(minutes)
+            elif kind == "auto_heal":
+                bucket["auto_heals"] += 1
+                if event.get("success") is True:
+                    bucket["auto_heal_successes"] += 1
+                if minutes is not None:
+                    bucket["repair_minutes"].append(minutes)
+            else:
+                bucket["stable_substitutions"] += 1
+                saved = _minutes(event.get("minutes_saved"))
+                if saved is not None:
+                    bucket["stable_substitution_minutes_saved"] += saved
+    return {
+        "schema_version": 1,
+        "assets": {asset: _finalize_cost(raw) for asset, raw in sorted(per_asset.items())},
+        "totals": _finalize_cost(total),
+    }
+
+
+def _drift_by_asset(drift_reports: Any) -> tuple[dict[str, float], dict[str, int]]:
+    rates: dict[str, float] = {}
+    counts: dict[str, int] = {}
+    for report in drift_reports or []:
+        if not isinstance(report, dict):
+            continue
+        try:
+            rate = float(report.get("drift_rate") or 0.0)
+        except (TypeError, ValueError):
+            rate = 0.0
+        for asset in report.get("impacted_assets") or []:
+            key = str(asset or "")
+            if not key:
+                continue
+            rates[key] = max(rates.get(key, 0.0), rate)
+            counts[key] = counts.get(key, 0) + 1
+    return rates, counts
+
+
 def aggregate_asset_health(
     runs_root: str | Path,
     *,
     degrade_after: int = 2,
     unhealthy_after: int = 3,
+    drift_reports: Any = None,
+    maintenance_events: Any = None,
 ) -> dict[str, Any]:
-    """Aggregate all `summary.json` files under a suite's runs directory."""
+    """Aggregate all `summary.json` files under a suite's runs directory.
+
+    ``drift_reports``(drift_detector 的输出)提供页面差异率 ``drift_rate``;
+    ``maintenance_events`` 提供维护成本指标(人工修复数/平均修复时间/自动修复成功率/替代工时)。
+    """
     root = Path(runs_root)
+    drift_rates, drift_counts = _drift_by_asset(drift_reports)
+    cost = aggregate_maintenance_cost(maintenance_events)
     assets: dict[tuple[str, str], dict[str, Any]] = {}
     summaries = sorted(root.glob("*/summary.json"), key=lambda path: path.stat().st_mtime if path.exists() else 0)
     for summary_path in summaries:
@@ -110,10 +214,16 @@ def aggregate_asset_health(
         stats["success_rate"] = round(stats["passes"] / stats["runs"], 4) if stats["runs"] else 0.0
         stats["failure_rate"] = round((stats["failures"] + stats["blocked"] + stats["inconclusive"]) /
                                        stats["runs"], 4) if stats["runs"] else 0.0
+        asset_id = str(stats.get("asset_id") or "")
+        stats["drift_rate"] = round(drift_rates.get(asset_id, 0.0), 4)
+        stats["drift_events"] = drift_counts.get(asset_id, 0)
+        stats["maintenance"] = cost["assets"].get(asset_id) or _finalize_cost(_empty_cost())
         stats["health"] = _health(stats, degrade_after=degrade_after, unhealthy_after=unhealthy_after)
     rows = sorted(assets.values(), key=lambda item: (item["health"] != "unhealthy", item["health"], item["asset_id"]))
     return {"schema_version": 1, "runs_root": str(root), "run_count": len(summaries),
-            "asset_count": len(rows), "assets": rows}
+            "asset_count": len(rows), "assets": rows,
+            "drift_report_count": len([item for item in (drift_reports or []) if isinstance(item, dict)]),
+            "maintenance_totals": cost["totals"]}
 
 
 def _asset_path(suite_dir: Path, asset_type: str, asset_id: str) -> Path:
@@ -142,6 +252,9 @@ def update_approved_asset_health(suite_dir: str | Path, report: dict[str, Any]) 
             "failure_rate": row["failure_rate"], "consecutive_failures": row["consecutive_failures"],
             "max_consecutive_failures": row["max_consecutive_failures"],
             "failure_classes": row["failure_classes"],
+            "drift_rate": row.get("drift_rate", 0.0),
+            "drift_events": row.get("drift_events", 0),
+            "maintenance": row.get("maintenance") or _finalize_cost(_empty_cost()),
         }
         temporary = path.with_suffix(".tmp")
         temporary.write_text(yaml.safe_dump(asset, allow_unicode=True, sort_keys=False), encoding="utf-8")

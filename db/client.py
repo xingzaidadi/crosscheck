@@ -141,6 +141,37 @@ class DbClient:
         validate_sql_identifier(table, label="table")
         return int(self.query(f"SELECT COUNT(*) AS c FROM {table}")[0]["c"])
 
+    def primary_key(self, table: str) -> list[str]:
+        """列出主键列(按主键内顺序)。无主键/表不存在返回 [](行级快照据此决定是否退化)。"""
+        from core.observability import observe_swallowed
+
+        validate_sql_identifier(table, label="table")
+        try:
+            dialect = self.dialect
+            if dialect == "sqlite":
+                rows = self.query(f"PRAGMA table_info({table})")
+                keys = [(int(r.get("pk") or 0), str(r["name"])) for r in rows]
+                return [name for pk, name in sorted(keys) if pk > 0]
+            if dialect == "mysql":
+                rows = self.query(
+                    "SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t "
+                    "AND CONSTRAINT_NAME = 'PRIMARY' ORDER BY ORDINAL_POSITION", {"t": table})
+                return [str(r["name"]) for r in rows]
+            if dialect == "postgresql":
+                rows = self.query(
+                    "SELECT kcu.column_name AS name FROM information_schema.table_constraints tc "
+                    "JOIN information_schema.key_column_usage kcu "
+                    "ON tc.constraint_name = kcu.constraint_name "
+                    "AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name "
+                    "WHERE tc.constraint_type = 'PRIMARY KEY' "
+                    "AND tc.table_schema = current_schema() AND tc.table_name = :t "
+                    "ORDER BY kcu.ordinal_position", {"t": table})
+                return [str(r["name"]) for r in rows]
+        except Exception as exc:  # noqa: BLE001  取不到主键就退化到表级行数
+            observe_swallowed("db.primary_key", exc)
+        return []
+
     def columns(self, table: str) -> list[str]:
         """列出表的字段名。自动建模把接口参数往这些列上匹配。"""
         validate_sql_identifier(table, label="table")

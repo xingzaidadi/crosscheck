@@ -31,6 +31,10 @@ class Expected:
     page: list[str] = field(default_factory=list)
     db: list[DbAssertion] = field(default_factory=list)
     allowed_tables: list[str] = field(default_factory=list)  # diff_guard
+    # 行级 diff 声明:非空时启用行级快照(主键集合 + 行内容 hash),
+    # 每条形如 {"table": t, "change": "insert|update|delete|any",
+    #           "contains": marker(substring,缺省用本次 marker), "max_rows": n}
+    declared_row_changes: list[dict] = field(default_factory=list)
 
 
 @dataclass

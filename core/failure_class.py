@@ -18,6 +18,7 @@ class FailureClass(str, Enum):
     TARGET_FAIL = "TARGET_FAIL"
     UNKNOWN = "UNKNOWN"
     CLEANUP_FAILED = "CLEANUP_FAILED"
+    HEALED_SUSPECT = "HEALED_SUSPECT"
 
 
 def classify_verdict(verdict: str, *, blocked_category: str = "", cleanup_ok: bool = True,
@@ -106,6 +107,7 @@ _ATTRIBUTION_BUCKETS = {
     FailureClass.TIMEOUT: "environment",
     FailureClass.ASSET_MISSING: "locator",
     FailureClass.TARGET_FAIL: "assertion",
+    FailureClass.HEALED_SUSPECT: "locator",
 }
 
 
@@ -183,6 +185,7 @@ _BUCKET_BY_FAILURE_CLASS = {
     FailureClass.PLAN_ERROR: "locator_or_modeling",
     FailureClass.SAFETY_BLOCKED: "locator_or_modeling",
     FailureClass.UNKNOWN: "locator_or_modeling",
+    FailureClass.HEALED_SUSPECT: "locator_or_modeling",
 }
 
 # 每类失败的最小证据集:缺了就不下结论(降级 INCONCLUSIVE,不误报 bug)。

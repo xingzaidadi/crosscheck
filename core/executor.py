@@ -12,14 +12,15 @@ import traceback
 from pathlib import Path
 
 from .interfaces import Adapter, CaseResult, TestCase, Verdict
-from .knowledge import KnowledgeBase
+from .knowledge import KnowledgeBase, question_fingerprint
 from .marker import make_marker
 from .snapshot import SnapshotGuard
 from .verifier import Verifier
 from .cleaner import Cleaner
 from .reporter import Reporter
-from .failure_class import classify_verdict, classify_exception
-from .observability import bind_context, reset_context, get_logger
+from .failure_class import FailureClass, classify_verdict, classify_exception
+from .heal_evidence import evaluate_heal
+from .observability import bind_context, reset_context, get_logger, observe_swallowed
 from .run_events import append_event
 
 _ERROR_LOCK = threading.Lock()
@@ -83,16 +84,61 @@ class Executor:
         except OSError:
             get_logger("executor").debug("failed to write errors.json", exc_info=True)
 
+    def _heal_events(self) -> list[dict]:
+        """适配器在 perform 期间记下的自愈事件(无则空列表)。"""
+        raw = getattr(self.adapter, "heal_events", None)
+        if not isinstance(raw, (list, tuple)):
+            return []
+        return [item for item in raw if isinstance(item, dict)]
+
+    def _write_back_heal_events(self, case: TestCase, heal_events: list[dict]) -> None:
+        """自愈写回:每个自愈事件写成一条待审知识(binding_patch 草稿,不直接激活)。"""
+        if not heal_events:
+            return
+        feature = str(getattr(case, "feature", "") or "")
+        for event in heal_events:
+            old = str(event.get("from") or "")
+            new = str(event.get("to") or "")
+            asset = str(event.get("asset") or event.get("step") or "")
+            change = str(event.get("change") or ("selector_replace" if old and new else "strategy_fallback"))
+            confidence = float(event.get("confidence") or 0.0)
+            strategy = str(event.get("strategy") or "")
+            digest = question_fingerprint(case.case_id, asset, change, old, new)
+            try:
+                self.kb.write_back_pending(feature, {
+                    "knowledge_id": f"K-HB-{digest}",
+                    "type": "binding_patch",
+                    "storage_kind": "decisions",
+                    "scope": {"feature": feature, "case_id": case.case_id},
+                    "statement": {
+                        "asset": asset, "change": change, "from": old, "to": new,
+                        "strategy": strategy, "confidence": round(confidence, 4),
+                        "status": "draft", "evidence": event.get("evidence"),
+                        "behavior_changed": bool(event.get("behavior_changed")),
+                    },
+                    "source": {"type": "auto_discovered", "case_id": case.case_id},
+                    "governance": {"approval_status": "pending", "mandatory": False,
+                                   "confidence": round(confidence, 4), "patch_status": "draft"},
+                })
+            except Exception as exc:  # noqa: BLE001  回写失败不影响本次判定
+                observe_swallowed("executor.write_back_heal_events", exc)
+
     def _run_case(self, case: TestCase) -> CaseResult:
         t0 = time.time()
         marker = make_marker(case.case_id)
 
-        # 执行前:先扫上次没清掉的残留(清理失败兜底)
-        # TODO: self.cleaner.retry_pending()
+        # 执行前:先扫上次没清掉的残留(清理失败兜底),清不掉的只告警不中断
+        try:
+            pending = self.cleaner.retry_pending()
+            if pending:
+                get_logger("executor").warning("cleanup retry still pending: %s", pending)
+        except Exception as exc:  # noqa: BLE001  登记册读不了不阻塞本次用例
+            observe_swallowed("executor.retry_pending", exc)
 
         self.cleaner.register(case, marker)       # 登记将造数据
 
         caught_exc: BaseException | None = None
+        heal_events: list[dict] = []
         try:
             # 3. 前置哨兵快照(相关表清单 + max(id) + count)
             self.guard.snapshot_before(case.expected)
@@ -100,6 +146,7 @@ class Executor:
             # 1+4. 读知识库 + 按页面模型回放步骤(选择器失效才 AI 自愈)
             self.adapter.setup(case)
             action = self.adapter.perform(case, marker)
+            heal_events = self._heal_events()
 
             # 6. 三重校验
             verdict, details = self.verifier.verify(case, marker, action)
@@ -119,13 +166,19 @@ class Executor:
         finally:
             self.adapter.teardown()
 
+        # 6d. 自愈证据判定:自愈成功但行为变化/无证据 → HEALED_SUSPECT,不判 PASS
+        heal = evaluate_heal(heal_events, verdict=verdict, details=details)
+        verdict, details = heal["verdict"], heal["details"]
+
         # 8. 清理(失败也清);清不掉标记 pending,不中断
         cleanup_ok = self.cleaner.cleanup(marker)
 
-        # 9. 回写知识库(新发现映射/规则,标记待审) —— TODO
-        # self.kb.write_back_pending(...)
+        # 9. 回写知识库(新发现映射/规则,标记待审):自愈事件 → binding_patch 草稿
+        self._write_back_heal_events(case, heal_events)
 
         failure = classify_verdict(verdict.value, cleanup_ok=cleanup_ok, exc=caught_exc)
+        if heal.get("suspected") and failure is not FailureClass.CLEANUP_FAILED:
+            failure = FailureClass.HEALED_SUSPECT
         result = CaseResult(
             case_id=case.case_id,
             verdict=verdict,
