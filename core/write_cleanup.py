@@ -87,6 +87,14 @@ def cleanup_contract_errors(case: dict[str, Any]) -> list[str]:
         errors.append("cleanup.marker 不能为空")
     elif not any(token in marker for token in _CLEANUP_PLACEHOLDERS):
         errors.append("cleanup.marker 必须含 ${run} 或 ${case_id},否则残留无法归因到本次运行")
+    residue_via = cleanup.get("residue_via")
+    if residue_via is not None and str(residue_via).strip().lower() not in {"db", "api"}:
+        errors.append("cleanup.residue_via 只能是 db 或 api")
+    if str(residue_via or "").strip().lower() == "api":
+        api = cleanup.get("api") if isinstance(cleanup.get("api"), dict) else {}
+        query = api.get("query") if isinstance(api.get("query"), dict) else {}
+        if not str(query.get("path") or "").strip():
+            errors.append("cleanup.residue_via=api 需要 cleanup.api.query.path 用于清理后只读复核残留")
     return errors
 
 
@@ -419,6 +427,48 @@ def _cleanup_via_api(spec: dict[str, Any], *, marker: str, base_url: str,
             "message": f"API 清理完成:删除 {deleted} 条"}
 
 
+def _api_residue_verify(query_spec: dict[str, Any], *, marker: str, base_url: str,
+                        session_file: Any, transport: Any, timeout: float,
+                        body_limit: int) -> dict[str, Any]:
+    """清理后用同一只读查询按 marker 复核残留条数(不信清理接口自报)。"""
+    from core.api_execution import execute_api_calls
+
+    query_path = str(query_spec.get("path") or "")
+    if not query_path:
+        return {"status": "NEEDS_CONFIG", "count": None, "steps": [],
+                "message": "cleanup.api.query.path 缺失,无法按 API 复核残留"}
+    query_method = str(query_spec.get("method") or "GET").upper()
+    raw_query = (query_spec.get("body") if query_spec.get("body") is not None
+                 else query_spec.get("params") or {})
+    query_call = {"method": query_method, "path": query_path,
+                  "params": _substitute(raw_query, marker)}
+    try:
+        outcome = execute_api_calls(
+            [query_call], base_url=base_url, session_file=session_file, transport=transport,
+            timeout=timeout, body_limit=body_limit, policy="authorized_write",
+            allow_write=True, write_scope=CLEANUP_SCOPE)
+    except Exception as exc:  # noqa: BLE001  复核失败是证据缺口,必须显式记录
+        return {"status": "NEEDS_CONFIG", "count": None,
+                "steps": [{"action": "verify", "method": query_method, "path": query_path,
+                           "ok": False, "error": str(exc)[:200]}],
+                "message": f"API 残留复核失败: {str(exc)[:200]}"}
+    event = outcome["events"][0]
+    step = {"action": "verify", "method": query_method, "path": query_path,
+            "status": event["status"], "ok": 200 <= int(event["status"]) < 300}
+    if not step["ok"]:
+        return {"status": "NEEDS_CONFIG", "count": None, "steps": [step],
+                "message": f"API 残留复核失败: HTTP {event['status']}"}
+    items = _dig(event.get("body"), str(query_spec.get("items_path") or ""))
+    if not isinstance(items, list):
+        return {"status": "NEEDS_CONFIG", "count": None, "steps": [step],
+                "message": "API 残留复核响应不是列表"
+                           f"(items_path={query_spec.get('items_path') or ''}),无法核实残留"}
+    count = len(items)
+    return {"status": "FAILED" if count else "PASSED", "count": count, "steps": [step],
+            "message": (f"清理后 API 仍能按 marker 查到 {count} 条残留" if count
+                        else "API 复核残留 0 条")}
+
+
 def _db_write_client(db_name: str):
     """构造带写连接的 DbClient;没有可写配置返回 None(拒绝 DB 直删)。"""
     from core.config import db_config, db_params, readonly_dsn
@@ -536,15 +586,59 @@ def execute_cleanup(workspace: str | Path, case: dict[str, Any], run_id: str, *,
     else:
         outcome = {"method": "none", "deleted": 0, "steps": [], "status": "NEEDS_CONFIG",
                    "message": "清理契约未声明可执行的清理方式(cleanup.api 或 db_delete)"}
+    residue_via = str(cleanup.get("residue_via") or "db").strip().lower()
+    if residue_via not in {"db", "api"}:
+        residue_via = "db"
+    api_verify: dict[str, Any] | None = None
+    if (api_spec and str(outcome.get("method") or "") == "api"
+            and outcome.get("status") == "OK"):
+        query_spec = api_spec.get("query") if isinstance(api_spec.get("query"), dict) else {}
+        api_verify = _api_residue_verify(query_spec, marker=marker, base_url=base_url,
+                                         session_file=session_file, transport=transport,
+                                         timeout=timeout, body_limit=body_limit)
+    if outcome.get("status") == "OK" and cleanup.get("require_marker_hit") \
+            and int(outcome.get("deleted") or 0) == 0:
+        outcome = {**outcome, "status": "NEEDS_CONFIG",
+                   "message": "按 marker 未命中任何待清理记录(deleted=0),"
+                              "无法证明本次写入确实发生"}
     residue = check_residue(workspace, case, run_id, db_name=db_name)
-    result = {**base, **outcome, "verify": residue,
-              "targets": residue.get("targets") or [],
-              "residue": residue.get("residue"),
-              "checked_at": residue.get("checked_at", "")}
+    result: dict[str, Any] = {
+        **base, **outcome, "verify": residue, "api_verify": api_verify,
+        "residue_via": residue_via,
+        "targets": residue.get("targets") or [],
+        "residue": residue.get("residue"),
+        "checked_at": residue.get("checked_at", "")}
+    if residue_via == "api" and api_verify is not None:
+        query_spec = api_spec.get("query") if isinstance(api_spec, dict) else {}
+        query_path = str((query_spec or {}).get("path") or "")
+        query_method = str((query_spec or {}).get("method") or "GET").upper()
+        count = api_verify.get("count")
+        target = {"table": f"api:{query_method} {query_path}",
+                  "column": str((query_spec or {}).get("id_field") or "id"),
+                  "count": count}
+        if count is None:
+            target["error"] = str(api_verify.get("message") or "")[:200]
+        result["targets"] = [target]
+        result["residue"] = count
+        result["checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     if outcome.get("status") != "OK":
         return result
+    if residue_via == "api":
+        status = str((api_verify or {}).get("status") or "NEEDS_CONFIG")
+        detail = str((api_verify or {}).get("message") or "")
+        if status == "PASSED":
+            return {**result, "status": "PASSED",
+                    "message": f"{outcome.get('message')}；{detail}"}
+        if status == "FAILED":
+            return {**result, "status": "FAILED",
+                    "message": detail or "清理后 API 仍有残留"}
+        return {**result, "status": "NEEDS_CONFIG",
+                "message": f"清理已执行,但残留无法核实: {detail}"}
     residue_status = str(residue.get("status") or "")
     if residue_status == "PASSED":
+        if api_verify is not None and api_verify.get("status") == "FAILED":
+            return {**result, "status": "FAILED",
+                    "message": str(api_verify.get("message") or "清理后 API 仍有残留")}
         return {**result, "status": "PASSED",
                 "message": f"{outcome.get('message')}；残留 0 行"}
     if residue_status == "FAILED":

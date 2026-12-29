@@ -29,6 +29,7 @@ import yaml
 
 from core.write_cleanup import (
     apply_cleanup_verdict,
+    cleanup_contract_errors,
     edited_labels,
     execute_cleanup,
     restore_actions,
@@ -68,8 +69,10 @@ def _api_cleanup(**overrides) -> dict:
         "delete": {"method": "DELETE", "path": "/api/items/{id}"},
         "max_rows": 5,
     }
-    api.update(overrides)
-    return _cleanup(api=api)
+    api_overrides = {key: value for key, value in overrides.items() if key in api}
+    cleanup_overrides = {key: value for key, value in overrides.items() if key not in api}
+    api.update(api_overrides)
+    return _cleanup(api=api, **cleanup_overrides)
 
 
 class _FakeDb:
@@ -172,12 +175,17 @@ def test_api_cleanup_queries_by_marker_deletes_ids_and_verifies_residue(tmp_path
     assert result["deleted"] == 2
     assert result["residue"] == 0
     assert result["marker"] == "AUTOTEST-run1-TC-W3"
+    assert result["api_verify"]["status"] == "PASSED"
+    assert result["api_verify"]["count"] == 0
     # 第一条是按 marker 查询,随后逐条 DELETE;正常数据不动
     assert seen[0]["method"] == "POST" and seen[0]["url"].endswith("/api/items/page")
     assert seen[0]["json_body"] == {"name": "AUTOTEST-run1-TC-W3"}
-    assert [item["method"] for item in seen[1:]] == ["DELETE", "DELETE"]
-    assert {item["url"] for item in seen[1:]} == {
+    assert [item["method"] for item in seen[1:3]] == ["DELETE", "DELETE"]
+    assert {item["url"] for item in seen[1:3]} == {
         "https://x.test/api/items/11", "https://x.test/api/items/12"}
+    # 删完按同一 query 只读复核残留 → 0 条
+    assert len(seen) == 4
+    assert seen[3]["method"] == "POST" and seen[3]["url"].endswith("/api/items/page")
     assert store == [{"id": 13, "name": "正常数据"}]
 
 
@@ -190,7 +198,9 @@ def test_api_cleanup_zero_rows_passes_after_residue_check(tmp_path, monkeypatch)
                              base_url="https://x.test", transport=transport, **_authorized())
     assert result["status"] == "PASSED"
     assert result["deleted"] == 0
-    assert [item["method"] for item in seen] == ["POST"]
+    assert result["api_verify"]["count"] == 0
+    # 查询 → 清理(0 条)→ 残留复核各一次
+    assert [item["method"] for item in seen] == ["POST", "POST"]
 
 
 def test_api_cleanup_refuses_when_rows_exceed_max_rows(tmp_path, monkeypatch):
@@ -271,6 +281,139 @@ def test_api_cleanup_residue_after_delete_is_failed(tmp_path, monkeypatch):
     assert result["status"] == "FAILED"
     assert result["residue"] == 1
     assert "残留" in result["message"]
+
+
+def test_cleanup_contract_validates_residue_via():
+    assert cleanup_contract_errors(_case(_api_cleanup(residue_via="api"))) == []
+    assert cleanup_contract_errors(_case(_api_cleanup(residue_via="db"))) == []
+    bad = cleanup_contract_errors(_case(_api_cleanup(residue_via="screenshot")))
+    assert any("residue_via" in item for item in bad), bad
+    # residue_via=api 但契约没声明 api.query → 残留无法按 API 复核
+    no_query = {**_cleanup(residue_via="api"),
+                "api": {"delete": {"method": "DELETE", "path": "/api/items/{id}"}}}
+    missing = cleanup_contract_errors(_case(no_query))
+    assert any("residue_via" in item for item in missing), missing
+
+
+def test_api_residue_verify_is_authoritative_when_residue_via_api(tmp_path, monkeypatch):
+    """residue_via=api:清理后用同一只读 query 复核;DB 不可用也不影响 API 权威结论。"""
+    store = [{"id": 21, "name": "AUTOTEST-run1-TC-W3"}]
+    seen, transport = _api_store_transport(store)
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": None)
+    result = execute_cleanup(tmp_path, _case(_api_cleanup(residue_via="api")), "run1",
+                             base_url="https://x.test", transport=transport, **_authorized())
+    assert result["status"] == "PASSED", result
+    assert result["deleted"] == 1
+    assert result["residue_via"] == "api"
+    assert result["api_verify"]["status"] == "PASSED"
+    assert result["api_verify"]["count"] == 0
+    assert result["residue"] == 0
+    assert result["targets"][0]["count"] == 0
+    assert [item["method"] for item in seen] == ["POST", "DELETE", "POST"]
+    assert result["verify"]["status"] == "NEEDS_CONFIG"   # DB 旁证不可用,不影响裁决
+    assert store == []
+
+
+def test_api_residue_visible_fails_even_when_db_reports_zero(tmp_path, monkeypatch):
+    """删完接口说成功、DB 旁证 0 行,但 API 复核仍能查到 → FAILED(db 与 api 模式都如此)。"""
+    store = [{"id": 31, "name": "AUTOTEST-run1-TC-W3"}]
+
+    def transport(method, url, *, json_body=None, headers=None, timeout=None):
+        if urlsplit(url).path == "/api/items/page":
+            return {"status": 200, "headers": {}, "url": url,
+                    "text": json.dumps({"data": {"records": [{"id": 31}]}})}
+        return {"status": 200, "headers": {}, "url": url, "text": json.dumps({"success": True})}
+
+    class ZeroDb(_FakeDb):
+        def query(self, sql, params=None):
+            return [{"value": 0}]
+
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": ZeroDb(store))
+    # 默认 residue_via=db:DB 旁证 0 行,但 API 复核仍看到 1 条 → 以 API 为准判 FAILED
+    db_result = execute_cleanup(tmp_path, _case(_api_cleanup()), "run1",
+                                base_url="https://x.test", transport=transport, **_authorized())
+    assert db_result["status"] == "FAILED", db_result
+    assert db_result["residue"] == 0
+    assert db_result["api_verify"]["status"] == "FAILED"
+    assert db_result["api_verify"]["count"] == 1
+    assert "残留" in db_result["message"]
+    # residue_via=api:API 复核为权威,residue 直接反映 API 计数
+    api_result = execute_cleanup(tmp_path, _case(_api_cleanup(residue_via="api")), "run1",
+                                 base_url="https://x.test", transport=transport, **_authorized())
+    assert api_result["status"] == "FAILED", api_result
+    assert api_result["residue"] == 1
+    assert api_result["targets"][0]["count"] == 1
+    assert "残留" in api_result["message"]
+
+
+def test_api_residue_verify_http_error_is_needs_config_when_residue_via_api(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    def transport(method, url, *, json_body=None, headers=None, timeout=None):
+        calls.append(method)
+        if method == "DELETE":
+            return {"status": 200, "headers": {}, "url": url, "text": "{}"}
+        if len(calls) == 1:
+            return {"status": 200, "headers": {}, "url": url,
+                    "text": json.dumps({"data": {"records": [{"id": 5}]}})}
+        return {"status": 503, "headers": {}, "url": url, "text": "{}"}
+
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": None)
+    result = execute_cleanup(tmp_path, _case(_api_cleanup(residue_via="api")), "run1",
+                             base_url="https://x.test", transport=transport, **_authorized())
+    assert result["status"] == "NEEDS_CONFIG", result
+    assert result["api_verify"]["status"] == "NEEDS_CONFIG"
+    assert "503" in result["api_verify"]["message"]
+    assert "无法核实" in result["message"]
+    assert calls == ["POST", "DELETE", "POST"]
+
+
+def test_api_residue_verify_bad_shape_is_needs_config_when_residue_via_api(tmp_path, monkeypatch):
+    calls: list[str] = []
+
+    def transport(method, url, *, json_body=None, headers=None, timeout=None):
+        calls.append(method)
+        if method == "DELETE":
+            return {"status": 200, "headers": {}, "url": url, "text": "{}"}
+        payload = ({"data": {"records": [{"id": 5}]}} if len(calls) == 1 else {"data": {}})
+        return {"status": 200, "headers": {}, "url": url, "text": json.dumps(payload)}
+
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": None)
+    result = execute_cleanup(tmp_path, _case(_api_cleanup(residue_via="api")), "run1",
+                             base_url="https://x.test", transport=transport, **_authorized())
+    assert result["status"] == "NEEDS_CONFIG", result
+    assert result["api_verify"]["status"] == "NEEDS_CONFIG"
+    assert "列表" in result["api_verify"]["message"]
+    assert result["residue"] is None
+
+
+def test_require_marker_hit_downgrades_zero_deleted_to_needs_config(tmp_path, monkeypatch):
+    """require_marker_hit:一条都没按 marker 清到 → 无法证明写发生过,不给 PASSED。"""
+    store: list[dict] = []
+    seen, transport = _api_store_transport(store)
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": _FakeDb(store))
+    result = execute_cleanup(tmp_path, _case(_api_cleanup(require_marker_hit=True)), "run1",
+                             base_url="https://x.test", transport=transport, **_authorized())
+    assert result["status"] == "NEEDS_CONFIG", result
+    assert result["deleted"] == 0
+    assert "未命中" in result["message"]
+
+
+def test_require_marker_hit_passes_when_marker_matched(tmp_path, monkeypatch):
+    store = [{"id": 7, "name": "AUTOTEST-run1-TC-W3"}]
+    seen, transport = _api_store_transport(store)
+    monkeypatch.setattr("core.ui_agent.connectors.db_connector",
+                        lambda workspace, db_name="": _FakeDb(store))
+    result = execute_cleanup(tmp_path, _case(_api_cleanup(require_marker_hit=True)), "run1",
+                             base_url="https://x.test", transport=transport, **_authorized())
+    assert result["status"] == "PASSED", result
+    assert result["deleted"] == 1
+    assert store == []
 
 
 # ── 3. DB 清理(契约显式 db_delete) ───────────────────────────────────
@@ -625,6 +768,35 @@ def test_ui_plan_without_restore_spec_still_substitutes_marker(tmp_path, monkeyp
     assert replayed == []
 
 
+def test_ui_plan_substitutes_marker_in_oracles_too(tmp_path, monkeypatch):
+    """写用例 oracle 里引用 ${marker} 也要替换成最终 marker,否则断言必然对不上。"""
+    from scripts.agent_test import _run_ui_plan
+
+    plan = SimpleNamespace(
+        case_id="TC3", cleanup={"marker": "AUTOTEST-${run}"},
+        actions=[{"action": "text", "label": "名称", "value": "${marker}"}],
+        oracles=[{"kind": "field_value_equals", "value": "名称", "expected": "${marker}",
+                  "exec": {"kind": "field_value_equals", "value": "名称",
+                           "expected": "${marker}", "fields": ["${marker}"]}}])
+
+    class FakeRuntime:
+        def __init__(self):
+            self.seen = None
+
+        def run(self, page, run_plan, evidence_dir):
+            self.seen = list(run_plan.oracles)
+            return SimpleNamespace(to_dict=lambda: {"status": "PASSED", "actions": [],
+                                                    "assertions": [], "evidence": []})
+
+    monkeypatch.setattr("core.ui_actions.replay", lambda page, actions: [])
+    runtime = FakeRuntime()
+    _run_ui_plan(page=object(), plan=plan, runtime=runtime, run_dir=tmp_path, run_id="r5")
+    oracle = runtime.seen[0]
+    assert oracle["expected"] == "AUTOTEST-r5"
+    assert oracle["exec"]["expected"] == "AUTOTEST-r5"
+    assert oracle["exec"]["fields"] == ["AUTOTEST-r5"]
+
+
 # ── 6. scripts.case_run 编译路径端到端:cleanup 非 PASSED 不给 PASS ──
 
 
@@ -692,7 +864,8 @@ def test_case_run_cleanup_passed_allows_pass(tmp_path, monkeypatch):
     assert saved["results"][0]["status"] == "PASSED"
     assert saved["results"][0]["cleanup"]["status"] == "PASSED"
     assert saved["results"][0]["cleanup"]["deleted"] == 1
-    assert [item["method"] for item in seen] == ["POST", "DELETE"]
+    assert saved["results"][0]["cleanup"]["api_verify"]["count"] == 0
+    assert [item["method"] for item in seen] == ["POST", "DELETE", "POST"]
     assert store == []
     cleanup_path = report_dir / "cases" / "TCW3" / "cleanup.json"
     assert cleanup_path.is_file()

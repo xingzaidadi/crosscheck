@@ -242,6 +242,7 @@ def _run_ui_plan(page, plan, runtime, run_dir: Path, run_id: str) -> dict:
                          "cleanup": cleanup}, run_id) if cleanup else ""
     if marker:
         plan.actions = substitute_marker_in_actions(plan.actions, marker)
+        plan.oracles = substitute_marker_in_actions(plan.oracles, marker)
     return run_with_snapshot_restore(
         plan.actions, cleanup,
         run=lambda: runtime.run(page, plan, run_dir / "evidence").to_dict(),

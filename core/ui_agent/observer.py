@@ -68,18 +68,22 @@ OBSERVE_JS = r"""
   // 分页控件同理:长列表(20 行表格≥100 个按钮/role 元素)会把文档末尾的分页
   // 上一页/下一页按钮挤出 200 的上限 → 规划器看不到"下一页"只能 BLOCKED。
   // 分页容器内的控件排在弹框之后、其余控件之前(弹框打开时仍以弹框为先)。
+  // 弹框自身带大表格时(如选择数据弹框 40 行模板,每行 5 个控件),弹框内的行内容
+  // 同样能把底部「取消/确定」挤出 200 → 弹框内非表格区域(头/表单/底部按钮)最先,
+  // 其次是弹框内表格行内容,再次是分页,最后是背景页。纯通用结构排序,与业务无关。
   const dialogRoots = queryDeep('[role="dialog"],dialog,.modal,.drawer').filter(visible);
   const paginationRoots = queryDeep(
     '[role="pagination"],[class*="pagination" i],[class*="pager" i],[class*="paging" i],' +
     '[aria-label*="pagination" i],[aria-label*="分页"]').filter(visible);
   const inDialog = (e) => dialogRoots.some(root => root === e || root.contains(e));
   const inPagination = (e) => paginationRoots.some(root => root === e || root.contains(e));
+  const inBulkTable = (e) => !!(e.closest && e.closest('table,[role="table"],[role="grid"],[role="row"]'));
   const prioritizeDialog = (list) => list
     .map((e, order) => ({e, order, d: inDialog(e) ? 1 : 0}))
     .sort((a, b) => (b.d - a.d) || (a.order - b.order))
     .map(item => item.e);
   const prioritizeControls = (list) => list
-    .map((e, order) => ({e, order, d: inDialog(e) ? 2 : (inPagination(e) ? 1 : 0)}))
+    .map((e, order) => ({e, order, d: inDialog(e) ? (inBulkTable(e) ? 2 : 3) : (inPagination(e) ? 1 : 0)}))
     .sort((a, b) => (b.d - a.d) || (a.order - b.order))
     .map(item => item.e);
   const controls = prioritizeControls(
