@@ -214,6 +214,75 @@ def test_draft_oracles_merged_into_executed_plan():
     print("    ✓ 草稿结构化可观察断言被并进真实执行 plan(场景能判 PASS/FAIL)")
 
 
+def test_write_scenario_executes_only_with_approval_cleanup_and_marker():
+    """Phase 2 写场景:默认仍 SKIPPED_NEEDS_AUTH;授权 + cleanup 契约齐备才执行并带 AUTOTEST_ marker。"""
+    cleanup = {"allowed_tables": ["order_main"],
+               "targets": [{"table": "order_main", "column": "remark"}],
+               "marker": "AUTOTEST_${run}"}
+    draft = {"scenario": "mutation_review", "title": "写操作", "state": "needs_authorization",
+             "instruction": "提交订单", "actions": [{"action": "click", "target": "提交"}],
+             "oracles": [], "cleanup": cleanup}
+    approval = {"approved_by": "owner", "reason": "test env write"}
+
+    # 1) 默认(allow_write=False):跳过,绝不调用 runtime
+    _FakeRuntime.calls = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        matrix = run_scenarios(
+            page=_FakePage(), request=_FakeRequest("提交订单"), scenario_drafts=[draft],
+            run_dir=tmp, runtime_factory=lambda: _FakeRuntime("PASSED"),
+            plan_builder=lambda i: _FakePlan())
+    assert matrix["scenarios"][0]["verdict"] == "SKIPPED_NEEDS_AUTH", matrix
+    assert _FakeRuntime.calls == 0
+
+    # 2) allow_write 但无审批 → 仍跳过
+    _FakeRuntime.calls = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        matrix = run_scenarios(
+            page=_FakePage(), request=_FakeRequest("提交订单"), scenario_drafts=[draft],
+            run_dir=tmp, runtime_factory=lambda: _FakeRuntime("PASSED"),
+            plan_builder=lambda i: _FakePlan(), allow_write=True)
+    assert matrix["scenarios"][0]["verdict"] == "SKIPPED_NEEDS_AUTH", matrix
+    assert _FakeRuntime.calls == 0
+
+    # 3) 审批 + cleanup 齐备 → 执行,行里带 AUTOTEST_ marker
+    _FakeRuntime.calls = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        matrix = run_scenarios(
+            page=_FakePage(), request=_FakeRequest("提交订单"), scenario_drafts=[draft],
+            run_dir=tmp, runtime_factory=lambda: _FakeRuntime("PASSED"),
+            plan_builder=lambda i: _FakePlan(), allow_write=True, approval=approval)
+    row = matrix["scenarios"][0]
+    assert row["verdict"] == "PASSED" and row["executed"] is True, row
+    assert row["marker"].startswith("AUTOTEST_"), row
+    assert matrix["skipped_needs_auth"] == 0, matrix
+    assert _FakeRuntime.calls == 1
+
+    # 4) 缺 cleanup 契约 → BLOCKED,不执行
+    no_cleanup = {k: v for k, v in draft.items() if k != "cleanup"}
+    _FakeRuntime.calls = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        matrix = run_scenarios(
+            page=_FakePage(), request=_FakeRequest("提交订单"), scenario_drafts=[no_cleanup],
+            run_dir=tmp, runtime_factory=lambda: _FakeRuntime("PASSED"),
+            plan_builder=lambda i: _FakePlan(), allow_write=True, approval=approval)
+    row = matrix["scenarios"][0]
+    assert row["verdict"] == "BLOCKED" and row["executed"] is False, row
+    assert _FakeRuntime.calls == 0
+
+    # 5) 自带 marker 不带 AUTOTEST_ 前缀 → BLOCKED
+    bad_marker = {**draft, "marker": "NO_PREFIX"}
+    _FakeRuntime.calls = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        matrix = run_scenarios(
+            page=_FakePage(), request=_FakeRequest("提交订单"), scenario_drafts=[bad_marker],
+            run_dir=tmp, runtime_factory=lambda: _FakeRuntime("PASSED"),
+            plan_builder=lambda i: _FakePlan(), allow_write=True, approval=approval)
+    row = matrix["scenarios"][0]
+    assert row["verdict"] == "BLOCKED", row
+    assert _FakeRuntime.calls == 0
+    print("    ✓ 写场景:授权+cleanup+marker 三缺一即拦截,齐备才执行且带 AUTOTEST_ marker")
+
+
 def main():
     print("场景执行闭环驱动器离线回归:\n")
     test_wiring_drafts_from_broad_instruction()
@@ -222,6 +291,7 @@ def main():
     test_run_scenarios_isolates_exception()
     test_draft_failed_not_executed()
     test_draft_oracles_merged_into_executed_plan()
+    test_write_scenario_executes_only_with_approval_cleanup_and_marker()
     print("\n全部通过 ✅  —— 场景建议→逐条只读真跑→分别报告 闭环已接通(写场景永不自动执行)")
 
 

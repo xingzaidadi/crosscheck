@@ -20,6 +20,36 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def _check_write_gate(draft: dict[str, Any], sid: str, *, allow_write: bool,
+                      approval: dict[str, Any] | None) -> dict[str, Any]:
+    """写场景闸门:allow_write + 显式审批 + cleanup 契约 + AUTOTEST_ marker,四者齐备才放行。"""
+    skip_reason = draft.get("reason") or "写操作场景需显式人审授权,不自动执行"
+    if not allow_write or not isinstance(approval, dict):
+        return {"status": "skip", "reason": skip_reason, "marker": None, "approval": None}
+    approved_by = str(approval.get("approved_by") or "").strip()
+    approval_reason = str(approval.get("reason") or "").strip()
+    if not approved_by or not approval_reason:
+        return {"status": "skip", "reason": skip_reason, "marker": None, "approval": None}
+    from core.write_cleanup import cleanup_contract_errors
+
+    errors = cleanup_contract_errors({"risk": "write", "cleanup": draft.get("cleanup")})
+    if errors:
+        return {"status": "blocked",
+                "reason": "写场景 cleanup 契约缺失或不合法:" + ";".join(str(e) for e in errors)[:200],
+                "marker": None, "approval": None}
+    marker = str(draft.get("marker") or "").strip()
+    if not marker:
+        from core.marker import make_marker
+
+        marker = make_marker(sid or "scenario")
+    if not marker.startswith("AUTOTEST_"):
+        return {"status": "blocked", "reason": "写场景 marker 必须以 AUTOTEST_ 开头",
+                "marker": None, "approval": None}
+    return {"status": "execute", "reason": "",
+            "marker": marker,
+            "approval": {"approved_by": approved_by, "reason": approval_reason}}
+
+
 def run_scenarios(
     *,
     page,
@@ -28,6 +58,8 @@ def run_scenarios(
     run_dir: str | Path,
     runtime_factory: Callable[[], Any],
     plan_builder: Callable[[Any], Any] | None = None,
+    allow_write: bool = False,
+    approval: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """逐条执行场景草稿,各产独立证据与判定,汇总覆盖矩阵。
 
@@ -38,6 +70,9 @@ def run_scenarios(
       run_dir         : 本次运行根目录;每场景在 run_dir/scenarios/<sid>/evidence 下独立产证。
       runtime_factory : 无参工厂,返回一个 AgentRuntime(policy/allow_write 由调用方绑定)。
       plan_builder    : 可注入的建计划函数(测试用桩);缺省用 build_agent_plan。
+      allow_write     : 是否允许执行写场景(默认 False → 一律 SKIPPED_NEEDS_AUTH)。
+      approval        : 写场景显式审批 ``{"approved_by","reason"}``;缺一不可。
+                        放行还要求草稿自带合法 cleanup 契约 + AUTOTEST_ marker。
 
     返回覆盖矩阵 dict。
     """
@@ -61,24 +96,34 @@ def run_scenarios(
         title = draft.get("title")
         state = draft.get("state")
 
-        # 写操作场景:绝不自动执行,只标记需人审授权。
+        # 写操作场景:默认绝不自动执行,只标记需人审授权;仅当 allow_write + 显式审批 +
+        # cleanup 契约 + AUTOTEST_ marker 四者齐备时放行(Phase 2 写场景执行)。
+        write_marker: str | None = None
+        write_approval: dict[str, Any] | None = None
         if state == "needs_authorization":
-            rows.append({"scenario": sid, "title": title, "verdict": "SKIPPED_NEEDS_AUTH",
-                         "executed": False,
-                         "reason": draft.get("reason") or "写操作场景需显式人审授权,不自动执行"})
-            continue
+            gate = _check_write_gate(draft, sid, allow_write=allow_write, approval=approval)
+            if gate["status"] == "skip":
+                rows.append({"scenario": sid, "title": title, "verdict": "SKIPPED_NEEDS_AUTH",
+                             "executed": False, "reason": gate["reason"]})
+                continue
+            if gate["status"] == "blocked":
+                rows.append({"scenario": sid, "title": title, "verdict": "BLOCKED",
+                             "executed": False, "reason": gate["reason"]})
+                continue
+            write_marker = gate["marker"]
+            write_approval = gate["approval"]
         # 建模阶段就失败的草稿:不执行,如实记录。
-        if state == "draft_failed":
+        elif state == "draft_failed":
             rows.append({"scenario": sid, "title": title, "verdict": "DRAFT_FAILED",
                          "executed": False, "reason": draft.get("reason") or "场景建模失败"})
             continue
         # 缺陷3:场景在当前输入下无法兑现意图(如 not_found 没有查询输入可注入)→ BLOCKED,
         # 绝不降级成能假通过的动作。
-        if state == "blocked":
+        elif state == "blocked":
             rows.append({"scenario": sid, "title": title, "verdict": "BLOCKED",
                          "executed": False, "reason": draft.get("reason") or "场景无法兑现意图"})
             continue
-        if state != "draft":
+        elif state != "draft":
             rows.append({"scenario": sid, "title": title, "verdict": "SKIPPED_UNKNOWN_STATE",
                          "executed": False, "reason": f"未知草稿状态:{state!r}"})
             continue
@@ -115,7 +160,7 @@ def run_scenarios(
             execution = runtime.run(page, plan, evidence_dir)
             exec_dict = execution.to_dict() if hasattr(execution, "to_dict") else dict(execution)
             assertions = exec_dict.get("assertions") or []
-            rows.append({
+            row = {
                 "scenario": sid,
                 "title": title,
                 "instruction": instruction,
@@ -131,11 +176,20 @@ def run_scenarios(
                 "assertions_passed": sum(1 for a in assertions if a.get("passed") is True),
                 "evidence_dir": str(evidence_dir),
                 "error": exec_dict.get("error") or "",
-            })
+            }
+            if write_marker:
+                row["marker"] = write_marker
+                row["approval"] = write_approval
+                row["cleanup"] = draft.get("cleanup")
+            rows.append(row)
         except Exception as exc:  # noqa: BLE001  单条场景异常不连累其余
-            rows.append({"scenario": sid, "title": title, "verdict": "ENV_ERROR",
+            error_row = {"scenario": sid, "title": title, "verdict": "ENV_ERROR",
                          "executed": True, "instruction": instruction,
-                         "evidence_dir": str(evidence_dir), "error": str(exc)[:300]})
+                         "evidence_dir": str(evidence_dir), "error": str(exc)[:300]}
+            if write_marker:
+                error_row["marker"] = write_marker
+                error_row["approval"] = write_approval
+            rows.append(error_row)
 
     counts: dict[str, int] = {}
     for row in rows:
