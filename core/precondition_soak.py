@@ -27,6 +27,7 @@ from .capability_contract import run_capability
 from .db_guard import DbWriteGuard
 from .fixture_registry import cleanup_seeded
 from .marker import make_round_marker
+from .observability import observe_swallowed
 from .product_readiness import assess_case_complexity
 from .residue import scan_residue
 from .sqlsafe import ident
@@ -45,7 +46,8 @@ def _iter_cases(case_dirs: list[str | Path]):
         for path in sorted(base.glob("*.yaml")):
             try:
                 data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            except (OSError, yaml.YAMLError):
+            except (OSError, yaml.YAMLError) as exc:
+                observe_swallowed("precondition_soak._iter_cases", exc)
                 continue
             if isinstance(data, dict) and data.get("case_id"):
                 yield base.name, data
