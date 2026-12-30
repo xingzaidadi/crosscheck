@@ -1,0 +1,36 @@
+# 试点验收（pilot）manifest 示例（方案 v1.6 §4.7 选项 A）。
+# 校验：python scripts/pilot_acceptance.py docs/pilot-acceptance.example.yaml
+# pilot 门槛内置（3 个系统；每系统 run_report：total>=20、soak_runs>=5、inconclusive=0、
+# failed=blocked=0、verified_layers 覆盖 ui/api/db、run_report_sha256 与报告一致）。
+# pilot 通过只标注 verification_level: pilot，不冒充 external_pass；
+# 同一 manifest 走严格 external 门禁（release-policy external 段）还差的项由
+# strict_external_gaps 列出（例如缺 credential 登录系统、缺两种 ui_kit）。
+# ui_kit / database 在试点阶段允许填 TBD（如实标注未知）。
+systems:
+  - id: module-a
+    business_domain: domain-a
+    base_url: https://module-a.test.example.com
+    auth_mode: sso
+    ui_kit: TBD
+    database: TBD
+    verified_layers: [ui, api, db]
+    run_report: evidence/module-a-summary.json
+    run_report_sha256: REPLACE_WITH_SHA256
+  - id: module-b
+    business_domain: domain-b
+    base_url: https://module-b.test.example.com
+    auth_mode: sso
+    ui_kit: TBD
+    database: TBD
+    verified_layers: [ui, api, db]
+    run_report: evidence/module-b-summary.json
+    run_report_sha256: REPLACE_WITH_SHA256
+  - id: module-c
+    business_domain: domain-c
+    base_url: https://module-c.test.example.com
+    auth_mode: sso
+    ui_kit: TBD
+    database: TBD
+    verified_layers: [ui, api, db]
+    run_report: evidence/module-c-summary.json
+    run_report_sha256: REPLACE_WITH_SHA256

@@ -22,7 +22,7 @@
 | `DEPRECATIONS.md` | 旧入口与已迁移模块的弃用说明 | 迁移脚本时阅读 |
 | `MODULE_MAP.md` | 由源码生成的模块职责地图 | 查模块时阅读,勿手改 |
 
-`GENERAL_TOOL_ACCEPTANCE_RESULTS.json` 是脚本生成的数据文件，不属于手工维护文档。`external-acceptance.example.yaml` 是外部验收输入模板，继续保留在 `docs/` 根目录便于调用。
+`GENERAL_TOOL_ACCEPTANCE_RESULTS.json` 是脚本生成的数据文件，不属于手工维护文档。`external-acceptance.example.yaml` 是外部验收输入模板，继续保留在 `docs/` 根目录便于调用。`pilot-acceptance.example.yaml` 是试点验收（pilot）manifest 模板，由 `scripts/pilot_acceptance.py` 校验，pilot 通过只标注 `verification_level: pilot`，不冒充 `external_pass`。
 
 ## 已归档材料
 
