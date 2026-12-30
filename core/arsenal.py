@@ -157,7 +157,8 @@ def plan_dependencies(case: dict[str, Any], capabilities: list[Capability], *,
                       environment: str, run_id: str, max_depth: int = 8) -> ArsenalPlan:
     preconditions = list(case.get("preconditions") or [])
     action = dict(case.get("action") or {})
-    requested = [str(item.get("capability") or "") for item in preconditions]
+    requested = [str(item.get("capability") or "") for item in preconditions
+                 if isinstance(item, dict)]
     if action.get("capability"):
         requested.append(str(action["capability"]))
     selected: dict[str, Capability] = {}
