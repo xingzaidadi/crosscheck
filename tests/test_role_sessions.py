@@ -77,6 +77,36 @@ def test_ensure_role_sessions_builds_act_as_credentials_per_role(tmp_path):
     assert "base-user" not in json.dumps(result["roles"], ensure_ascii=False)
 
 
+def test_ensure_role_sessions_uses_profile_credential_site(tmp_path, monkeypatch):
+    """profile.credential_site 指向另一站点时，默认凭据要从该站点取（不能从 profile.site）。"""
+    import core.config as config_mod
+
+    asked = []
+
+    def fake_site_credentials(site):
+        asked.append(site)
+        return {"username": "base-user", "password": "secret-value"}
+
+    monkeypatch.setattr(config_mod, "site_credentials", fake_site_credentials)
+
+    class _CredSiteProfile(_FakeProfile):
+        credential_site = "creds-site"
+
+    seen = []
+
+    def fake_ensure(profile, creds, *, session_file, headless):
+        seen.append(dict(creds))
+        return session_file
+
+    result = ensure_role_sessions(_CredSiteProfile("migou"), {"operator": "alice"},
+                                  ensure_fn=fake_ensure, auth_root=tmp_path)
+    assert result["ok"] is True
+    assert asked == ["creds-site"]
+    assert seen[0]["username"] == "base-user"
+    assert seen[0]["password"] == "secret-value"
+    assert seen[0]["act_as"] == "alice"
+
+
 def test_ensure_role_sessions_isolates_failures(tmp_path):
     def flaky_ensure(profile, creds, *, session_file, headless):
         if creds["act_as"] == "bob":

@@ -66,7 +66,8 @@ def ensure_role_sessions(profile: Any, role_actors: dict[str, str], *,
     site = profile.site
     if credentials is None:
         from core.config import site_credentials
-        credentials = site_credentials(site) or {}
+        cred_site = getattr(profile, "credential_site", None) or site
+        credentials = site_credentials(cred_site) or {}
     rows: list[dict] = []
     failed: list[str] = []
     for role, actor in role_actors.items():
