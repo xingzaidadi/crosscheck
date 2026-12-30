@@ -105,3 +105,24 @@ def test_exit_codes_follow_verdict():
     assert acceptance_run.exit_code("PASS") == 0
     assert acceptance_run.exit_code("FAIL") == 1
     assert acceptance_run.exit_code("INCONCLUSIVE") == 4
+
+
+def test_parser_exposes_workers_for_readonly_parallelism():
+    """--workers 透传给 case_run 的只读并发批次(写用例仍串行);默认 1 = 全串行。"""
+    parser = acceptance_run._parser()
+    assert parser.parse_args(["--cases", "x"]).workers == 1
+    assert parser.parse_args(["--cases", "x", "--workers", "3"]).workers == 3
+
+
+def test_main_forwards_workers_and_keeps_compiled_flags(monkeypatch):
+    seen = {}
+
+    def fake_run_acceptance(args):
+        seen["workers"] = args.workers
+        seen["compiled"] = args.compiled
+        seen["ui_only"] = args.ui_only
+        return {"verdict": "PASS"}
+
+    monkeypatch.setattr(acceptance_run, "run_acceptance", fake_run_acceptance)
+    assert acceptance_run.main(["--cases", "x", "--workers", "4"]) == 0
+    assert seen == {"workers": 4, "compiled": True, "ui_only": False}

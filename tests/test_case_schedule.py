@@ -68,6 +68,33 @@ def test_write_detection_is_conservative():
     assert is_write_case(SimpleNamespace(risk="", plan={"write_risk": False})) is False
 
 
+def test_v2_string_write_risk_read_is_not_a_write_case():
+    """v2 落盘用例的 write_risk 是 'read'/'write' 字符串,不能当布尔 True 处理。"""
+    assert is_write_case({"risk": "read_only", "write_risk": "read"}) is False
+    assert is_write_case({"risk": "read_only", "write_risk": "READ"}) is False
+    assert is_write_case({"risk": "read_only", "write_risk": "read_only"}) is False
+    assert is_write_case({"risk": "write", "write_risk": "write"}) is True
+    assert is_write_case({"risk": "read_only", "write_risk": "write"}) is True
+    # 带字符串 write_risk 的只读用例可以并发成批,写用例仍独占
+    cases = [{"risk": "read_only", "write_risk": "read"},
+             {"risk": "read_only", "write_risk": "read"},
+             {"risk": "write", "write_risk": "write"}]
+    assert schedule(cases, 2) == [[0, 1], [2]]
+
+
+def test_compiled_plan_write_risk_string_read_is_false():
+    from core.case_execution import build_plan_from_case
+
+    case = {"case_id": "C1", "title": "t", "write_risk": "read", "risk": "read_only",
+            "steps": [{"action": "page", "target": "http://example.test/"}],
+            "oracles": [{"id": "A-001", "subject": "s", "operator": "equals",
+                         "expected": True, "proof": "ui", "strength": "L2",
+                         "exec": {"kind": "page_health"}}]}
+    assert build_plan_from_case(case).write_risk is False
+    case["write_risk"] = "write"
+    assert build_plan_from_case(case).write_risk is True
+
+
 def _compiled_case(case_id: str, *, risk: str = "read_only", write_risk: bool = False) -> dict:
     return {
         "schema_version": 2, "case_id": case_id, "title": f"{case_id}-标题",

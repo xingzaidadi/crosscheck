@@ -15,6 +15,11 @@ write_risk: read
 steps:
 - action: page
   target: https://migou.test.mioffice.cn/purchase/demand/management
+- action: filter
+  target: 需求单号/需求名称
+  value: REQ2026121100013
+- action: click
+  target: 查询
 - action: click
   target: REQ2026121100013
 oracles:

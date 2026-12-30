@@ -93,6 +93,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-unresolved", action="store_true")
     parser.add_argument("--min-quality", type=float, default=90.0,
                         help="可交付的最低运行质量分(默认 90)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="只读用例并发数(透传 case_run 的批次并发);写用例始终串行,默认 1 = 全串行")
     return parser
 
 

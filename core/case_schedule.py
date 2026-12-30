@@ -12,6 +12,17 @@ from typing import Any, Iterable
 READ_RISKS = {"", "read", "read_only", "readonly", "query", "observe"}
 
 
+def write_risk_flag(value: Any) -> bool:
+    """把 write_risk 归一成布尔:bool 原样;字符串按 READ_RISKS 口径判定。
+
+    v2 落盘用例有 ``write_risk: read`` / ``write`` 这种字符串写法,
+    ``bool("read")`` 会被误当成写用例 —— 这里统一按 READ_RISKS 解释。
+    """
+    if isinstance(value, str):
+        return value.strip().lower() not in READ_RISKS
+    return bool(value)
+
+
 def is_write_case(case: Any) -> bool:
     """用例是否必须串行:显式写风险、写动作标记、或带清理契约。
 
@@ -27,7 +38,7 @@ def is_write_case(case: Any) -> bool:
         write_risk = (plan or {}).get("write_risk") if isinstance(plan, dict) else \
             getattr(case, "write_risk", False)
         cleanup = getattr(case, "cleanup", None)
-    if bool(write_risk) or bool(cleanup):
+    if write_risk_flag(write_risk) or bool(cleanup):
         return True
     return str(risk or "").strip().lower() not in READ_RISKS
 

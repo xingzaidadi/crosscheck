@@ -17,6 +17,7 @@ from typing import Any
 
 from core.acceptance_gate import evaluate_acceptance
 from core.agent_test_intake import AgentTestPlan
+from core.case_schedule import write_risk_flag
 from core.case_v2 import STRICT_OPERATORS
 from core.clarification_lists import assumptions_from_items, extract_items
 from core.expectation_ledger import (
@@ -277,7 +278,7 @@ def build_plan_from_case(case: dict, *, url: str = "", role: str = "default",
     # Compiled issues stay in the case/report. They must not force every run
     # INCONCLUSIVE; strictness is enforced by oracle gating instead.
     plan.unresolved_expectations = []
-    plan.write_risk = bool(case.get("write_risk"))
+    plan.write_risk = write_risk_flag(case.get("write_risk"))
     plan.source_instruction = f"compiled:{case.get('case_id')}"
     plan.clarification_list = extract_items(case)
     plan.assumptions = assumptions_from_items(plan.clarification_list)
