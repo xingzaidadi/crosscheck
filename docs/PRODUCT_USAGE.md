@@ -72,6 +72,15 @@ execution-ready 的交集。未 READY 用例保留在统一报告中，不会被
 
 执行 `crosscheck dashboard --workspace <ws> --serve` 可在本机查看项目、套件、运行和知识状态；执行 `crosscheck map` 生成 UI/API/DB/状态统一系统地图；执行 `crosscheck readiness` 输出每条 canonical 用例的 READY 缺口和可复用知识建议。
 
+多角色真机切换（登录页「模拟他人账号」/`act_as`）可先用 `scripts/role_switch.py` 查看切换计划并注册角色登录态：
+
+```powershell
+python scripts/role_switch.py --site migou --role operator=<他人账号> --role approver=<他人账号> --dry-run
+python scripts/role_switch.py --site migou --role operator=<他人账号> --role approver=<他人账号>
+```
+
+每个角色一份独立登录态 `<auth>/<site>__act_<actor>.json`，不覆盖基础会话 `<auth>/<site>.json`（切回原账号即继续用基础会话）；全部角色登录成功后写入 `workspace/accounts/<site>.yaml`。
+
 ## 知识闭环
 
 遇到业务规则不确定时，先用 `crosscheck knowledge check-question` 检查是否已有答案；没有答案才询问用户。回答通过 `record-answer` 保存为 pending，审核后用 `approve`。正式用例使用 `knowledge_refs` 绑定知识，内容变化会让旧执行计划失效。
